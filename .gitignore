@@ -1,6 +1,13 @@
-# Ignore all files by default
-*
+# Draft documentation files
+bao_cao_de_tai.md
+giai_dap_thac_mac.md
+thaoluan_1.md
+thaoluan_2.md
 
-# Allow only the main report file and .gitignore
-!bao_cao_de_tai_smartride.md
-!.gitignore
+# Dependencies & Build outputs
+node_modules/
+dist/
+build/
+.env
+.env.local
+.DS_Store
