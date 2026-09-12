@@ -1,0 +1,6 @@
+# Ignore all files by default
+*
+
+# Allow only the main report file and .gitignore
+!bao_cao_de_tai_smartride.md
+!.gitignore
