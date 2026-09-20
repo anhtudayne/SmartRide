@@ -35,10 +35,10 @@ SmartRide **không phải là một ứng dụng gọi xe** theo mô hình truy�
 - **Tài xế chủ động công bố chuyến đi** mà mình dự kiến thực hiện (ví dụ: TP.HCM → Đà Lạt, 5h30 sáng Chủ Nhật, còn 4 ghế trống).
 - **Hành khách tìm kiếm, chọn lựa, hoặc đăng yêu cầu chuyến đi** để được ghép vào các chuyến xe phù hợp.
 - **Hệ thống Intelligent Matching** tự động phân tích và ghép nối hành khách – tài xế dựa trên nhiều tiêu chí: lộ trình, thời gian, số ghế, độ lệch tuyến, điểm đánh giá...
-- **Route Optimization** tối ưu thứ tự đón/trả khách, giảm thiểu quãng đường vòng.
-- **Return Trip Matching** tìm hành khách cho chiều về, giảm quãng đường xe chạy rỗng (*deadheading*).
+- **Route Optimization** tối ưu thứ tự đón/trả khách, xây dựng lộ trình di chuyển chi tiết, giảm thiểu quãng đường vòng.
+- **Return Trip Matching** tìm hành khách cho chiều về, giảm quãng đường xe chạy rỗng (*deadheading*) — *tính năng sẽ phát triển sau khi các tính năng cốt lõi hoàn thành*.
 
-> **Một câu mô tả cốt lõi:** SmartRide là nền tảng kết nối nhu cầu di chuyển liên tỉnh/du lịch với các chuyến xe do tài xế chủ động công bố, sử dụng thuật toán ghép nối thông minh và tối ưu hóa lộ trình để ghép nhiều hành khách vào cùng một hành trình — đồng thời tối ưu thời gian chờ, độ lệch tuyến, mức sử dụng ghế và khả năng tìm khách chiều về.
+> **Một câu mô tả cốt lõi:** SmartRide là nền tảng kết nối nhu cầu di chuyển liên tỉnh/du lịch với các chuyến xe do tài xế chủ động công bố, sử dụng thuật toán ghép nối thông minh và tối ưu hóa lộ trình để ghép nhiều hành khách vào cùng một hành trình — đồng thời tối ưu thời gian chờ, độ lệch tuyến và mức sử dụng ghế.
 
 ---
 
@@ -77,7 +77,11 @@ Thị trường gọi xe nội thành Việt Nam đã **bão hòa** và bị chi
 Dựa trên trải nghiệm thực tế của các thành viên nhóm cùng khảo sát bạn bè, người thân:
 
 - **Tỉ lệ có nhu cầu** đi xe ghép vào cuối tuần hoặc dịp lễ: **cao**, đặc biệt với sinh viên và người lao động xa quê.
-- **3 băn khoăn lớn nhất:**
+- **Xu hướng chọn xe ghép thay vì xe khách liên tỉnh:** Với các tuyến liên tỉnh khoảng cách trung bình (200–400 km, ví dụ: Quảng Ngãi – Đà Nẵng, TP.HCM – Cần Thơ, TP.HCM – Đà Lạt), khách hàng đang ngày càng **ưu tiên xe ghép hơn xe khách truyền thống**. Lý do chính:
+  - Xe khách có **số chuyến hạn chế trong ngày** và khung giờ cố định — hành khách phải đi theo lịch của xe, không linh hoạt.
+  - Xe ghép cho phép **chọn giờ đi phù hợp** với lịch cá nhân, đón tận nơi, không cần đến bến xe.
+  - Trải nghiệm thoải mái hơn: xe nhỏ, ít người, không phải chờ đợi lâu tại bến.
+- **3 băn khoăn lớn nhất khi đi xe ghép:**
   1. **An toàn / xác thực tài xế** — Ai lái? Có đáng tin không?
   2. **Độ đúng giờ** — Có bị chờ lâu hay hủy chuyến không?
   3. **Tính rõ ràng của giá vé** — Giá bao nhiêu? Có phát sinh thêm không?
@@ -265,24 +269,39 @@ SmartRide hoạt động như một **Mobility Marketplace**, không phải mô 
 
 #### 7.1.1. Tìm chuyến
 
-Hành khách nhập thông tin tìm kiếm chi tiết:
+Luồng tìm chuyến được thiết kế theo trải nghiệm tương tự các ứng dụng đặt xe phổ biến (Be, Grab), tối ưu cho việc nhập liệu nhanh và chính xác:
 
-| Trường | Ví dụ | Ghi chú |
+**Bước 1 — Nhập điểm đón và điểm đến:**
+
+Từ trang Home, hành khách nhấn vào ô **"Bạn muốn đi đâu?"** → chuyển đến màn hình **Tìm chuyến**.
+
+- **Điểm đón (From):** Mặc định tự động điền bằng **vị trí GPS hiện tại** của hành khách (hoặc **landmark gần nhất** nếu không có địa chỉ cụ thể). Nếu hành khách muốn thay đổi và **nhập thủ công**, hệ thống sẽ hiển thị **danh sách gợi ý các địa điểm** chính xác hoặc gần khớp với từ khóa đang nhập (autocomplete) — hành khách click chọn một điểm cụ thể làm điểm đón.
+- **Điểm đến (To):** Hành khách nhập tên địa điểm → hệ thống gợi ý tương tự (autocomplete). Hỗ trợ **destination zone** — ví dụ nhập "Mũi Né" sẽ gợi ý cả vùng du lịch Mũi Né.
+
+**Bước 2 — Chọn thông tin chuyến đi:**
+
+| Trường | Ví dụ | Loại |
 |---|---|---|
-| Điểm xuất phát (From) | TP.HCM | GPS / nhập thủ công |
-| Điểm đến (To) | Đà Lạt | Hỗ trợ destination zone (ví dụ: "Mũi Né" → cả vùng du lịch Mũi Né) |
-| Ngày (Date) | 12/09/2026 | |
-| Khung giờ (Departure Window) | 05:00–07:00 | Cho phép linh hoạt |
-| Số hành khách (Passengers) | 3 | |
-| Loại chuyến (Trip Type) | Shared | Private / Shared / Group |
-| Độ lệch tuyến tối đa (Max Detour) | 20 phút | *"Tôi chấp nhận đi vòng tối đa 20 phút nếu rẻ hơn"* |
-| Hình thức đón (Pickup Preference) | Door-to-door / Meeting Point | |
-| Hành lý (Luggage) | 3 hành lý | |
-| Loại xe (Vehicle) | 4–7 chỗ | |
+| Ngày (Date) | 12/09/2026 | **Bắt buộc** |
+| Số hành khách (Passengers) | 3 | **Bắt buộc** |
+| Loại xe (Vehicle) | 4–7 chỗ | **Bắt buộc** |
+| Khung giờ (Departure Window) | 05:00–07:00 | *Tuỳ chọn* |
+| Loại chuyến (Trip Type) | Private / Shared / Group | *Tuỳ chọn* |
+| Độ lệch tuyến tối đa (Max Detour) | 20 phút | *Tuỳ chọn* |
+| Hình thức đón (Pickup Preference) | Door-to-door / Meeting Point | *Tuỳ chọn* |
+| Hành lý (Luggage) | 3 hành lý | *Tuỳ chọn* |
+
+**Bước 3 — Xác nhận điểm đón trên bản đồ:**
+
+Sau khi điền xong form, màn hình hiển thị **bản đồ** với **pin marker** tại điểm đón đã nhập. Hành khách có thể **kéo/chỉnh pin** để xác định chính xác vị trí đón (ví dụ: dời sang bên kia đường, đầu hẻm, trước cổng nhà — lệch 10–15m so với điểm ban đầu). Nhấn **"Xác nhận điểm đón"** → hệ thống thực hiện tìm kiếm.
+
+**Bước 4 — Hiển thị kết quả:**
+
+Kết quả tìm kiếm hiển thị trong **Bottom Sheet** phía dưới bản đồ (tương tự giao diện của ứng dụng Be/Grab). Hành khách có thể kéo Bottom Sheet lên để xem đầy đủ danh sách, hoặc thu nhỏ để xem bản đồ. Chi tiết xem mục **7.1.2**.
 
 #### 7.1.2. Xem kết quả tìm kiếm
 
-Kết quả được sắp xếp theo nhiều tiêu chí — hành khách có thể chọn:
+Kết quả hiển thị trong Bottom Sheet, được sắp xếp theo nhiều tiêu chí — hành khách có thể chuyển đổi bộ lọc:
 
 - **Best Match** — phương án phù hợp nhất tổng thể
 - **Cheapest** — giá thấp nhất
@@ -290,19 +309,30 @@ Kết quả được sắp xếp theo nhiều tiêu chí — hành khách có th
 - **Least Detour** — ít lệch tuyến nhất
 - **Highest Rated** — tài xế đánh giá cao nhất
 
-Mỗi kết quả hiển thị:
+**Mỗi kết quả trong danh sách hiển thị tóm tắt:**
 
 | Thông tin | Ví dụ |
 |---|---|
-| Tên tài xế | Minh |
-| Khởi hành | 05:30 |
-| Giá/người | 280.000đ |
-| Ghế trống | 3/7 |
-| Độ lệch tuyến | +8 phút |
-| Thời gian ước tính (ETA) | 3h20 |
-| Đánh giá | ★★★★★ |
 | Loại xe | SUV 7 chỗ |
-| Điểm phù hợp | Best Match – 95% |
+| Ghế trống | 3/7 |
+| Giờ khởi hành | 05:30 |
+| Giá/người | 280.000đ |
+| Thời gian ước tính (ETA) | 3h20 |
+
+Mỗi kết quả có nút **"Xem chi tiết"** — khi nhấn, hiển thị đầy đủ thông tin chi tiết của chuyến đi:
+
+| Thông tin chi tiết | Ví dụ |
+|---|---|
+| Tên tài xế | Minh |
+| Ảnh đại diện + Ảnh xe | Hiển thị |
+| Đánh giá tài xế | ★★★★★ (4.9) |
+| Hãng xe + Model | Toyota Innova 2023 |
+| Biển số xe | 43A-12345 |
+| Độ lệch tuyến | +8 phút |
+| Phạm vi đón trả | 20 km |
+| Điểm phù hợp (Matching Score) | Best Match – 95% |
+| Chiến lược nhận khách | Auto Accept / Driver Approval |
+| Ghi chú từ tài xế | *"Có dừng nghỉ giữa đường 15 phút"* |
 
 #### 7.1.3. Tính năng "Why this trip?" (Tại sao chuyến này?)
 
@@ -513,24 +543,62 @@ AI cũng có thể thực hiện action:
 
 ### 7.5. Theo dõi chuyến đi thời gian thực (Realtime Tracking)
 
+Bản đồ là thành phần xuyên suốt trong trải nghiệm SmartRide — không chỉ phục vụ cho việc **tìm chuyến** (mục 7.1.1) mà còn là giao diện chính trong suốt quá trình **di chuyển thực tế**, tương tự trải nghiệm trên Grab/Be.
+
+#### Luồng khởi hành
+
+Khi đến ngày và giờ khởi hành đã đăng, tài xế mở ứng dụng và nhấn nút **"Bắt đầu di chuyển"** → hệ thống chuyển trạng thái chuyến sang `IN_PROGRESS` và kích hoạt GPS tracking.
+
+**Phía tài xế (Driver App):**
+
+- Bản đồ hiển thị **lộ trình tối ưu** với thứ tự các điểm đón/trả khách đã được Route Optimization tính toán.
+- Điều hướng từng bước (turn-by-turn navigation) dẫn tài xế đến điểm đón tiếp theo.
+- Bottom Sheet hiển thị: **điểm dừng tiếp theo**, **ETA**, **số khách đã đón / tổng**, **danh sách hành khách** (tên + SĐT + điểm đón/trả).
+- Tài xế nhấn **"Đã đón khách"** / **"Đã trả khách"** tại mỗi điểm dừng → hệ thống cập nhật trạng thái realtime cho hành khách.
+
+**Phía hành khách (Passenger App):**
+
+Ngay khi tài xế bấm "Bắt đầu di chuyển", hành khách nhận được thông báo và màn hình tự động chuyển sang **chế độ theo dõi chuyến đi**:
+
+- **Bản đồ realtime:** Hiển thị biểu tượng xe của tài xế di chuyển trên bản đồ theo thời gian thực, kèm **lộ trình** từ vị trí hiện tại đến điểm đón/trả của hành khách, và toàn bộ tuyến đường đến điểm đến cuối cùng.
+- **Bottom Sheet phía dưới bản đồ** hiển thị chi tiết chuyến đi:
+
+| Thông tin | Mô tả |
+|---|---|
+| Thông tin tài xế | Ảnh đại diện, tên, đánh giá, biển số xe, loại xe |
+| Trạng thái hiện tại | *"Tài xế đang đến đón bạn"* / *"Đang di chuyển"* / *"Sắp đến điểm trả"* |
+| ETA (thời gian ước tính) | Cập nhật realtime — *"Còn 12 phút"* |
+| Vị trí hiện tại của tài xế | *"Đang ở Biên Hòa"* |
+| Điểm dừng tiếp theo | *"Đón P2 tại Thủ Đức"* |
+| Số hành khách trên xe | 2/4 |
+| Nút liên hệ | Gọi điện / Nhắn tin cho tài xế |
+| Nút chia sẻ hành trình | Gửi link theo dõi cho người thân |
+
+#### 3 giai đoạn theo dõi
+
+**Giai đoạn 1 — Trước khi đón (Pre-pickup):**
+
+Hành khách thấy tài xế đang di chuyển đến điểm đón của mình. Bản đồ vẽ lộ trình từ vị trí tài xế → điểm đón, kèm ETA countdown. Thông báo push khi tài xế gần đến (*"Tài xế còn 2 phút"*).
+
+**Giai đoạn 2 — Đang di chuyển (In-transit):**
+
+Sau khi lên xe, bản đồ hiển thị toàn bộ lộ trình đến điểm trả. Bottom Sheet cập nhật ETA đến điểm trả, khoảng cách còn lại, và các điểm dừng trung gian (nếu có đón/trả hành khách khác).
+
+**Giai đoạn 3 — Sắp đến (Arriving):**
+
+Khi gần đến điểm trả, thông báo *"Bạn sắp đến điểm trả"*. Sau khi tài xế xác nhận trả khách → màn hình chuyển sang **đánh giá chuyến đi**.
+
+#### Kiến trúc kỹ thuật
+
 ```
-Driver  →  GPS  →  WebSocket  →  Passenger
+Driver GPS  →  WebSocket Server  →  Passenger App (realtime update)
+                    ↓
+              Database (lưu lịch sử vị trí)
 ```
 
-**Hành khách thấy:**
-```
-🚗 Driver arriving in 8 min
-📍 Current: Biên Hòa
-📍 Next stop: Thủ Đức (pickup P2)
-👥 Passengers: 2/4
-```
-
-**Tài xế thấy:**
-```
-📍 Next pickup: P2
-⏱️ ETA: 07:12
-📋 Remaining: 2 stops
-```
+- **GPS sampling:** Tài xế gửi vị trí mỗi 3–5 giây qua WebSocket.
+- **Bản đồ render:** Sử dụng Google Maps / Mapbox SDK để hiển thị marker tài xế di chuyển mượt (smooth animation).
+- **Chia sẻ hành trình:** Hành khách tạo link theo dõi → người thân mở trên trình duyệt, xem vị trí xe realtime mà không cần cài app.
 
 ### 7.6. Trạng thái chuyến đi (Trip State Machine)
 
@@ -681,102 +749,138 @@ Hệ thống hiển thị **tất cả chuyến đã publish mà lộ trình ch�
 > [!NOTE]
 > Đây là **phần kỹ thuật quan trọng nhất** và là "trái tim học thuật" của đồ án — biến SmartRide từ một ứng dụng CRUD + Google Maps thành một bài toán Computer Science có thuật toán thực sự.
 
-### 8.1. Intelligent Ride Matching là gì?
+### 9.1. Intelligent Ride Matching là gì?
 
 **Định nghĩa:** Intelligent Ride Matching là quá trình hệ thống **tự động xác định** xem một Ride Request có thể được phục vụ bởi Published Trip nào, hoặc những Ride Requests nào có thể được **gom vào cùng một Published Trip**, dựa trên nhiều ràng buộc về không gian, thời gian, sức chứa và lộ trình.
 
 Không chỉ hỏi: *"Ai gần hành khách nhất?"*
 Mà hỏi: *"Chuyến nào **phù hợp nhất** với hành khách?"*
 
-### 8.2. Hai loại Matching
+### 9.2. Hai loại Matching
 
-| Loại | Mô tả | Ví dụ |
+#### 9.2.1. Passenger ↔ Driver Trip Matching (Ghép hành khách vào chuyến)
+
+Đây là loại matching **chính** và xảy ra thường xuyên nhất. Khi hành khách tìm chuyến hoặc đăng Ride Request, hệ thống tìm trong danh sách **Published Trips** đã có sẵn trên Marketplace.
+
+**Cách hoạt động:**
+
+1. Hành khách P1 nhập tìm kiếm: *"TP.HCM → Đà Lạt, 12/09, 2 người, 05:00–07:00"*
+2. Matching Engine quét tất cả Published Trips → tìm các chuyến **thỏa mãn ràng buộc** (tuyến đường, ngày giờ, số ghế, phạm vi đón trả).
+3. Tính **Matching Score** cho mỗi chuyến phù hợp → xếp hạng → hiển thị cho P1.
+4. P1 chọn chuyến → đặt ghế → P1 trở thành hành khách trên chuyến đó.
+
+**Ví dụ:** Driver D1 đã publish chuyến *TP.HCM → Đà Lạt, 05:30, còn 5 ghế*. Khi P1 (2 người), P2 (1 người), P3 (1 người) lần lượt đặt ghế → cả 3 nhóm hành khách đều được ghép vào chuyến D1.
+
+#### 9.2.2. Passenger ↔ Passenger Matching (Phát hiện nhóm hành khách cùng nhu cầu)
+
+Khi **chưa có chuyến nào phù hợp** trên Marketplace, nhiều hành khách riêng lẻ đăng Ride Request với nhu cầu tương tự. Matching Engine phát hiện các nhóm hành khách có thể **đi chung**:
+
+**Cách hoạt động:**
+
+1. Hệ thống quét **Request Pool** — phát hiện các Ride Request có lộ trình, ngày giờ, và điểm đón/trả tương tự.
+2. **Nhóm** các request lại (clustering): ví dụ P1 (TP.HCM→Đà Lạt), P2 (Thủ Đức→Đà Lạt), P3 (Dĩ An→Đà Lạt) cùng ngày 12/09, cùng khung giờ sáng.
+3. Hệ thống gửi thông báo đến các **tài xế có tuyến hoạt động** trùng: *"Có 4 hành khách cần đi TP.HCM → Đà Lạt ngày 12/09 sáng. Bạn có muốn mở chuyến?"*
+4. Tài xế accept → publish chuyến → tự động ghép 3 nhóm hành khách vào chuyến.
+
+**Mục đích:** Biến các nhu cầu rời rạc thành cơ hội kinh doanh cho tài xế, và tăng tỷ lệ matching cho hành khách.
+
+### 9.3. Hard Constraints — Ràng buộc cứng (loại ngay nếu vi phạm)
+
+Đây là các điều kiện **bắt buộc** — nếu một chuyến vi phạm bất kỳ ràng buộc nào, hệ thống sẽ **loại ngay** mà không cần tính điểm.
+
+> [!NOTE]
+> Một số ràng buộc chỉ áp dụng khi hành khách **có điền** trường tương ứng (optional). Nếu hành khách không điền → hệ thống **bỏ qua ràng buộc đó** và lấy tất cả kết quả thỏa mãn các ràng buộc còn lại.
+
+| Ràng buộc | Mô tả | Ví dụ | Loại |
+|---|---|---|---|
+| **Sức chứa (Capacity)** | Xe phải còn đủ ghế cho số hành khách yêu cầu | HK cần 3 ghế, xe còn 2 → ❌ Loại | **Bắt buộc** |
+| **Phạm vi đón trả (Route Corridor)** | Điểm đón VÀ điểm trả của HK phải nằm trong phạm vi đón trả của chuyến | Điểm đón cách tuyến 25km, phạm vi 20km → ❌ Loại | **Bắt buộc** |
+| **Trạng thái chuyến** | Chuyến phải đang mở đặt chỗ (OPEN_FOR_BOOKING / PARTIALLY_BOOKED) | Chuyến đã FULL → ❌ Loại | **Bắt buộc** |
+| **Khung giờ (Time Window)** | Giờ khởi hành chuyến phải nằm trong khung giờ HK chấp nhận | HK muốn 05:00–07:00, chuyến 08:00 → ❌ Loại | *Optional* — nếu HK không điền → hiển thị tất cả khung giờ |
+| **Loại xe (Vehicle Type)** | Loại xe phải phù hợp yêu cầu HK | HK cần 7 chỗ, xe 4 chỗ → ❌ Loại | *Optional* — nếu HK không chọn → hiển thị tất cả loại xe thỏa mãn |
+| **Độ lệch tuyến tối đa (Max Detour)** | Việc đón/trả HK không được làm lệch tuyến quá mức cho phép | Đón HK lệch 35 phút, max 20 phút → ❌ Loại | *Optional* — nếu HK không điền → không giới hạn detour |
+
+### 9.4. Soft Criteria — Tiêu chí mềm (tính điểm xếp hạng)
+
+Sau khi lọc qua ràng buộc cứng, các chuyến còn lại được **chấm điểm** theo tiêu chí mềm để xếp hạng từ tốt nhất đến kém nhất:
+
+| Tiêu chí | Cách tính | Mục tiêu |
 |---|---|---|
-| **Passenger ↔ Driver Trip** | Ghép hành khách vào chuyến của tài xế | P1 → D1, P2 → D1, P3 → D1 |
-| **Passenger ↔ Passenger** | Phát hiện nhiều hành khách có thể đi chung → tạo Shared Trip | P1 (TP.HCM→Đà Lạt) + P2 (Thủ Đức→Đà Lạt) + P3 (Dĩ An→Đà Lạt) → 1 xe |
+| **Route Overlap** (Trùng tuyến) | % lộ trình HK trùng với tuyến chính của chuyến | Càng cao → HK ít bị đi vòng |
+| **Time Compatibility** (Phù hợp giờ) | Độ lệch giữa giờ HK mong muốn và giờ chuyến khởi hành | Càng ít lệch → càng thuận tiện |
+| **Pickup Proximity** (Khoảng cách đón) | Khoảng cách từ điểm đón HK đến tuyến đường chính | Càng gần → driver ít đi vòng |
+| **Detour** (Độ lệch tuyến) | Thời gian/khoảng cách phát sinh thêm khi đón HK | Càng ít → càng tốt cho driver & HK khác |
+| **Price** (Giá) | Giá chuyến so với mức trung bình tuyến | Càng thấp → hấp dẫn hơn |
+| **Driver Rating** (Đánh giá tài xế) | Điểm trung bình từ các chuyến trước | Càng cao → tin cậy hơn |
+| **Seat Utilization** (Tận dụng ghế) | Tỷ lệ lấp đầy ghế sau khi thêm HK | Càng cao → hiệu quả hơn cho driver |
 
-### 8.3. Hard Constraints — Ràng buộc cứng (loại ngay nếu vi phạm)
+### 9.5. Công thức Matching Score
 
-| Ràng buộc | Ví dụ |
-|---|---|
-| **Sức chứa (Capacity)** | Xe còn ≥ số ghế hành khách yêu cầu |
-| **Tương thích điểm đến** | Có khả năng đi đến destination |
-| **Khung giờ (Time Window)** | Không lệch quá 30 phút |
-| **Loại xe (Vehicle Type)** | Hành khách cần 7 chỗ |
-| **Detour tối đa** | Không quá 20 phút |
-| **Khoảng cách đón (Pickup Distance)** | Không quá 5 km |
-| **Trạng thái Driver** | Driver đang active |
-| **Trạng thái Trip** | Trip chưa đầy |
+Mỗi chuyến được tính một **Matching Score** tổng hợp:
 
-### 8.4. Soft Criteria — Tiêu chí mềm (tính điểm)
+$$Score(Trip, Passenger) = w_1 \cdot RouteOverlap + w_2 \cdot TimeCompatibility + w_3 \cdot PickupProximity + w_4 \cdot Utilization - w_5 \cdot Detour + w_6 \cdot DriverRating$$
 
-| Tiêu chí | Mục tiêu |
-|---|---|
-| Driver proximity | Gần hành khách |
-| Route overlap | Tuyến đi càng trùng càng tốt |
-| Pickup time | Chờ càng ít càng tốt |
-| Detour | Càng ít càng tốt |
-| Price | Càng thấp càng tốt |
-| Driver rating | Cao hơn tốt hơn |
-| Seat utilization | Tận dụng xe tốt hơn |
-| Return-trip opportunity | Có khả năng có khách chiều về |
-| Passenger preference | Ví dụ thích meeting point |
+Trong đó $w_1, w_2, ..., w_6$ là các trọng số (weights) — có thể điều chỉnh hoặc học từ dữ liệu thực tế.
 
-### 8.5. Công thức Matching Score
+**Ví dụ tính điểm cho P1 (TP.HCM → Đà Lạt, 05:00–07:00, 2 người):**
 
-$$Score(D,P) = w_1 \cdot RouteOverlap + w_2 \cdot TimeCompatibility + w_3 \cdot PickupProximity + w_4 \cdot Capacity + w_5 \cdot Utilization - w_6 \cdot Detour$$
+| Chuyến | Route Overlap | Time Compat. | Pickup Prox. | Detour | Rating | **Score** |
+|---|---|---|---|---|---|---|
+| D3: 05:30, SUV 7 chỗ | 95% | 90% | 80% | +10 phút | 4.9 | **91** |
+| D13: 06:00, sedan | 85% | 85% | 95% | +15 phút | 4.7 | **87** |
+| D7: 05:00, xe 7 chỗ | 90% | 95% | 50% | +35 phút | 4.8 | **83** |
 
-Ví dụ cụ thể:
+→ **D3 xếp hạng 1** (Best Match – 91%) → hiển thị đầu tiên.
 
-| Tài xế | Route Overlap | Time | Pickup | Detour | **Score** |
-|---|---|---|---|---|---|
-| D3 | 95% | 90% | 80% | 10 phút | **91** |
-| D7 | 90% | 95% | 50% | 35 phút | **83** |
-| D13 | 85% | 85% | 95% | 15 phút | **87** |
+### 9.6. Quy trình Matching Engine — 4 bước (Pipeline)
 
-→ D3 đứng đầu.
-
-### 8.6. Quy trình Matching Engine — 5 bước
+Khi hành khách tìm chuyến hoặc đăng Ride Request, Matching Engine thực hiện pipeline 4 bước:
 
 ```
-100 Published Trips + Ride Requests
+① Candidate Generation (Lọc sơ bộ)
+   Input: Tất cả Published Trips trên Marketplace
+   Lọc: cùng tuyến đường, đúng ngày, có giao phạm vi đón trả
+   → Còn ~20 chuyến ứng viên
            ↓
-   ① Candidate Generation
-   (Lọc sơ bộ: cùng tuyến, đúng ngày)
-           ↓  → còn ~20 chuyến
-   ② Hard Constraint Filtering
-   (Loại: sai điểm đến, sai giờ, hết ghế, quá xa, detour quá lớn)
-           ↓  → còn ~7 chuyến
-   ③ Calculate Matching Score
-   (Tính điểm đa tiêu chí cho từng chuyến)
+② Hard Constraint Filtering (Lọc ràng buộc cứng)
+   Kiểm tra: sức chứa, trạng thái chuyến
+   + Nếu HK có điền: khung giờ, loại xe, max detour
+   → Còn ~7 chuyến thỏa mãn
            ↓
-   ④ Route Optimization
-   (Thử các thứ tự đón khách, tính distance/ETA/detour → chọn route tốt nhất)
+③ Matching Score Calculation (Tính điểm)
+   Tính Score(Trip, Passenger) cho từng chuyến còn lại
+   Áp dụng công thức đa tiêu chí (route overlap, time, detour, rating...)
            ↓
-   ⑤ Booking
-   (Hiển thị Best Match cho hành khách → đặt chỗ)
+④ Ranking & Display (Xếp hạng & Hiển thị)
+   Sắp xếp theo Score giảm dần
+   Hiển thị tối đa 6 kết quả tốt nhất cho hành khách
 ```
 
-### 8.7. Dynamic Ride Pooling
+> [!NOTE]
+> Việc **xây dựng lộ trình thực tế** (gọi Directions API để lấy polyline, ETA chính xác) sẽ được thực hiện **sau khi hành khách đặt chỗ** (xem mục 10 — Route Optimization), không phải trong lúc tìm kiếm. Điều này giúp giảm số lượng API calls và tăng tốc độ hiển thị kết quả.
 
-Khi hành khách mới xuất hiện **sau khi** chuyến đã có khách:
+### 9.7. Dynamic Ride Pooling — Ghép hành khách mới vào chuyến đang có
 
-> Chuyến D1 đã có P1, P2. Xe còn 3 ghế. P3 đăng ký mới.
-> Matching Engine hỏi: *"P3 có thể insert vào route hiện tại không?"*
+Khi hành khách mới xuất hiện **sau khi** chuyến đã có khách, Matching Engine thực hiện **insertion check**:
+
+> **Ví dụ:** Chuyến D1 đã có P1 (đón tại Thủ Đức), P2 (đón tại Dĩ An). Xe còn 3 ghế. P3 (đón tại Biên Hòa) đăng ký mới.
 >
-> Route hiện tại: HCMC → P1 → P2 → Đà Lạt (300 km)
-> Thử: HCMC → P1 → **P3** → P2 → Đà Lạt (308 km, +11 phút)
+> Matching Engine thử **chèn** P3 vào route hiện tại:
+> - Route hiện tại: TP.HCM → Thủ Đức(P1) → Dĩ An(P2) → Đà Lạt (**300 km, 5h20**)
+> - Thử: TP.HCM → Thủ Đức(P1) → Dĩ An(P2) → **Biên Hòa(P3)** → Đà Lạt (**308 km, 5h31, +11 phút**)
+> - Thử: TP.HCM → Thủ Đức(P1) → **Biên Hòa(P3)** → Dĩ An(P2) → Đà Lạt (**312 km, 5h38, +18 phút**)
 >
-> Max detour = 20 phút → **Accept P3**.
+> Max detour cho phép = 20 phút → Cả 2 phương án đều chấp nhận → **Chọn phương án +11 phút** (ít detour nhất) → Accept P3.
 
-### 8.8. Phân biệt Matching vs. Optimization
+### 9.8. Phân biệt Matching vs. Optimization
 
-| Matching | Optimization |
+| Matching (Mục 9) | Route Optimization (Mục 10) |
 |---|---|
-| *"P1 nên đi với D3 hay D13?"* | *"Nếu P1 → D3, thì P2, P3, P4 sẽ ghép thế nào để **toàn hệ thống** tốt nhất?"* |
-| Tìm câu trả lời **cục bộ** | Tìm câu trả lời **toàn cục** |
+| *"P1 nên đi với chuyến D3 hay D13?"* | *"D3 đã nhận P1, P2, P3 — đón ai trước, trả ai trước, đi đường nào?"* |
+| Trả lời: **Chuyến nào phù hợp nhất** | Trả lời: **Lộ trình di chuyển thực tế** |
+| Đầu ra: danh sách chuyến xếp hạng | Đầu ra: lộ trình trên bản đồ cho driver + từng HK |
 
-### 8.9. So sánh thuật toán (Benchmark)
+### 9.9. So sánh thuật toán (Benchmark)
 
 Phát triển và so sánh nhiều phiên bản thuật toán:
 
@@ -784,7 +888,7 @@ Phát triển và so sánh nhiều phiên bản thuật toán:
 |---|---|
 | **V1 — Baseline** | Nearest feasible driver (tài xế gần nhất thỏa điều kiện) |
 | **V2 — Weighted Matching** | Distance + Time + Route overlap + Capacity + Detour |
-| **V3 — Global Optimization** | Matching + Route optimization + Multi-passenger + Return trip |
+| **V3 — Global Optimization** | Matching + Route optimization + Multi-passenger |
 
 Đo lường:
 
@@ -802,21 +906,142 @@ Phát triển và so sánh nhiều phiên bản thuật toán:
 
 ---
 
-## 10. Route Optimization và Return Trip Matching
+## 10. Route Optimization
 
-### 9.1. Route Optimization
+> [!NOTE]
+> Route Optimization trả lời câu hỏi: *"Khi đã biết chuyến nào chở ai, thì lộ trình di chuyển thực tế trên bản đồ sẽ như thế nào?"* — bao gồm **thứ tự đón/trả** và **lộ trình đường đi** cho cả tài xế và từng hành khách.
 
-Sau khi Matching Engine quyết định tài xế D1 chở P1, P2, P3, hệ thống phải tìm **thứ tự đón tối ưu**:
+### 10.1. Bài toán Route Optimization
+
+Sau khi Matching Engine quyết định tài xế D1 sẽ chở P1, P2, P3, hệ thống phải giải quyết **2 bài toán con**:
+
+| Bài toán | Câu hỏi | Đầu ra |
+|---|---|---|
+| **① Tối ưu thứ tự đón/trả** | Đón P1, P2, P3 theo thứ tự nào? Trả theo thứ tự nào? | Chuỗi điểm dừng tối ưu |
+| **② Xây dựng lộ trình thực tế** | Đi đường nào giữa các điểm dừng? | Polyline lộ trình trên bản đồ |
+
+### 10.2. Bước 1 — Tối ưu thứ tự đón/trả (Pickup-Dropoff Ordering)
+
+Với N hành khách, mỗi người có 1 điểm đón + 1 điểm trả → có $\frac{(2N)!}{2^N}$ cách sắp xếp hợp lệ (đón trước trả). Với số lượng hành khách nhỏ (3–6 người/chuyến liên tỉnh), có thể **duyệt tất cả hoán vị** (brute-force) và chọn phương án tối ưu.
+
+**Ví dụ cụ thể — Chuyến TP.HCM → Đà Lạt, 3 hành khách:**
+
+- P1: Đón tại **Thủ Đức**, trả tại **trung tâm Đà Lạt**
+- P2: Đón tại **Dĩ An (Bình Dương)**, trả tại **Hồ Xuân Hương, Đà Lạt**
+- P3: Đón tại **Biên Hòa (Đồng Nai)**, trả tại **KDL Langbiang**
+
+Hệ thống thử tất cả các thứ tự hợp lệ:
 
 ```
-Thử:  D1 → P1 → P2 → P3 → Đà Lạt   (distance, ETA, detour, waiting)
-      D1 → P2 → P1 → P3 → Đà Lạt   (...)
-      D1 → P3 → P1 → P2 → Đà Lạt   (...)
-      ... (tất cả hoán vị)
-→ Chọn phương án tốt nhất.
+Phương án A: TP.HCM → Đón P1(Thủ Đức) → Đón P2(Dĩ An) → Đón P3(Biên Hòa)
+             → Trả P1(TT Đà Lạt) → Trả P2(Hồ XH) → Trả P3(Langbiang)
+             Tổng: 320 km, 6h10, detour: +18 phút
+
+Phương án B: TP.HCM → Đón P2(Dĩ An) → Đón P1(Thủ Đức) → Đón P3(Biên Hòa)
+             → Trả P1(TT Đà Lạt) → Trả P2(Hồ XH) → Trả P3(Langbiang)
+             Tổng: 325 km, 6h25, detour: +22 phút
+
+Phương án C: TP.HCM → Đón P1(Thủ Đức) → Đón P3(Biên Hòa) → Đón P2(Dĩ An)
+             → Trả P2(Hồ XH) → Trả P1(TT Đà Lạt) → Trả P3(Langbiang)
+             Tổng: 315 km, 6h00, detour: +12 phút  ✅ TỐI ƯU
+
+... (các hoán vị khác)
 ```
 
-### 9.2. Meeting Point Optimization
+→ **Chọn Phương án C** — tổng detour thấp nhất.
+
+**Tiêu chí chọn phương án tối ưu:**
+
+$$OptimalRoute = \arg\min (\alpha \cdot TotalDistance + \beta \cdot TotalTime + \gamma \cdot MaxDetour + \delta \cdot MaxWaitingTime)$$
+
+### 10.3. Bước 2 — Xây dựng lộ trình thực tế (Route Construction)
+
+Sau khi xác định thứ tự đón/trả, hệ thống gọi **Google Maps Directions API** (hoặc Mapbox Directions API) để xây dựng lộ trình đường đi thực tế:
+
+**Input cho API:**
+```
+origin: Vị trí xuất phát tài xế (TP.HCM)
+waypoints: [Thủ Đức(đón P1), Biên Hòa(đón P3), Dĩ An(đón P2)]
+destination: Điểm cuối cùng (Langbiang)
+```
+
+**Output từ API:**
+- **Polyline** (chuỗi tọa độ GPS) — vẽ đường đi trên bản đồ
+- **Distance** và **Duration** cho từng đoạn (leg)
+- **Turn-by-turn instructions** — điều hướng cho tài xế
+
+#### Lộ trình tổng thể của tài xế (Master Route)
+
+Tài xế nhìn thấy **toàn bộ** hành trình trên app, bao gồm tất cả điểm dừng:
+
+```
+📍 TP.HCM (xuất phát)
+   │ 15 km, 25 phút
+📍 Thủ Đức — ĐÓN P1 (Nguyễn, 2 người)
+   │ 18 km, 30 phút
+📍 Biên Hòa — ĐÓN P3 (Hùng, 1 người)
+   │ 12 km, 20 phút
+📍 Dĩ An — ĐÓN P2 (Lan, 1 người)
+   │ 250 km, 4h30
+📍 Hồ Xuân Hương — TRẢ P2 (Lan)
+   │ 3 km, 8 phút
+📍 Trung tâm Đà Lạt — TRẢ P1 (Nguyễn)
+   │ 15 km, 25 phút
+📍 KDL Langbiang — TRẢ P3 (Hùng)
+
+ Tổng: 315 km | 6h00 | 4 hành khách | Thu nhập: 800.000đ
+```
+
+#### Lộ trình riêng của từng hành khách (Passenger Route)
+
+Mỗi hành khách nhìn thấy **lộ trình của riêng mình** — chỉ hiển thị phần hành trình liên quan đến họ:
+
+**P1 (Nguyễn) thấy trên app:**
+```
+📍 Điểm đón: Thủ Đức
+   │  ← Tài xế đang đến (ETA: 25 phút)
+📍 Điểm trả: Trung tâm Đà Lạt
+   │  Thời gian di chuyển ước tính: 5h05
+   │  Có 2 điểm dừng trung gian (đón HK khác)
+```
+
+**P3 (Hùng) thấy trên app:**
+```
+📍 Điểm đón: Biên Hòa
+   │  ← Tài xế đang đến (ETA: 55 phút)
+📍 Điểm trả: KDL Langbiang
+   │  Thời gian di chuyển ước tính: 5h05
+   │  Có 1 điểm dừng trung gian (trả HK khác)
+```
+
+> [!IMPORTANT]
+> Hành khách **không** nhìn thấy thông tin cá nhân (tên, SĐT, điểm đón/trả) của hành khách khác. Họ chỉ thấy *"Có X điểm dừng trung gian"* để biết thời gian dự kiến.
+
+### 10.4. Cách tạo polyline cho từng hành khách
+
+Lộ trình tổng thể (Master Route) từ Directions API trả về polyline đầy đủ. Hệ thống **cắt polyline** (sub-route extraction) để tạo lộ trình riêng cho từng hành khách:
+
+```
+Master Route polyline: [A, B, C, D, E, F, G, H, I, J, K]
+                        ↑        ↑              ↑     ↑
+                     TP.HCM   Đón P1         Trả P1  Trả P3
+
+Polyline cho P1: [C, D, E, F, G, H, I]     ← từ điểm đón đến điểm trả của P1
+Polyline cho P3: [D, E, F, G, H, I, J, K]  ← từ điểm đón đến điểm trả của P3
+```
+
+→ Mỗi hành khách thấy **đường đi thực tế trên bản đồ** chỉ từ điểm đón → điểm trả của mình.
+
+### 10.5. Cập nhật lộ trình khi có hành khách mới (Dynamic Re-routing)
+
+Khi có hành khách mới được ghép vào chuyến (Dynamic Ride Pooling — mục 9.7), hệ thống:
+
+1. **Tính lại thứ tự đón/trả** tối ưu (thêm điểm dừng mới).
+2. **Gọi lại Directions API** với waypoints mới → polyline mới.
+3. **Cập nhật realtime** lên app tài xế (route mới) và tất cả hành khách (ETA mới).
+4. Thông báo cho hành khách đang trên xe: *"Lộ trình đã cập nhật — thêm 1 điểm đón, ETA tăng thêm 11 phút."*
+
+### 10.6. Meeting Point Optimization
 
 Thay vì đón door-to-door (tạo nhiều detour), hệ thống có thể đề xuất **điểm gặp chung**:
 
@@ -828,49 +1053,31 @@ P3 ─┘
 
 Ví dụ: Cả 3 người đến Bến xe Miền Đông, tài xế đón 1 lần → giảm pickup time, giảm detour, tăng khả năng ghép.
 
-### 9.3. Return Trip Matching
+### 10.7. Return Trip Matching *(tính năng phát triển sau)*
 
-Khi tài xế đăng chuyến đi, hệ thống hỏi:
+> [!NOTE]
+> Return Trip Matching sẽ được phát triển **sau khi các tính năng cốt lõi** (Matching Engine, Route Optimization, Realtime Tracking) đã hoàn thành và ổn định.
 
-> *"Bạn có dự định quay lại TP.HCM không?"*
+Khi tài xế đăng chuyến đi, hệ thống hỏi: *"Bạn có dự định quay lại TP.HCM không?"* → Tài xế nhập ngày giờ chiều về → Hệ thống tìm trước hành khách cho chiều về, giảm quãng đường xe chạy rỗng (*deadheading*).
 
-Tài xế: Có, 14/09, 15:00–19:00.
-
-Hệ thống tìm trước hành khách cho chiều về:
-
-```
-P10: Đà Lạt → TP.HCM, 15:00, 2 người
-P11: Đà Lạt → TP.HCM, 16:00, 1 người
-→ RETURN TRIP: 2 hành khách, estimated revenue: 650.000đ
-```
-
-**Mục tiêu:**
-
-| Chỉ số | Hướng tối ưu |
-|---|---|
-| Vehicle utilization | ↑ Tăng |
-| Driver income | ↑ Tăng |
-| Empty mileage (deadheading) | ↓ Giảm |
-| Unserved requests | ↓ Giảm |
-
-### 9.4. Bài toán tối ưu hóa tổng thể
+### 10.8. Bài toán tối ưu hóa tổng thể
 
 **Minimize:**
 
-$$\alpha \cdot WaitingTime + \beta \cdot Detour + \gamma \cdot EmptyDistance + \delta \cdot UnservedPassengers$$
+$$\alpha \cdot TotalDistance + \beta \cdot TotalDetour + \gamma \cdot MaxWaitingTime + \delta \cdot UnservedPassengers$$
 
 **Maximize:**
 
-$$\lambda \cdot PassengersServed + \mu \cdot VehicleUtilization$$
+$$\lambda \cdot PassengersServed + \mu \cdot SeatUtilization$$
 
 **Constraints:**
 
 - $Passengers \le VehicleCapacity$
 - $ArrivalTime \in PassengerTimeWindow$
 - $Detour \le MaxDetour$
-- $Route = Feasible$
+- $PickupBefore Dropoff$ (mỗi HK phải được đón trước khi trả)
 
-Đây là bài toán **Multi-Objective Optimization**, gần với các bài toán kinh điển: *Vehicle Routing Problem with Pickup and Delivery*, *Dial-a-Ride Problem*, *Ride-Pooling Problem*.
+Đây là bài toán **Multi-Objective Optimization**, gần với các bài toán kinh điển: *Vehicle Routing Problem with Pickup and Delivery (VRPPD)*, *Dial-a-Ride Problem (DARP)*, *Ride-Pooling Problem*.
 
 ---
 
