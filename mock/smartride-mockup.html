@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SmartRide — Phác thảo giao diện</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --pine:#1B3B2F;
+    --pine-2:#25493B;
+    --asphalt:#2B2A25;
+    --sand:#ECE6D6;
+    --sand-2:#E1D9C3;
+    --mist:#D9D2BE;
+    --amber:#E8A33D;
+    --amber-2:#C77F1F;
+    --clay:#A8462C;
+    --paper:#F7F4EC;
+    --line:rgba(43,42,37,0.14);
+    --font-display:'Big Shoulders Display', sans-serif;
+    --font-body:'IBM Plex Sans', sans-serif;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:var(--sand);
+    color:var(--asphalt);
+    font-family:var(--font-body);
+    -webkit-font-smoothing:antialiased;
+    padding-bottom:60px;
+  }
+
+  /* ---------- HERO ---------- */
+  .hero{
+    background:var(--pine);
+    color:var(--paper);
+    padding:56px 24px 64px;
+    position:relative;
+    overflow:hidden;
+  }
+  .hero-inner{max-width:920px;margin:0 auto;position:relative;z-index:2;}
+  .hero-kicker{
+    font-family:var(--font-body);
+    font-size:14px;
+    color:var(--amber);
+    font-weight:600;
+    letter-spacing:0.01em;
+    margin-bottom:14px;
+  }
+  .hero h1{
+    font-family:var(--font-display);
+    font-weight:700;
+    font-size:clamp(40px,7vw,72px);
+    line-height:0.98;
+    margin:0 0 20px;
+    letter-spacing:-0.01em;
+  }
+  .hero p{
+    font-size:16px;
+    line-height:1.65;
+    max-width:56ch;
+    color:rgba(247,244,236,0.86);
+    margin:0;
+  }
+  .hero-road{
+    position:absolute;
+    bottom:-10px; left:0; right:0;
+    height:120px;
+    z-index:1;
+    opacity:0.55;
+  }
+
+  /* ---------- ROUTE NAV ---------- */
+  .route-wrap{
+    max-width:1040px;
+    margin:-34px auto 0;
+    padding:0 20px;
+    position:relative;
+    z-index:5;
+  }
+  .route-nav{
+    background:var(--paper);
+    border:1px solid var(--line);
+    border-radius:16px;
+    padding:22px 18px 18px;
+    box-shadow:0 18px 40px -22px rgba(27,59,47,0.35);
+    overflow-x:auto;
+  }
+  .route-track{
+    position:relative;
+    display:flex;
+    gap:0;
+    min-width:1500px;
+  }
+  .route-track::before{
+    content:"";
+    position:absolute;
+    top:15px; left:5%; right:5%;
+    height:2px;
+    background-image:repeating-linear-gradient(90deg, var(--mist) 0 10px, transparent 10px 18px);
+  }
+  .stop{
+    flex:1;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    text-align:center;
+    background:none;
+    border:none;
+    cursor:pointer;
+    padding:0 6px;
+    font-family:var(--font-body);
+    color:var(--asphalt);
+  }
+  .stop-dot{
+    width:32px; height:32px;
+    border-radius:50%;
+    background:var(--paper);
+    border:2px solid var(--mist);
+    display:flex; align-items:center; justify-content:center;
+    font-family:var(--font-display);
+    font-weight:700;
+    font-size:16px;
+    color:var(--asphalt);
+    position:relative;
+    z-index:2;
+    margin-bottom:10px;
+    transition:all .15s ease;
+  }
+  .stop.active .stop-dot{
+    background:var(--pine);
+    border-color:var(--pine);
+    color:var(--paper);
+    transform:scale(1.12);
+  }
+  .stop .role{
+    font-size:10.5px;
+    font-weight:600;
+    text-transform:uppercase;
+    letter-spacing:0.06em;
+    padding:2px 7px;
+    border-radius:20px;
+    margin-bottom:5px;
+  }
+  .stop .role.passenger{background:rgba(27,59,47,0.1); color:var(--pine);}
+  .stop .role.driver{background:rgba(232,163,61,0.22); color:var(--amber-2);}
+  .stop .label{font-size:12.5px; font-weight:500; line-height:1.3; max-width:98px;}
+  .stop.active .label{font-weight:700;}
+
+  /* ---------- VIEWER ---------- */
+  .viewer-wrap{max-width:1040px; margin:36px auto 0; padding:0 20px;}
+  .viewer{
+    display:grid;
+    grid-template-columns:340px 1fr;
+    gap:40px;
+    align-items:start;
+  }
+  @media (max-width:760px){
+    .viewer{grid-template-columns:1fr;}
+  }
+
+  /* ---------- PHONE ---------- */
+  .phone-stage{display:flex; justify-content:center;}
+  .phone{
+    width:300px;
+    height:632px;
+    background:var(--asphalt);
+    border-radius:38px;
+    padding:12px;
+    box-shadow:0 30px 50px -20px rgba(43,42,37,0.4);
+    position:relative;
+  }
+  .phone-screen{
+    width:100%; height:100%;
+    background:var(--paper);
+    border-radius:28px;
+    overflow:hidden;
+    display:none;
+    flex-direction:column;
+    position:relative;
+  }
+  .phone-screen.active{display:flex;}
+  .status-bar{
+    display:flex; justify-content:space-between; align-items:center;
+    padding:10px 20px 4px;
+    font-size:12px; font-weight:600; color:var(--asphalt);
+    flex-shrink:0;
+  }
+  .status-icons{display:flex; gap:4px; align-items:center;}
+  .status-icons span{width:3px;height:8px;background:var(--asphalt);border-radius:1px;display:inline-block;}
+  .status-icons span:nth-child(2){height:10px;}
+  .status-icons span:nth-child(3){height:12px;}
+  .app-bar{
+    padding:6px 18px 14px;
+    flex-shrink:0;
+  }
+  .app-bar .brand{
+    display:flex; align-items:center; gap:7px;
+    font-family:var(--font-display);
+    font-weight:700; font-size:20px; color:var(--pine);
+  }
+  .app-bar .brand .dot{width:9px;height:9px;border-radius:50%;background:var(--amber);}
+  .app-bar .sub{font-size:12px; color:rgba(43,42,37,0.6); margin-top:2px;}
+  .app-bar.dark{background:var(--pine); margin:0 0 4px;}
+  .app-bar.dark .brand{color:var(--paper);}
+  .app-bar.dark .sub{color:rgba(247,244,236,0.65);}
+  .screen-body{
+    flex:1;
+    overflow-y:auto;
+    padding:0 16px 16px;
+  }
+  .home-indicator{
+    position:absolute; bottom:8px; left:50%; transform:translateX(-50%);
+    width:110px; height:4px; border-radius:2px; background:rgba(43,42,37,0.22);
+  }
+
+  /* shared UI bits inside phone screens */
+  .num{
+    display:inline-flex; align-items:center; justify-content:center;
+    width:16px;height:16px; border-radius:50%;
+    background:var(--amber); color:var(--asphalt);
+    font-size:10px; font-weight:700; font-family:var(--font-body);
+    margin-right:6px; flex-shrink:0;
+  }
+  .search-box{
+    background:var(--paper);
+    border:1.5px solid var(--pine);
+    border-radius:14px;
+    padding:13px 14px;
+    display:flex; align-items:center; gap:9px;
+    box-shadow:0 8px 18px -12px rgba(27,59,47,0.4);
+  }
+  .search-box .pin{width:16px;height:16px;flex-shrink:0;}
+  .search-box .txt{font-size:14.5px; font-weight:600; color:var(--asphalt);}
+  .search-box .sub{font-size:11px; color:rgba(43,42,37,0.55); margin-top:1px;}
+  .chip-row{display:flex; gap:8px; overflow-x:auto; padding:2px 0 4px; margin-top:14px;}
+  .chip{
+    flex-shrink:0;
+    background:var(--sand-2);
+    border-radius:20px;
+    padding:8px 13px;
+    font-size:12px; font-weight:500;
+    white-space:nowrap;
+    color:var(--asphalt);
+  }
+  .section-label{font-size:12.5px; font-weight:700; color:var(--pine); margin:18px 0 9px;}
+  .field{
+    display:flex; flex-direction:column; gap:3px;
+    background:var(--paper);
+    border:1px solid var(--line);
+    border-radius:12px;
+    padding:10px 13px;
+    margin-bottom:9px;
+  }
+  .field .fl{font-size:10.5px; font-weight:600; color:rgba(43,42,37,0.55); text-transform:uppercase; letter-spacing:0.04em;}
+  .field .fv{font-size:14px; font-weight:600; color:var(--asphalt);}
+  .row2{display:grid; grid-template-columns:1fr 1fr; gap:9px;}
+  .btn-primary{
+    background:var(--pine);
+    color:var(--paper);
+    text-align:center;
+    padding:14px;
+    border-radius:14px;
+    font-size:14.5px; font-weight:700;
+    margin-top:6px;
+  }
+  .autocomplete{
+    background:var(--paper); border:1px solid var(--line); border-radius:12px; margin-top:6px; overflow:hidden;
+  }
+  .ac-item{padding:10px 13px; font-size:13px; border-bottom:1px solid var(--line);}
+  .ac-item:last-child{border-bottom:none;}
+  .ac-item b{color:var(--pine);}
+  .ac-item .ac-sub{font-size:10.5px; color:rgba(43,42,37,0.5); margin-top:1px;}
+
+  .map-block{
+    height:230px; border-radius:14px; overflow:hidden; position:relative;
+    background:var(--sand-2); margin-bottom:12px;
+  }
+  .map-pin{
+    position:absolute; top:44%; left:50%; transform:translate(-50%,-100%);
+    display:flex; flex-direction:column; align-items:center;
+  }
+  .map-pin .head{width:26px;height:26px;border-radius:50% 50% 50% 0; transform:rotate(-45deg); background:var(--clay); border:2px solid var(--paper);}
+  .card{
+    background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:13px; margin-bottom:10px;
+  }
+  .filter-chip{
+    flex-shrink:0; padding:7px 12px; border-radius:20px; font-size:11.5px; font-weight:600;
+    background:var(--sand-2); color:var(--asphalt);
+  }
+  .filter-chip.on{background:var(--pine); color:var(--paper);}
+  .trip-row{display:flex; justify-content:space-between; align-items:flex-start;}
+  .trip-time{font-family:var(--font-display); font-weight:700; font-size:26px; color:var(--pine); line-height:1;}
+  .badge-seat{background:var(--sand-2); font-size:10.5px; font-weight:600; padding:3px 8px; border-radius:8px; display:inline-block; margin-top:5px;}
+  .price{font-size:15px; font-weight:700; color:var(--asphalt);}
+  .eta{font-size:11px; color:rgba(43,42,37,0.55);}
+  .link{font-size:12px; font-weight:700; color:var(--amber-2); margin-top:6px;}
+  .avatar{
+    width:42px;height:42px;border-radius:50%;
+    background:var(--pine); color:var(--paper);
+    display:flex; align-items:center; justify-content:center;
+    font-family:var(--font-display); font-weight:700; font-size:17px; flex-shrink:0;
+  }
+  .stars{color:var(--amber-2); font-size:12px; letter-spacing:1px;}
+  .car-swatch{height:74px; border-radius:10px; background:linear-gradient(135deg, var(--sand-2), var(--mist)); margin:10px 0; display:flex;align-items:center;justify-content:center; font-size:11px; color:rgba(43,42,37,0.45); font-weight:600;}
+  .score-pill{
+    display:inline-block; background:var(--amber); color:var(--asphalt);
+    font-weight:700; font-size:11.5px; padding:5px 11px; border-radius:20px;
+  }
+  .checklist{margin-top:8px;}
+  .check-item{display:flex; align-items:flex-start; gap:7px; font-size:12.5px; margin-bottom:6px; line-height:1.4;}
+  .check-item .tick{color:var(--pine); font-weight:700; flex-shrink:0;}
+  .quote{font-size:12px; font-style:italic; color:rgba(43,42,37,0.65); border-left:3px solid var(--amber); padding-left:9px; margin-top:8px;}
+  .kv{display:flex; justify-content:space-between; font-size:12px; padding:6px 0; border-bottom:1px solid var(--line);}
+  .kv .k{color:rgba(43,42,37,0.55);}
+  .kv .v{font-weight:600;}
+  .banner{
+    background:var(--sand-2); border-radius:12px; padding:12px; font-size:12.5px; margin-bottom:12px; line-height:1.5;
+  }
+  .range-track{height:6px; background:var(--sand-2); border-radius:4px; position:relative; margin:10px 0 4px;}
+  .range-fill{position:absolute; top:0; left:15%; right:35%; height:6px; background:var(--pine); border-radius:4px;}
+  .range-labels{display:flex; justify-content:space-between; font-size:10.5px; color:rgba(43,42,37,0.5);}
+  .note{font-size:11px; background:rgba(232,163,61,0.14); border-radius:10px; padding:9px 11px; line-height:1.5; margin-top:4px;}
+  .segmented{display:flex; background:var(--sand-2); border-radius:12px; padding:3px; margin-bottom:10px;}
+  .seg-opt{flex:1; text-align:center; padding:8px 4px; font-size:11px; font-weight:600; border-radius:9px; color:rgba(43,42,37,0.6);}
+  .seg-opt.on{background:var(--pine); color:var(--paper);}
+  .toggle-row{display:flex; justify-content:space-between; align-items:center; padding:10px 0;}
+  .toggle{width:36px;height:20px;border-radius:20px; background:var(--pine); position:relative;}
+  .toggle::after{content:"";position:absolute; width:16px;height:16px;border-radius:50%;background:var(--paper); top:2px; right:2px;}
+  .stat-grid{display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;}
+  .stat-box{background:var(--paper); border:1px solid var(--line); border-radius:12px; padding:10px;}
+  .stat-box .sv{font-family:var(--font-display); font-weight:700; font-size:22px; color:var(--pine); line-height:1;}
+  .stat-box .sl{font-size:10.5px; color:rgba(43,42,37,0.55); margin-top:3px;}
+  .occ-bar{height:8px; background:var(--sand-2); border-radius:4px; margin-top:6px; overflow:hidden;}
+  .occ-fill{height:100%; background:var(--amber); width:85%;}
+  .rq-card{display:flex; justify-content:space-between; align-items:center; background:var(--paper); border:1px solid var(--line); border-radius:12px; padding:11px; margin-bottom:8px;}
+  .rq-left .id{font-size:11.5px; font-weight:700; color:var(--pine);}
+  .rq-left .rt{font-size:12px; margin-top:2px;}
+  .rq-left .meta{font-size:10.5px; color:rgba(43,42,37,0.5); margin-top:2px;}
+  .rq-score{font-size:11px; font-weight:700; color:var(--amber-2);}
+  .mini-btns{display:flex; gap:5px; margin-top:6px;}
+  .mini-btn{font-size:10px; font-weight:700; padding:5px 9px; border-radius:8px;}
+  .mini-btn.accept{background:var(--pine); color:var(--paper);}
+  .mini-btn.reject{background:var(--sand-2); color:var(--asphalt);}
+  .bottom-nav{
+    display:flex; justify-content:space-around; padding:10px 6px 4px; border-top:1px solid var(--line); flex-shrink:0;
+  }
+  .nav-item{display:flex; flex-direction:column; align-items:center; gap:3px; font-size:9.5px; color:rgba(43,42,37,0.45); font-weight:600;}
+  .nav-item .ic{width:18px;height:18px;border-radius:5px;background:rgba(43,42,37,0.15);}
+  .nav-item.on{color:var(--pine);}
+  .nav-item.on .ic{background:var(--pine);}
+
+  /* ---------- ANNOTATIONS ---------- */
+  .annot-panel{padding-top:6px;}
+  .annot-header{margin-bottom:16px;}
+  .annot-role{
+    display:inline-block; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em;
+    padding:4px 10px; border-radius:20px; margin-bottom:10px;
+  }
+  .annot-role.passenger{background:rgba(27,59,47,0.1); color:var(--pine);}
+  .annot-role.driver{background:rgba(232,163,61,0.22); color:var(--amber-2);}
+  .annot-header h2{
+    font-family:var(--font-display); font-weight:700; font-size:30px; margin:0 0 8px; color:var(--asphalt);
+  }
+  .annot-header p{font-size:13.5px; line-height:1.6; color:rgba(43,42,37,0.7); max-width:52ch; margin:0;}
+  .annot-list{list-style:none; margin:22px 0 0; padding:0; display:flex; flex-direction:column; gap:14px;}
+  .annot-list li{display:flex; gap:12px; align-items:flex-start;}
+  .annot-list .n{
+    width:22px;height:22px;border-radius:50%; background:var(--amber); color:var(--asphalt);
+    font-family:var(--font-body); font-weight:700; font-size:11.5px;
+    display:flex; align-items:center; justify-content:center; flex-shrink:0; margin-top:1px;
+  }
+  .annot-list .t{font-size:13.5px; font-weight:700; color:var(--asphalt); margin-bottom:2px;}
+  .annot-list .d{font-size:12.5px; line-height:1.55; color:rgba(43,42,37,0.68);}
+
+  footer{max-width:1040px; margin:56px auto 0; padding:24px 20px 0; border-top:1px solid var(--line); font-size:12px; color:rgba(43,42,37,0.5); text-align:center;}
+
+  /* ---------- extra components for added screens ---------- */
+  .otp-row{display:flex; gap:8px; justify-content:center; margin:18px 0 14px;}
+  .otp-box{width:36px;height:44px;border:1.5px solid var(--pine);border-radius:10px;display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-weight:700;font-size:20px;color:var(--pine);background:var(--paper);}
+  .pay-opt{display:flex; align-items:center; gap:10px; padding:11px 13px; border:1.5px solid var(--line); border-radius:12px; margin-bottom:8px; font-size:12.5px; font-weight:600;}
+  .pay-opt.on{border-color:var(--pine); background:rgba(27,59,47,0.05);}
+  .pay-radio{width:16px;height:16px;border-radius:50%;border:2px solid var(--mist); flex-shrink:0;}
+  .pay-opt.on .pay-radio{border-color:var(--pine); background:radial-gradient(circle, var(--pine) 0 40%, transparent 44%);}
+  .hold-badge{display:inline-flex; align-items:center; background:rgba(168,70,44,0.12); color:var(--clay); font-size:11px; font-weight:700; padding:5px 10px; border-radius:20px; margin:10px 0 4px;}
+  .status-pill{display:inline-flex; align-items:center; background:rgba(232,163,61,0.2); color:var(--amber-2); font-size:11px; font-weight:700; padding:5px 11px; border-radius:20px;}
+  .timeline{margin-top:6px;}
+  .tl-item{display:flex; gap:10px; padding:6px 0;}
+  .tl-dot{width:10px;height:10px;border-radius:50%;background:var(--mist); margin-top:4px; flex-shrink:0;}
+  .tl-item.done .tl-dot{background:var(--pine);}
+  .tl-item.now .tl-dot{background:var(--amber);}
+  .tl-text .tt{font-size:12.5px; font-weight:600;}
+  .tl-text .ts{font-size:10.5px; color:rgba(43,42,37,0.5);}
+  .contact-row{display:flex; gap:8px; margin-top:8px;}
+  .contact-btn{flex:1; text-align:center; padding:10px; border-radius:12px; background:var(--sand-2); font-size:11.5px; font-weight:700;}
+  .car-marker{position:absolute; width:28px;height:28px;border-radius:50%; background:var(--pine); color:#fff; display:flex; align-items:center; justify-content:center; font-size:13px; box-shadow:0 6px 12px -4px rgba(27,59,47,0.5);}
+  .star-input{display:flex; gap:8px; justify-content:center; margin:14px 0;}
+  .star{font-size:28px; color:var(--mist); line-height:1;}
+  .star.on{color:var(--amber);}
+  .upload-box{border:1.5px dashed var(--mist); border-radius:12px; padding:16px; text-align:center; font-size:11.5px; color:rgba(43,42,37,0.55); margin-bottom:9px; font-weight:600;}
+  .btn-row{display:flex; gap:10px; margin-top:14px;}
+  .accept-full{flex:1; text-align:center; padding:13px; border-radius:14px; background:var(--pine); color:var(--paper); font-weight:700; font-size:13px;}
+  .reject-full{flex:1; text-align:center; padding:13px; border-radius:14px; background:var(--sand-2); color:var(--asphalt); font-weight:700; font-size:13px;}
+  .pax-item{display:flex; justify-content:space-between; align-items:center; background:var(--paper); border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-bottom:8px;}
+  .pax-item .pn{font-size:12.5px; font-weight:600;}
+  .pax-item .pa{font-size:10.5px; color:rgba(43,42,37,0.5);}
+  .pax-tag{font-size:10px; font-weight:700; padding:4px 9px; border-radius:20px; flex-shrink:0;}
+  .pax-tag.done{background:rgba(27,59,47,0.1); color:var(--pine);}
+  .pax-tag.pending{background:rgba(232,163,61,0.2); color:var(--amber-2);}
+</style>
+</head>
+<body>
+
+<section class="hero">
+  <div class="hero-inner">
+    <div class="hero-kicker">Phác thảo giao diện · Passenger App &amp; Driver App</div>
+    <h1>SmartRide</h1>
+    <p>Nền tảng kết nối đi chung xe liên tỉnh, ghép nối đa tiêu chí giữa hành khách và tài xế theo lịch trình — không phải gọi xe tức thời như Grab. 16 màn hình dưới đây phác thảo toàn bộ use case chính: từ đăng ký, tìm chuyến, thanh toán, theo dõi hành trình, đến đăng chuyến và vận hành phía tài xế. Xem đặc tả use case đầy đủ (actor, tiền/hậu điều kiện, luồng sự kiện) trong file Word đi kèm.</p>
+  </div>
+</section>
+
+<div class="route-wrap">
+  <nav class="route-nav">
+    <div class="route-track" id="routeTrack">
+      <!-- stops injected by JS -->
+    </div>
+  </nav>
+</div>
+
+<div class="viewer-wrap">
+  <div class="viewer">
+    <div class="phone-stage">
+      <div class="phone">
+
+        <!-- 1. HOME -->
+        <div class="phone-screen active" data-screen="home">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar">
+            <div class="brand"><span class="dot"></span>SmartRide</div>
+            <div class="sub">TP. Hồ Chí Minh</div>
+          </div>
+          <div class="screen-body">
+            <div class="search-box">
+              <div class="pin">📍</div>
+              <div>
+                <div class="txt"><span class="num">1</span>Bạn muốn đi đâu?</div>
+                <div class="sub">Từ vị trí hiện tại</div>
+              </div>
+            </div>
+            <div class="section-label"><span class="num">2</span>Tuyến phổ biến</div>
+            <div class="chip-row">
+              <div class="chip">TP.HCM → Đà Lạt</div>
+              <div class="chip">TP.HCM → Vũng Tàu</div>
+              <div class="chip">HN → Hải Phòng</div>
+              <div class="chip">Quảng Ngãi → Đà Nẵng</div>
+            </div>
+            <div class="section-label">Chuyến sắp khởi hành gần bạn</div>
+            <div class="card">
+              <div class="trip-row">
+                <div>
+                  <div style="font-weight:700;font-size:13px;">TP.HCM → Đà Lạt</div>
+                  <div class="badge-seat">SUV 7 chỗ · 4 ghế trống</div>
+                </div>
+                <div class="trip-time">05:30</div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="trip-row">
+                <div>
+                  <div style="font-weight:700;font-size:13px;">TP.HCM → Vũng Tàu</div>
+                  <div class="badge-seat">Sedan 4 chỗ · 2 ghế trống</div>
+                </div>
+                <div class="trip-time">06:00</div>
+              </div>
+            </div>
+          </div>
+          <div class="bottom-nav">
+            <div class="nav-item on"><div class="ic"></div>Trang chủ</div>
+            <div class="nav-item"><div class="ic"></div>Chuyến của tôi</div>
+            <div class="nav-item"><div class="ic"></div><span class="num" style="margin:0;">3</span></div>
+            <div class="nav-item"><div class="ic"></div>Tài khoản</div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+
+        <!-- 2. SEARCH FORM -->
+        <div class="phone-screen" data-screen="search">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar"><div class="brand" style="font-size:17px;">← Tìm chuyến</div></div>
+          <div class="screen-body">
+            <div class="field">
+              <div class="fl"><span class="num">1</span>Điểm đón</div>
+              <div class="fv">📍 Vị trí hiện tại — Q. Thủ Đức</div>
+            </div>
+            <div class="field">
+              <div class="fl">Điểm đến</div>
+              <div class="fv">Mũi Né...</div>
+            </div>
+            <div class="autocomplete">
+              <div class="ac-item"><b>Mũi Né</b>, Phan Thiết<div class="ac-sub"><span class="num">2</span>Gợi ý cả vùng du lịch</div></div>
+              <div class="ac-item">Mũi Né Bay Resort</div>
+              <div class="ac-item">Đồi cát bay Mũi Né</div>
+            </div>
+            <div class="section-label">Thông tin chuyến</div>
+            <div class="row2">
+              <div class="field"><div class="fl">Ngày</div><div class="fv">12/09/2026</div></div>
+              <div class="field"><div class="fl">Số khách</div><div class="fv">3 người</div></div>
+            </div>
+            <div class="row2">
+              <div class="field"><div class="fl">Loại xe</div><div class="fv">4–7 chỗ</div></div>
+              <div class="field"><div class="fl">Khung giờ</div><div class="fv">05:00–07:00</div></div>
+            </div>
+            <div class="section-label"><span class="num">3</span>Tuỳ chọn nâng cao</div>
+            <div class="row2">
+              <div class="field"><div class="fl">Loại chuyến</div><div class="fv">Shared</div></div>
+              <div class="field"><div class="fl">Lệch tuyến tối đa</div><div class="fv">20 phút</div></div>
+            </div>
+            <div class="btn-primary"><span class="num" style="background:var(--paper);color:var(--pine);">4</span>Tìm chuyến</div>
+          </div>
+        </div>
+
+        <!-- 3. MAP PICKUP -->
+        <div class="phone-screen" data-screen="map">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar"><div class="brand" style="font-size:17px;">← Xác nhận điểm đón</div></div>
+          <div class="screen-body">
+            <div class="map-block">
+              <svg width="100%" height="100%" viewBox="0 0 300 230" preserveAspectRatio="none" style="position:absolute;inset:0;">
+                <path d="M0,180 C60,150 90,190 150,140 C210,90 240,120 300,60" stroke="#C9C0A3" stroke-width="10" fill="none"/>
+                <path d="M0,180 C60,150 90,190 150,140 C210,90 240,120 300,60" stroke="#F7F4EC" stroke-width="2" stroke-dasharray="8 8" fill="none"/>
+              </svg>
+              <div class="map-pin"><div class="head"></div></div>
+            </div>
+            <div class="card">
+              <div style="font-weight:700; font-size:13px;"><span class="num">1</span>123 Đường Võ Văn Ngân, Thủ Đức</div>
+              <div style="font-size:11px; color:rgba(43,42,37,0.55); margin:5px 0 10px;">Kéo ghim để chỉnh vị trí đón — đầu hẻm, trước cổng...</div>
+              <div class="btn-primary"><span class="num" style="background:var(--paper);color:var(--pine);">2</span>Xác nhận điểm đón</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. RESULTS -->
+        <div class="phone-screen" data-screen="results">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="screen-body" style="padding-top:12px;">
+            <div class="map-block" style="height:110px;">
+              <svg width="100%" height="100%" viewBox="0 0 300 110" preserveAspectRatio="none" style="position:absolute;inset:0;">
+                <path d="M0,90 C80,60 120,100 180,50 C220,20 260,40 300,10" stroke="#C9C0A3" stroke-width="8" fill="none"/>
+              </svg>
+            </div>
+            <div class="chip-row" style="margin-top:10px;">
+              <div class="filter-chip on"><span class="num" style="margin:0 4px 0 0;">1</span>Best Match</div>
+              <div class="filter-chip">Rẻ nhất</div>
+              <div class="filter-chip">Nhanh nhất</div>
+              <div class="filter-chip">Ít lệch tuyến</div>
+              <div class="filter-chip">Đánh giá cao</div>
+            </div>
+            <div class="card" style="margin-top:12px;">
+              <div class="trip-row">
+                <div>
+                  <div style="font-weight:700; font-size:13px;">SUV 7 chỗ</div>
+                  <div class="badge-seat">Còn 3/7 ghế</div>
+                  <div class="eta">ETA 3h20 · Đón lúc 05:30</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="trip-time">05:30</div>
+                  <div class="price">280.000đ</div>
+                </div>
+              </div>
+              <div class="link"><span class="num">2</span>Xem chi tiết →</div>
+            </div>
+            <div class="card">
+              <div class="trip-row">
+                <div>
+                  <div style="font-weight:700; font-size:13px;">Sedan 4 chỗ</div>
+                  <div class="badge-seat">Còn 1/4 ghế</div>
+                  <div class="eta">ETA 3h40 · Đón lúc 06:00</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="trip-time">06:00</div>
+                  <div class="price">320.000đ</div>
+                </div>
+              </div>
+              <div class="link">Xem chi tiết →</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5. TRIP DETAIL -->
+        <div class="phone-screen" data-screen="detail">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar"><div class="brand" style="font-size:17px;">← Chi tiết chuyến</div></div>
+          <div class="screen-body">
+            <div class="card">
+              <div style="display:flex; gap:10px; align-items:center;">
+                <div class="avatar">M</div>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">Minh</div>
+                  <div class="stars">★★★★★ <span style="color:rgba(43,42,37,0.5); font-size:11px;">4.9</span></div>
+                </div>
+                <div style="margin-left:auto;" class="score-pill"><span class="num" style="background:var(--paper);color:var(--amber-2);">1</span>95%</div>
+              </div>
+              <div class="car-swatch">Toyota Innova 2023 · 43A-12345</div>
+              <div class="checklist">
+                <div class="section-label" style="margin-top:0;"><span class="num">2</span>Tại sao chuyến này?</div>
+                <div class="check-item"><span class="tick">✓</span>Giờ khởi hành phù hợp</div>
+                <div class="check-item"><span class="tick">✓</span>Tuyến đường trùng 92%</div>
+                <div class="check-item"><span class="tick">✓</span>Còn 3 ghế trống</div>
+                <div class="check-item"><span class="tick">✓</span>Lệch tuyến chỉ 8 phút</div>
+                <div class="check-item"><span class="tick">✓</span>Rẻ hơn 12% so với xe riêng</div>
+              </div>
+              <div class="kv"><div class="k">Phạm vi đón trả</div><div class="v">20 km</div></div>
+              <div class="kv"><div class="k">Chiến lược nhận khách</div><div class="v">Auto Accept</div></div>
+              <div class="quote">"Có dừng nghỉ giữa đường 15 phút"</div>
+            </div>
+            <div class="btn-primary"><span class="num" style="background:var(--paper);color:var(--pine);">3</span>Đặt 2 ghế · 560.000đ</div>
+          </div>
+        </div>
+
+        <!-- 6. POST REQUEST -->
+        <div class="phone-screen" data-screen="postreq">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar"><div class="brand" style="font-size:17px;">← Đăng yêu cầu chuyến</div></div>
+          <div class="screen-body">
+            <div class="banner">Không tìm thấy chuyến phù hợp? Đăng yêu cầu để tài xế trên tuyến này chủ động nhận.</div>
+            <div class="row2">
+              <div class="field"><div class="fl">Từ</div><div class="fv">TP.HCM</div></div>
+              <div class="field"><div class="fl">Đến</div><div class="fv">Đà Lạt</div></div>
+            </div>
+            <div class="row2">
+              <div class="field"><div class="fl">Ngày</div><div class="fv">20/09</div></div>
+              <div class="field"><div class="fl">Khung giờ</div><div class="fv">05:00–06:30</div></div>
+            </div>
+            <div class="field"><div class="fl">Số hành khách</div><div class="fv">3 người</div></div>
+            <div class="section-label"><span class="num">1</span>Khoảng giá mong muốn</div>
+            <div class="range-track"><div class="range-fill"></div></div>
+            <div class="range-labels"><span>200.000đ</span><span>400.000đ</span></div>
+            <div class="note"><span class="num">2</span>Tài xế đã đăng ký tuyến TP.HCM–Đà Lạt sẽ nhận thông báo tự động khi yêu cầu này được đăng.</div>
+            <div class="btn-primary"><span class="num" style="background:var(--paper);color:var(--pine);">3</span>Đăng yêu cầu</div>
+          </div>
+        </div>
+
+        <!-- 7. DRIVER PUBLISH -->
+        <div class="phone-screen" data-screen="publish">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar dark"><div class="brand" style="font-size:17px;">← Đăng chuyến</div></div>
+          <div class="screen-body">
+            <div class="row2">
+              <div class="field"><div class="fl">Xuất phát</div><div class="fv">TP.HCM</div></div>
+              <div class="field"><div class="fl">Điểm đến</div><div class="fv">Đà Lạt</div></div>
+            </div>
+            <div class="row2">
+              <div class="field"><div class="fl">Ngày · Giờ</div><div class="fv">12/09 · 05:30</div></div>
+              <div class="field"><div class="fl">Giá / người</div><div class="fv">200.000đ</div></div>
+            </div>
+            <div class="field"><div class="fl">Ghế trống / Tổng</div><div class="fv">4 / 7 · SUV</div></div>
+            <div class="section-label"><span class="num">1</span>Phạm vi đón trả</div>
+            <div class="range-track"><div class="range-fill" style="left:0;right:60%;"></div></div>
+            <div class="range-labels"><span>0 km</span><span>20 km</span></div>
+            <div class="toggle-row">
+              <div style="font-size:12.5px; font-weight:600;"><span class="num">2</span>Chiều về (tuỳ chọn)</div>
+              <div class="toggle"></div>
+            </div>
+            <div class="section-label"><span class="num">3</span>Chiến lược nhận khách</div>
+            <div class="segmented">
+              <div class="seg-opt on">Auto Accept</div>
+              <div class="seg-opt">Tài xế duyệt</div>
+              <div class="seg-opt">Chỉ mời</div>
+            </div>
+            <div class="btn-primary" style="background:var(--amber); color:var(--asphalt);">Đăng chuyến</div>
+          </div>
+        </div>
+
+        <!-- 8. DRIVER DASHBOARD -->
+        <div class="phone-screen" data-screen="dashboard">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar dark">
+            <div class="brand" style="font-size:19px;">Xin chào, Minh</div>
+            <div class="sub">Chuyến TP.HCM → Đà Lạt · 05:30</div>
+          </div>
+          <div class="screen-body">
+            <div class="section-label" style="margin-top:10px;"><span class="num">1</span>Hiệu suất chuyến đi</div>
+            <div class="stat-grid">
+              <div class="stat-box"><div class="sv">6/7</div><div class="sl">Số ghế đã đặt</div></div>
+              <div class="stat-box">
+                <div class="sv">85%</div><div class="sl">Tỉ lệ lấp đầy</div>
+                <div class="occ-bar"><div class="occ-fill"></div></div>
+              </div>
+              <div class="stat-box"><div class="sv">2.4tr</div><div class="sl">Doanh thu (đ)</div></div>
+              <div class="stat-box"><div class="sv"><span class="num">2</span>8 km</div><div class="sl">Quãng đường chạy rỗng</div></div>
+            </div>
+            <div class="section-label"><span class="num">3</span>Yêu cầu chuyến đi phù hợp</div>
+            <div class="rq-card">
+              <div class="rq-left">
+                <div class="id">RQ1023</div>
+                <div class="rt">TP.HCM → Đà Lạt · 3 khách</div>
+                <div class="meta">Đón Thủ Đức · lệch +12 phút</div>
+                <div class="mini-btns"><div class="mini-btn accept">Nhận</div><div class="mini-btn reject">Bỏ qua</div></div>
+              </div>
+              <div class="rq-score">94%</div>
+            </div>
+            <div class="rq-card">
+              <div class="rq-left">
+                <div class="id">RQ1025</div>
+                <div class="rt">Thủ Đức → Đà Lạt · 1 khách</div>
+                <div class="meta">Đón 05:30</div>
+                <div class="mini-btns"><div class="mini-btn accept">Nhận</div><div class="mini-btn reject">Bỏ qua</div></div>
+              </div>
+              <div class="rq-score">87%</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 9. AUTH -->
+        <div class="phone-screen" data-screen="auth">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="screen-body" style="display:flex; flex-direction:column; align-items:center; padding-top:54px;">
+            <div style="font-family:var(--font-display); font-weight:700; font-size:24px; color:var(--pine); display:flex; align-items:center; gap:8px;"><span style="width:10px;height:10px;border-radius:50%;background:var(--amber); display:inline-block;"></span>SmartRide</div>
+            <div style="font-size:15px; font-weight:700; margin-top:30px;"><span class="num">1</span>Xác thực OTP</div>
+            <div style="font-size:11.5px; color:rgba(43,42,37,0.55); margin-top:6px; text-align:center; line-height:1.5;">Mã gồm 6 số đã được gửi tới<br><b>090 123 45 67</b></div>
+            <div class="otp-row">
+              <div class="otp-box">4</div><div class="otp-box">8</div><div class="otp-box">2</div><div class="otp-box">1</div><div class="otp-box"></div><div class="otp-box"></div>
+            </div>
+            <div style="font-size:11px; color:var(--amber-2); font-weight:700;"><span class="num">2</span>Gửi lại mã sau 00:47</div>
+            <div class="btn-primary" style="width:100%; margin-top:34px;"><span class="num" style="background:var(--paper);color:var(--pine);">3</span>Xác nhận</div>
+          </div>
+        </div>
+
+        <!-- 10. PAYMENT -->
+        <div class="phone-screen" data-screen="payment">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar"><div class="brand" style="font-size:17px;">← Thanh toán</div></div>
+          <div class="screen-body">
+            <div class="card">
+              <div style="font-weight:700; font-size:13px;">TP.HCM → Đà Lạt · 05:30</div>
+              <div class="eta">Tài xế Minh · SUV 7 chỗ · 2 ghế</div>
+            </div>
+            <div class="section-label" style="margin-top:8px;"><span class="num">1</span>Phương thức thanh toán</div>
+            <div class="pay-opt on"><div class="pay-radio"></div>Ví SmartPay</div>
+            <div class="pay-opt"><div class="pay-radio"></div>Chuyển khoản ngân hàng</div>
+            <div class="pay-opt"><div class="pay-radio"></div>Tiền mặt khi lên xe</div>
+            <div class="section-label">Chi tiết thanh toán</div>
+            <div class="kv"><div class="k">Giá vé × 2 ghế</div><div class="v">560.000đ</div></div>
+            <div class="kv"><div class="k">Phí dịch vụ</div><div class="v">10.000đ</div></div>
+            <div class="kv"><div class="k" style="font-weight:700;">Tổng cộng</div><div class="v" style="font-weight:700; color:var(--pine);">570.000đ</div></div>
+            <div class="hold-badge"><span class="num" style="background:var(--clay);color:#fff;">2</span>Giữ ghế trong 09:42</div>
+            <div class="btn-primary"><span class="num" style="background:var(--paper);color:var(--pine);">3</span>Xác nhận & thanh toán</div>
+          </div>
+        </div>
+
+        <!-- 11. TRACKING -->
+        <div class="phone-screen" data-screen="tracking">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="screen-body" style="padding-top:12px;">
+            <div class="map-block" style="height:150px;">
+              <svg width="100%" height="100%" viewBox="0 0 300 150" preserveAspectRatio="none" style="position:absolute;inset:0;">
+                <path d="M0,120 C70,100 110,140 170,90 C220,50 250,70 300,20" stroke="#C9C0A3" stroke-width="9" fill="none"/>
+              </svg>
+              <div class="car-marker" style="top:38%; left:52%;">🚐</div>
+            </div>
+            <div class="card">
+              <div class="status-pill"><span class="num" style="background:var(--paper);color:var(--amber-2);">1</span>Tài xế đang đến điểm đón · 6 phút</div>
+              <div style="display:flex; align-items:center; gap:10px; margin-top:12px;">
+                <div class="avatar">M</div>
+                <div><div style="font-weight:700; font-size:13px;">Minh</div><div class="stars">★★★★★ <span style="color:rgba(43,42,37,0.5); font-size:11px;">4.9</span></div></div>
+              </div>
+              <div style="font-size:11px; font-weight:600; color:rgba(43,42,37,0.5); margin-top:12px;"><span class="num">2</span>Liên hệ tài xế</div>
+              <div class="contact-row"><div class="contact-btn">💬 Nhắn tin</div><div class="contact-btn">📞 Gọi (ẩn số)</div></div>
+            </div>
+            <div class="section-label"><span class="num">3</span>Hành trình</div>
+            <div class="timeline">
+              <div class="tl-item done"><div class="tl-dot"></div><div class="tl-text"><div class="tt">Xuất phát · Bến xe Miền Đông</div><div class="ts">05:32</div></div></div>
+              <div class="tl-item now"><div class="tl-dot"></div><div class="tl-text"><div class="tt">Đón bạn · Thủ Đức</div><div class="ts">Dự kiến 05:44</div></div></div>
+              <div class="tl-item"><div class="tl-dot"></div><div class="tl-text"><div class="tt">Trả bạn · Đà Lạt</div><div class="ts">Dự kiến 09:10</div></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 12. RATING -->
+        <div class="phone-screen" data-screen="rating">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="screen-body" style="text-align:center; padding-top:30px;">
+            <div style="font-size:26px;">🎉</div>
+            <div style="font-weight:700; font-size:15px; margin-top:8px;">Chuyến đi đã hoàn thành</div>
+            <div class="avatar" style="margin:16px auto 6px;">M</div>
+            <div style="font-size:13px; font-weight:600;">Bạn thấy tài xế Minh thế nào?</div>
+            <div class="star-input"><span class="num">1</span>
+              <span class="star on">★</span><span class="star on">★</span><span class="star on">★</span><span class="star on">★</span><span class="star">★</span>
+            </div>
+            <div style="text-align:left;">
+              <div style="font-size:11px; font-weight:600; color:rgba(43,42,37,0.5); margin-bottom:8px;"><span class="num">2</span>Nhận xét nhanh</div>
+              <div class="chip-row" style="margin-top:0;">
+                <div class="chip" style="background:var(--pine); color:var(--paper);">Đúng giờ</div>
+                <div class="chip">Lái xe an toàn</div>
+                <div class="chip">Xe sạch sẽ</div>
+                <div class="chip">Thân thiện</div>
+              </div>
+            </div>
+            <div class="btn-primary" style="margin-top:20px;"><span class="num" style="background:var(--paper);color:var(--pine);">3</span>Gửi đánh giá</div>
+            <div style="font-size:11.5px; color:rgba(43,42,37,0.45); margin-top:12px; font-weight:600;">Bỏ qua</div>
+          </div>
+        </div>
+
+        <!-- 13. MY TRIPS -->
+        <div class="phone-screen" data-screen="mytrips">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar"><div class="brand" style="font-size:17px;">Chuyến của tôi</div></div>
+          <div class="screen-body">
+            <div class="segmented"><div class="seg-opt on"><span class="num" style="margin-right:4px;">1</span>Sắp tới</div><div class="seg-opt">Đã hoàn thành</div></div>
+            <div class="card">
+              <div class="trip-row">
+                <div>
+                  <div style="font-weight:700; font-size:13px;">TP.HCM → Đà Lạt</div>
+                  <div class="badge-seat" style="background:rgba(27,59,47,0.1); color:var(--pine);">Đã xác nhận</div>
+                </div>
+                <div class="trip-time">05:30</div>
+              </div>
+              <div class="link" style="color:var(--clay);"><span class="num" style="background:var(--clay); color:#fff;">2</span>Hủy chuyến</div>
+            </div>
+            <div class="note"><span class="num">3</span>Hủy trước 2 giờ so với giờ khởi hành được hoàn 100%. Hủy trong vòng 2 giờ chỉ hoàn 50%.</div>
+            <div class="card" style="opacity:0.55;">
+              <div class="trip-row">
+                <div>
+                  <div style="font-weight:700; font-size:13px;">TP.HCM → Vũng Tàu</div>
+                  <div class="badge-seat">Đã hoàn thành</div>
+                </div>
+                <div class="trip-time" style="font-size:20px;">06:00</div>
+              </div>
+            </div>
+          </div>
+          <div class="bottom-nav">
+            <div class="nav-item"><div class="ic"></div>Trang chủ</div>
+            <div class="nav-item on"><div class="ic"></div>Chuyến của tôi</div>
+            <div class="nav-item"><div class="ic"></div>Yêu cầu</div>
+            <div class="nav-item"><div class="ic"></div>Tài khoản</div>
+          </div>
+          <div class="home-indicator"></div>
+        </div>
+
+        <!-- 14. DRIVER REGISTRATION -->
+        <div class="phone-screen" data-screen="driverreg">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar dark"><div class="brand" style="font-size:16px;">← Trở thành tài xế</div></div>
+          <div class="screen-body">
+            <div class="section-label" style="margin-top:10px;"><span class="num">1</span>Thông tin xe</div>
+            <div class="upload-box">📷 Tải ảnh xe</div>
+            <div class="row2">
+              <div class="field"><div class="fl">Loại xe</div><div class="fv">SUV 7 chỗ</div></div>
+              <div class="field"><div class="fl">Biển số</div><div class="fv">43A-123.45</div></div>
+            </div>
+            <div class="section-label"><span class="num">2</span>Giấy tờ xác minh</div>
+            <div class="upload-box">🪪 Tải ảnh Giấy phép lái xe</div>
+            <div class="upload-box">📄 Tải ảnh Đăng ký xe</div>
+            <div class="note"><span class="num">3</span>Hồ sơ sẽ được đối chiếu và phản hồi trong vòng 24 giờ.</div>
+            <div class="btn-primary" style="background:var(--amber); color:var(--asphalt);">Gửi hồ sơ xác minh</div>
+          </div>
+        </div>
+
+        <!-- 15. REQUEST DETAIL -->
+        <div class="phone-screen" data-screen="requestdetail">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar dark"><div class="brand" style="font-size:16px;">← Yêu cầu RQ1023</div></div>
+          <div class="screen-body">
+            <div class="card">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <div class="avatar">L</div>
+                <div>
+                  <div style="font-weight:700; font-size:13px;">Lan</div>
+                  <div class="stars">★★★★★ <span style="color:rgba(43,42,37,0.5); font-size:11px;">4.8</span></div>
+                </div>
+                <div style="margin-left:auto;" class="score-pill"><span class="num" style="background:var(--paper);color:var(--amber-2);">1</span>94%</div>
+              </div>
+              <div class="kv" style="margin-top:8px;"><div class="k">Điểm đón</div><div class="v">Thủ Đức</div></div>
+              <div class="kv"><div class="k">Số khách</div><div class="v">3 người</div></div>
+              <div class="kv"><div class="k">Độ lệch tuyến</div><div class="v">+12 phút</div></div>
+              <div class="kv"><div class="k">Giá đề xuất</div><div class="v">3 × 200.000đ</div></div>
+            </div>
+            <div class="note"><span class="num">2</span>Yêu cầu tự động hết hạn sau 05:00 nếu không phản hồi.</div>
+            <div style="font-size:11px; font-weight:600; color:rgba(43,42,37,0.5); margin-top:12px;"><span class="num">3</span>Quyết định của tài xế</div>
+            <div class="btn-row">
+              <div class="accept-full">Nhận yêu cầu</div>
+              <div class="reject-full">Bỏ qua</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 16. TRIP CONTROL -->
+        <div class="phone-screen" data-screen="tripctl">
+          <div class="status-bar"><span>9:41</span><span class="status-icons"><span></span><span></span><span></span></span></div>
+          <div class="app-bar dark">
+            <div class="brand" style="font-size:17px;">TP.HCM → Đà Lạt</div>
+            <div class="sub">05:30 · SUV 7 chỗ</div>
+          </div>
+          <div class="screen-body">
+            <div class="map-block" style="height:130px;">
+              <svg width="100%" height="100%" viewBox="0 0 300 130" preserveAspectRatio="none" style="position:absolute;inset:0;">
+                <path d="M0,110 C70,90 110,120 170,70 C220,35 250,55 300,15" stroke="#C9C0A3" stroke-width="9" fill="none"/>
+              </svg>
+              <div class="car-marker" style="top:45%; left:60%;">🚐</div>
+            </div>
+            <div class="section-label" style="margin-top:6px;"><span class="num">1</span>Danh sách đón khách</div>
+            <div class="pax-item"><div><div class="pn">Lan · 3 khách</div><div class="pa">Thủ Đức</div></div><div class="pax-tag done">Đã đón</div></div>
+            <div class="pax-item"><div><div class="pn">Huy · 1 khách</div><div class="pa">Dĩ An</div></div><div class="pax-tag done">Đã đón</div></div>
+            <div class="pax-item"><div><div class="pn">Trang · 2 khách</div><div class="pa">Bảo Lộc</div></div><div class="pax-tag pending">Chưa đón</div></div>
+            <div class="section-label"><span class="num">2</span>Trạng thái chuyến</div>
+            <div class="note">Đã đón 2/3 nhóm khách · còn 1 điểm dừng phía trước.</div>
+            <div class="btn-primary" style="background:var(--clay); color:#fff;"><span class="num" style="background:#fff;color:var(--clay);">3</span>Kết thúc chuyến</div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="annot-panel" id="annotPanel"></div>
+  </div>
+</div>
+
+<footer>Phác thảo ý tưởng — dựng từ báo cáo mô tả đề tài SmartRide. Bố cục và nội dung chỉ mang tính minh hoạ luồng chức năng.</footer>
+
+<script>
+const screens = [
+  {
+    id:'auth', role:'passenger', roleLabel:'UC-01', label:'Đăng ký / Đăng nhập',
+    title:'Đăng ký / Đăng nhập', desc:'Xác thực bằng số điện thoại + OTP — dùng chung cho cả Hành khách và Tài xế trước khi vào app.',
+    items:[
+      ['Nhập OTP','6 ô số tách biệt, tự động chuyển ô khi nhập — chuẩn UX xác thực phổ biến.'],
+      ['Gửi lại mã','Đếm ngược 60 giây trước khi cho phép gửi lại, tránh spam SMS.'],
+      ['Xác nhận','Nếu là số điện thoại mới, hệ thống sẽ hỏi thêm họ tên và ảnh đại diện trước khi vào Trang chủ.'],
+    ]
+  },
+  {
+    id:'home', role:'passenger', roleLabel:'Hành khách', label:'Trang chủ',
+    title:'Trang chủ', desc:'Điểm vào chính của app Hành khách — ưu tiên nhập liệu nhanh và gợi ý sẵn các tuyến hay đi.',
+    items:[
+      ['Ô tìm kiếm chính','Nhấn "Bạn muốn đi đâu?" để mở màn hình tìm chuyến (UC-02) — mô phỏng UX quen thuộc của Be/Grab.'],
+      ['Tuyến phổ biến','Các chip gợi ý nhanh những tuyến liên tỉnh hay được tìm: TP.HCM–Đà Lạt, HN–Hải Phòng...'],
+      ['Tab "Yêu cầu"','Lối tắt tới màn Đăng yêu cầu chuyến đi (UC-06) khi không muốn tìm kiếm thủ công.'],
+    ]
+  },
+  {
+    id:'search', role:'passenger', roleLabel:'UC-02', label:'Tìm chuyến',
+    title:'Tìm kiếm chuyến đi', desc:'Form nhập điểm đón/đến và các tiêu chí lọc — đây là input chính cho Matching Engine (UC-16).',
+    items:[
+      ['Điểm đón tự động','Mặc định điền bằng GPS hiện tại hoặc landmark gần nhất; có thể sửa tay với autocomplete.'],
+      ['Destination zone','Gõ "Mũi Né" gợi ý cả vùng du lịch, không chỉ một địa chỉ chính xác — phù hợp nhu cầu du lịch.'],
+      ['Tuỳ chọn nâng cao','Loại chuyến (Private/Shared/Group), độ lệch tuyến tối đa, hình thức đón, hành lý.'],
+      ['Nút tìm chuyến','Gửi toàn bộ tiêu chí cho Matching Engine để trả kết quả ở bước tiếp theo.'],
+    ]
+  },
+  {
+    id:'map', role:'passenger', roleLabel:'UC-03', label:'Xác nhận điểm đón',
+    title:'Xác nhận điểm đón', desc:'Cho phép hành khách tinh chỉnh vị trí đón chính xác đến từng con hẻm trước khi hệ thống tìm kiếm.',
+    items:[
+      ['Ghim kéo được','Dời pin lệch 10–15m so với điểm ban đầu — ví dụ sang bên kia đường hoặc đầu hẻm.'],
+      ['Nút xác nhận','Chốt điểm đón rồi mới kích hoạt tìm kiếm — tránh việc tìm sai vị trí phải làm lại.'],
+    ]
+  },
+  {
+    id:'results', role:'passenger', roleLabel:'UC-02', label:'Kết quả tìm chuyến',
+    title:'Kết quả tìm chuyến', desc:'Danh sách hiển thị dạng Bottom Sheet phía dưới bản đồ, có thể sắp xếp theo nhiều tiêu chí khác nhau.',
+    items:[
+      ['Bộ lọc sắp xếp','Best Match / Rẻ nhất / Nhanh nhất / Ít lệch tuyến / Đánh giá cao — hành khách tự chọn ưu tiên.'],
+      ['Xem chi tiết','Mỗi thẻ tóm tắt loại xe, ghế trống, giờ khởi hành, giá/người, ETA — bấm để xem đầy đủ (UC-04).'],
+    ]
+  },
+  {
+    id:'detail', role:'passenger', roleLabel:'UC-04', label:'Chi tiết chuyến',
+    title:'Xem chi tiết & so sánh chuyến', desc:'Thông tin đầy đủ về tài xế, xe và lý do hệ thống đề xuất chuyến này — tăng độ tin cậy trước khi đặt.',
+    items:[
+      ['Điểm phù hợp (Matching Score)','Con số cụ thể (95%) cho thấy mức độ khớp giữa hành khách và chuyến — không phải lựa chọn mù.'],
+      ['"Tại sao chuyến này?"','Checklist giải thích minh bạch lý do đề xuất: giờ, lộ trình trùng, ghế trống, lệch tuyến, giá.'],
+      ['Nút đặt chỗ','Chuyển sang màn Thanh toán (UC-05) để chốt số ghế và giá cuối cùng.'],
+    ]
+  },
+  {
+    id:'payment', role:'passenger', roleLabel:'UC-05', label:'Thanh toán',
+    title:'Đặt chuyến & Thanh toán', desc:'Hành khách chọn phương thức thanh toán và xác nhận giữ chỗ — ghế được tạm giữ trong thời gian đếm ngược.',
+    items:[
+      ['Phương thức thanh toán','Ví điện tử, chuyển khoản hoặc tiền mặt khi lên xe — chọn 1 trong 3.'],
+      ['Giữ ghế tạm thời','Đếm ngược 10 phút để hoàn tất thanh toán, tránh mất chỗ vào tay người khác.'],
+      ['Xác nhận & thanh toán','Nếu chiến lược là Auto Accept, chuyến được xác nhận ngay; nếu không, chuyển trạng thái "Chờ tài xế duyệt".'],
+    ]
+  },
+  {
+    id:'postreq', role:'passenger', roleLabel:'UC-06', label:'Đăng yêu cầu',
+    title:'Đăng yêu cầu chuyến đi', desc:'Dành cho trường hợp không tìm thấy chuyến phù hợp — biến nhu cầu thành Request Pool cho tài xế.',
+    items:[
+      ['Khoảng giá mong muốn','Hành khách đề xuất mức giá sẵn sàng trả, giúp tài xế cân nhắc trước khi nhận.'],
+      ['Thông báo tự động','Chỉ tài xế đã đăng ký tuyến tương ứng mới nhận thông báo — tránh spam toàn hệ thống.'],
+      ['Sau khi tài xế nhận','Yêu cầu được publish lên Trip Marketplace như một chuyến bình thường, khách khác có thể ghép thêm.'],
+    ]
+  },
+  {
+    id:'tracking', role:'passenger', roleLabel:'UC-07', label:'Theo dõi hành trình',
+    title:'Theo dõi hành trình thời gian thực', desc:'Kích hoạt khi tài xế bắt đầu chuyến (UC-13) — cho hành khách thấy vị trí xe và các mốc hành trình.',
+    items:[
+      ['Trạng thái + ETA','Cập nhật theo thời gian thực: đang đến điểm đón, đang đón khách, đang di chuyển.'],
+      ['Liên hệ ẩn danh','Nhắn tin hoặc gọi qua tổng đài ẩn số — không lộ số điện thoại thật của hai bên.'],
+      ['Dòng thời gian hành trình','Các mốc đón/trả của toàn bộ khách trên chuyến, không chỉ riêng bạn.'],
+    ]
+  },
+  {
+    id:'rating', role:'passenger', roleLabel:'UC-08', label:'Đánh giá chuyến đi',
+    title:'Đánh giá chuyến đi', desc:'Hiện ngay sau khi chuyến hoàn thành. Giao diện tương tự cũng được Tài xế dùng để đánh giá hành khách (UC-15).',
+    items:[
+      ['Chấm sao','Thang 1–5 sao cho tài xế (hoặc hành khách, nếu là phía tài xế đánh giá).'],
+      ['Thẻ nhận xét nhanh','Chọn nhanh các tiêu chí phổ biến thay vì phải gõ nhận xét dài.'],
+      ['Gửi đánh giá','Không bắt buộc — có thể "Bỏ qua" và đánh giá sau trong mục Chuyến của tôi (UC-09).'],
+    ]
+  },
+  {
+    id:'mytrips', role:'passenger', roleLabel:'UC-09', label:'Chuyến của tôi',
+    title:'Quản lý chuyến của tôi', desc:'Danh sách chuyến Sắp tới / Đã hoàn thành, kèm khả năng hủy chuyến theo chính sách hoàn tiền.',
+    items:[
+      ['Tab trạng thái','Tách riêng chuyến sắp tới và lịch sử đã đi, dễ tra cứu.'],
+      ['Hủy chuyến','Chỉ khả dụng với chuyến chưa khởi hành.'],
+      ['Chính sách hoàn tiền','Hiển thị rõ % hoàn tiền theo thời điểm hủy — minh bạch trước khi hành khách xác nhận.'],
+    ]
+  },
+  {
+    id:'driverreg', role:'driver', roleLabel:'UC-10', label:'Đăng ký tài xế',
+    title:'Đăng ký làm tài xế', desc:'Thu thập thông tin xe và giấy tờ để xác minh trước khi cho phép đăng chuyến — điều kiện tiên quyết của UC-11.',
+    items:[
+      ['Thông tin xe','Ảnh xe, loại xe, biển số — hiển thị lại cho hành khách ở màn Chi tiết chuyến.'],
+      ['Giấy tờ xác minh','Giấy phép lái xe và đăng ký xe — bắt buộc để chống giả mạo tài xế.'],
+      ['Thời gian duyệt','Cam kết phản hồi trong 24h, tăng minh bạch cho người đăng ký.'],
+    ]
+  },
+  {
+    id:'publish', role:'driver', roleLabel:'UC-11', label:'Đăng chuyến',
+    title:'Đăng chuyến (Publish Trip)', desc:'Cơ chế cung chính của marketplace — tài xế chủ động công bố chuyến trước khi có khách đặt.',
+    items:[
+      ['Phạm vi đón trả','Bán kính lệch đường tài xế chấp nhận đón khách — input trực tiếp cho thuật toán ghép nối.'],
+      ['Chiều về (tuỳ chọn)','Bật nếu muốn hệ thống tìm khách cho hành trình ngược — nền tảng cho Return Trip Matching.'],
+      ['Chiến lược nhận khách','Auto Accept / Tài xế duyệt / Chỉ mời — kiểm soát mức độ chủ động của tài xế trong việc ghép khách.'],
+    ]
+  },
+  {
+    id:'requestdetail', role:'driver', roleLabel:'UC-12', label:'Chi tiết yêu cầu',
+    title:'Quản lý yêu cầu ghép khách', desc:'Tài xế xem chi tiết một yêu cầu do Matching Engine đề xuất và quyết định nhận hay bỏ qua.',
+    items:[
+      ['Điểm phù hợp','% tương thích giữa yêu cầu và chuyến đã đăng, giúp tài xế ra quyết định nhanh.'],
+      ['Thời hạn phản hồi','Yêu cầu tự hết hạn nếu tài xế không phản hồi kịp — tránh giữ chỗ ảo.'],
+      ['Nhận / Bỏ qua','Nếu chiến lược là Auto Accept, bước này được hệ thống tự thực hiện thay tài xế.'],
+    ]
+  },
+  {
+    id:'tripctl', role:'driver', roleLabel:'UC-13', label:'Bắt đầu / Kết thúc',
+    title:'Bắt đầu / Kết thúc chuyến đi', desc:'Tài xế điều khiển vòng đời chuyến thực tế — kích hoạt theo dõi hành trình cho tất cả hành khách (UC-07).',
+    items:[
+      ['Danh sách đón khách','Thứ tự đón theo lộ trình đã tối ưu (Route Optimization), đánh dấu từng nhóm đã đón.'],
+      ['Trạng thái tổng quan','Tóm tắt tiến độ chuyến để tài xế biết còn bao nhiêu điểm dừng.'],
+      ['Kết thúc chuyến','Chốt doanh thu vào Dashboard và kích hoạt hai chiều đánh giá (UC-08 & UC-15).'],
+    ]
+  },
+  {
+    id:'dashboard', role:'driver', roleLabel:'UC-14', label:'Dashboard',
+    title:'Theo dõi hiệu suất chuyến đi', desc:'Theo dõi hiệu suất chuyến và các yêu cầu ghép khách mới ngay trên một màn hình.',
+    items:[
+      ['Tỉ lệ lấp đầy ghế','Occupancy 85% — chỉ số cốt lõi để đánh giá hiệu quả Route Optimization.'],
+      ['Quãng đường chạy rỗng','Empty distance đo mức deadheading — mục tiêu mà Return Trip Matching hướng tới giảm thiểu.'],
+      ['Yêu cầu phù hợp','Danh sách Ride Request được matching sẵn kèm % tương thích — bấm vào để mở UC-12.'],
+    ]
+  },
+];
+
+const track = document.getElementById('routeTrack');
+const annotPanel = document.getElementById('annotPanel');
+
+function render(activeId){
+  track.innerHTML = screens.map((s,i)=>`
+    <button class="stop ${s.id===activeId?'active':''}" data-id="${s.id}">
+      <span class="role ${s.role}">${s.roleLabel}</span>
+      <span class="stop-dot">${i+1}</span>
+      <span class="label">${s.label}</span>
+    </button>
+  `).join('');
+
+  document.querySelectorAll('.phone-screen').forEach(el=>{
+    el.classList.toggle('active', el.dataset.screen===activeId);
+  });
+
+  const s = screens.find(x=>x.id===activeId);
+  annotPanel.innerHTML = `
+    <div class="annot-header">
+      <span class="annot-role ${s.role}">${s.roleLabel}</span>
+      <h2>${s.title}</h2>
+      <p>${s.desc}</p>
+    </div>
+    <ul class="annot-list">
+      ${s.items.map((it,i)=>`<li><span class="n">${i+1}</span><div><div class="t">${it[0]}</div><div class="d">${it[1]}</div></div></li>`).join('')}
+    </ul>
+  `;
+
+  track.querySelectorAll('.stop').forEach(btn=>{
+    btn.addEventListener('click', ()=>render(btn.dataset.id));
+  });
+}
+
+render('home');
+</script>
+</body>
+</html>
