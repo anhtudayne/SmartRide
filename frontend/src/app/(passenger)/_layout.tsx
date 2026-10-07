@@ -1,0 +1,33 @@
+/**
+ * SmartRide — Passenger Layout
+ *
+ * Bottom Tab navigation cho hành khách với Custom Tab Bar:
+ * 🏠 Trang chủ | 🚗 Chuyến đi | 🔔 Thông báo | 👤 Tài khoản
+ *
+ * Sử dụng Phosphor Icons + animated indicator + haptic feedback
+ */
+
+import { Tabs } from 'expo-router';
+import CustomTabBar from '@/components/navigation/CustomTabBar';
+
+export default function PassengerLayout() {
+  return (
+    <Tabs
+      tabBar={(props) => <CustomTabBar {...props} />}
+      screenOptions={{
+        headerShown: false,
+      }}
+    >
+      <Tabs.Screen name="(home)" />
+      <Tabs.Screen name="trips" />
+      <Tabs.Screen name="notifications" />
+      <Tabs.Screen name="profile" />
+      <Tabs.Screen
+        name="vietmap-test"
+        options={{
+          href: null, // Ẩn khỏi tab bar
+        }}
+      />
+    </Tabs>
+  );
+}

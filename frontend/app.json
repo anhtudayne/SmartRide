@@ -1,0 +1,101 @@
+{
+  "expo": {
+    "name": "SmartRide",
+    "slug": "smartride",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "scheme": "smartride",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.smartride.app",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSLocationWhenInUseUsageDescription": "SmartRide cần vị trí của bạn để tìm chuyến xe phù hợp và hiển thị trên bản đồ.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "SmartRide cần vị trí của bạn để theo dõi hành trình chuyến đi.",
+        "UIApplicationSceneManifest": {
+          "UIApplicationSupportsMultipleScenes": false,
+          "UISceneConfigurations": {
+            "UIWindowSceneSessionRoleApplication": [
+              {
+                "UISceneConfigurationName": "Default Configuration",
+                "UISceneDelegateClassName": "$(PRODUCT_MODULE_NAME).SceneDelegate"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#1A1D2E",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "package": "com.smartride.app",
+      "config": {
+        "googleMaps": {
+          "apiKey": "YOUR_GOOGLE_MAPS_API_KEY_HERE"
+        }
+      },
+      "permissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "@vietmap/vietmap-gl-react-native",
+      "expo-router",
+      "expo-status-bar",
+      "expo-splash-screen",
+      "expo-font",
+      "expo-image",
+      "expo-secure-store",
+      "expo-sharing",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "SmartRide cần vị trí của bạn để tìm chuyến xe phù hợp và theo dõi hành trình."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "SmartRide cần camera để chụp ảnh giấy tờ và xe."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SmartRide cần truy cập ảnh để tải lên giấy tờ và ảnh xe."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#00B37D"
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "9d086728-7113-4de2-89b6-11e9422c96d2"
+      }
+    },
+    "owner": "vovantu22112005s-team"
+  }
+}
