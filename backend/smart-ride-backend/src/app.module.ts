@@ -15,8 +15,11 @@ import { PaymentsModule } from './payments/payments.module.js';
 import { RatingsModule } from './ratings/ratings.module.js';
 import { TrackingModule } from './tracking/tracking.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
+
 import { MatchingModule } from './matching/matching.module.js';
 import { AdminModule } from './admin/admin.module.js';
+import { UploadModule } from './upload/upload.module.js';
+
 
 @Module({
   imports: [
@@ -40,6 +43,16 @@ import { AdminModule } from './admin/admin.module.js';
         OTP_LOCK_MINUTES: Joi.number().default(15),
         BOOKING_HOLD_MINUTES: Joi.number().default(10),
         RIDE_REQUEST_EXPIRY_HOURS: Joi.number().default(24),
+        // Cloudinary
+        CLOUDINARY_CLOUD_NAME: Joi.string().required(),
+        CLOUDINARY_API_KEY: Joi.string().required(),
+        CLOUDINARY_API_SECRET: Joi.string().required(),
+        CLOUDINARY_FOLDER: Joi.string().default('smartride'),
+        // Google OAuth
+        GOOGLE_CLIENT_ID_WEB: Joi.string().allow('').optional(),
+        GOOGLE_CLIENT_ID_ANDROID: Joi.string().allow('').optional(),
+        GOOGLE_CLIENT_ID_IOS: Joi.string().allow('').optional(),
+        GOOGLE_CLIENT_SECRET: Joi.string().allow('').optional(),
       }),
     }),
 
@@ -72,7 +85,10 @@ import { AdminModule } from './admin/admin.module.js';
     TrackingModule,
     NotificationsModule,
     MatchingModule,
+    // Upload module — Cloudinary CDN (Public + Secure)
+    UploadModule,
     AdminModule,
   ],
 })
+
 export class AppModule {}

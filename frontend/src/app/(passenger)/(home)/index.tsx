@@ -195,7 +195,7 @@ export default function HomeScreen() {
         </View>
 
         {/* Bottom padding (avoid tab bar overlap) */}
-        <View style={styles.bottomPadding} />
+        <View style={{ height: 85 }} />
       </ScrollView>
     </View>
   );

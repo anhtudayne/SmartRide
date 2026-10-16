@@ -28,6 +28,7 @@
       }
     },
     "android": {
+      "usesCleartextTraffic": true,
       "adaptiveIcon": {
         "backgroundColor": "#1A1D2E",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -62,6 +63,12 @@
       "expo-secure-store",
       "expo-sharing",
       [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.925885993806-48hpohvbtquahil0kf8g394safehpne6"
+        }
+      ],
+      [
         "expo-location",
         {
           "locationAlwaysAndWhenInUsePermission": "SmartRide cần vị trí của bạn để tìm chuyến xe phù hợp và theo dõi hành trình."
@@ -85,17 +92,14 @@
           "icon": "./assets/notification-icon.png",
           "color": "#00B37D"
         }
-      ]
+      ],
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true
     },
     "extra": {
-      "router": {},
-      "eas": {
-        "projectId": "9d086728-7113-4de2-89b6-11e9422c96d2"
-      }
-    },
-    "owner": "vovantu22112005s-team"
+      "router": {}
+    }
   }
 }

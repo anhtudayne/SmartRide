@@ -1,33 +1,37 @@
-/**
- * SmartRide — Passenger Layout
- *
- * Bottom Tab navigation cho hành khách với Custom Tab Bar:
- * 🏠 Trang chủ | 🚗 Chuyến đi | 🔔 Thông báo | 👤 Tài khoản
- *
- * Sử dụng Phosphor Icons + animated indicator + haptic feedback
- */
-
 import { Tabs } from 'expo-router';
+import { View, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import CustomTabBar from '@/components/navigation/CustomTabBar';
 
 export default function PassengerLayout() {
+  const insets = useSafeAreaInsets();
+
   return (
-    <Tabs
-      tabBar={(props) => <CustomTabBar {...props} />}
-      screenOptions={{
-        headerShown: false,
-      }}
-    >
-      <Tabs.Screen name="(home)" />
-      <Tabs.Screen name="trips" />
-      <Tabs.Screen name="notifications" />
-      <Tabs.Screen name="profile" />
-      <Tabs.Screen
-        name="vietmap-test"
-        options={{
-          href: null, // Ẩn khỏi tab bar
+    <View style={[styles.container, { paddingBottom: insets.bottom }]}>
+      <Tabs
+        tabBar={(props) => <CustomTabBar {...props} />}
+        screenOptions={{
+          headerShown: false,
         }}
-      />
-    </Tabs>
+      >
+        <Tabs.Screen name="(home)" />
+        <Tabs.Screen name="trips" />
+        <Tabs.Screen name="notifications" />
+        <Tabs.Screen name="profile" />
+        <Tabs.Screen
+          name="vietmap-test"
+          options={{
+            href: null,
+          }}
+        />
+      </Tabs>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#F8FAF9',
+  },
+});

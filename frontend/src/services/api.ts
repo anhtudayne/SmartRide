@@ -52,7 +52,21 @@ const processQueue = (error: unknown, token: string | null) => {
 };
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // Tự động unwrap payload từ format chuẩn backend: { success: true, data: ... }
+    if (
+      response.data &&
+      typeof response.data === 'object' &&
+      'data' in response.data &&
+      (response.data as any).success === true
+    ) {
+      return {
+        ...response,
+        data: (response.data as any).data,
+      };
+    }
+    return response;
+  },
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 

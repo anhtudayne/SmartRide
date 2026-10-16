@@ -40,6 +40,25 @@ export const MAPS_CONFIG = {
   DEFAULT_ZOOM: 14,
 } as const;
 
+// ─── Google Sign-In ───
+export const GOOGLE_SIGNIN_CONFIG = {
+  /** Web Client ID — backend dùng để verify idToken */
+  WEB_CLIENT_ID:
+    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
+    '925885993806-8cf478cjvud3kqa52hkglhturt3kv5e8.apps.googleusercontent.com',
+
+  /** Android Client ID */
+  ANDROID_CLIENT_ID:
+    process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ||
+    '925885993806-urq8calurv5t2772qaqecudgjk53p6tr.apps.googleusercontent.com',
+
+  /** iOS Client ID */
+  IOS_CLIENT_ID:
+    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ||
+    '925885993806-48hpohvbtquahil0kf8g394safehpne6.apps.googleusercontent.com',
+} as const;
+
+
 // ─── VietMap ───
 export const VIETMAP_CONFIG = {
   /** Tilemap Key — hiển thị bản đồ (map tiles, styles) */

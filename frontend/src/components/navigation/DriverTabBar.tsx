@@ -156,7 +156,7 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
       style={[
         styles.outerContainer,
         {
-          bottom: Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 16,
+          bottom: 12,
         },
       ]}
     >

@@ -5,7 +5,7 @@
  * với thanh chuyển đổi vai trò (Role Switcher) trực quan, đẹp mắt.
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
   Dimensions,
   KeyboardAvoidingView,
   Platform,
+  NativeModules,
   Pressable,
   ScrollView,
 } from 'react-native';
@@ -32,15 +33,18 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Toast from 'react-native-toast-message';
-import { User, SteeringWheel, Lightning } from 'phosphor-react-native';
+import { User, SteeringWheel, Lightning, WarningCircle, X } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
+
 import { Colors, BRAND_COLOR, DARK_BG, TEXT_SECONDARY } from '@/constants/colors';
 import { FontFamily, FontSize, LineHeight } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Button, Input, Divider } from '@/components/common';
 import { loginSchema, type LoginFormData } from '@/schemas/auth.schema';
-import { mockLogin } from '@/services/mockAuthService';
+import { useLoginMutation, useGoogleLoginMutation, extractAuthErrorMessage } from '@/services/authService';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { GOOGLE_SIGNIN_CONFIG } from '@/constants/config';
+
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -48,6 +52,7 @@ export default function LoginScreen() {
   const { setAuth } = useAuthStore();
   const [isLoading, setIsLoading] = useState(false);
   const [selectedRole, setSelectedRole] = useState<'PASSENGER' | 'DRIVER'>('PASSENGER');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Shake animation for error
   const shakeX = useSharedValue(0);
@@ -82,53 +87,160 @@ export default function LoginScreen() {
   const handleRoleSelect = (role: 'PASSENGER' | 'DRIVER') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedRole(role);
+    setErrorMessage(null);
   };
 
   // Quick fill sample credentials for convenient testing
   const handleQuickFill = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setErrorMessage(null);
     if (selectedRole === 'DRIVER') {
-      setValue('phoneOrEmail', '0987654321', { shouldValidate: true });
-      setValue('password', '123456', { shouldValidate: true });
+      setValue('phoneOrEmail', '0904444444', { shouldValidate: true });
+      setValue('password', 'Password123!', { shouldValidate: true });
     } else {
-      setValue('phoneOrEmail', '0912345678', { shouldValidate: true });
-      setValue('password', '123456', { shouldValidate: true });
+      setValue('phoneOrEmail', '0901111111', { shouldValidate: true });
+      setValue('password', 'Password123!', { shouldValidate: true });
     }
   };
+
+  const loginMutation = useLoginMutation();
+  const googleLoginMutation = useGoogleLoginMutation();
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+
+  // Kiểm tra xem native module Google Sign-In có sẵn không
+  // (chỉ có trong Development Build / production build, KHÔNG có trong Expo Go)
+  const isGoogleSignInAvailable = !!NativeModules.RNGoogleSignin;
+
+  // Cấu hình Google Sign-In khi component mount (chỉ khi native module có sẵn)
+  useEffect(() => {
+    if (!isGoogleSignInAvailable) return;
+
+    // Lazy import để tránh crash trong Expo Go
+    import('@react-native-google-signin/google-signin').then(({ GoogleSignin }) => {
+      GoogleSignin.configure({
+        webClientId: GOOGLE_SIGNIN_CONFIG.WEB_CLIENT_ID,
+        iosClientId: GOOGLE_SIGNIN_CONFIG.IOS_CLIENT_ID,
+        offlineAccess: false,
+      });
+    }).catch(() => {
+      // Module không tải được — im lặng
+    });
+  }, [isGoogleSignInAvailable]);
+
+  // Google Sign-In handler
+  const handleGoogleSignIn = useCallback(async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+
+    // Expo Go fallback: hướng dẫn dùng Development Build
+    if (!isGoogleSignInAvailable) {
+      Toast.show({
+        type: 'info',
+        text1: '⚙️ Yêu cầu Development Build',
+        text2: 'Google Sign-In cần native build. Chạy: npx expo run:android',
+        visibilityTime: 4000,
+      });
+      return;
+    }
+
+    setIsGoogleLoading(true);
+    setErrorMessage(null);
+
+    try {
+      const { GoogleSignin, statusCodes } = await import('@react-native-google-signin/google-signin');
+
+      if (Platform.OS === 'android') {
+        await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      }
+      const userInfo = await GoogleSignin.signIn();
+
+      // Lấy idToken từ kết quả đăng nhập
+      const idToken = userInfo.data?.idToken;
+      if (!idToken) {
+        throw new Error('Không lấy được idToken từ Google Sign-In');
+      }
+
+      // Gửi idToken lên backend để xác thực
+      const response = await googleLoginMutation.mutateAsync({ idToken });
+
+      Toast.show({
+        type: 'success',
+        text1: 'Đăng nhập Google thành công!',
+        text2: `Xin chào, ${response.user.fullname}`,
+        visibilityTime: 2000,
+      });
+
+      router.replace('/(passenger)/(home)');
+    } catch (error: any) {
+      // Import statusCodes để check error codes
+      let SIGN_IN_CANCELLED = '12';
+      let IN_PROGRESS = '10';
+      let PLAY_SERVICES_NOT_AVAILABLE = '15';
+      try {
+        const { statusCodes } = await import('@react-native-google-signin/google-signin');
+        SIGN_IN_CANCELLED = statusCodes.SIGN_IN_CANCELLED;
+        IN_PROGRESS = statusCodes.IN_PROGRESS;
+        PLAY_SERVICES_NOT_AVAILABLE = statusCodes.PLAY_SERVICES_NOT_AVAILABLE;
+      } catch { /* ignore */ }
+
+      if (error.code === SIGN_IN_CANCELLED) {
+        // Người dùng huỷ → không show lỗi
+        return;
+      } else if (error.code === IN_PROGRESS) {
+        Toast.show({
+          type: 'info',
+          text1: 'Đang xử lý',
+          text2: 'Quá trình đăng nhập Google đang diễn ra...',
+        });
+      } else if (error.code === PLAY_SERVICES_NOT_AVAILABLE) {
+        Toast.show({
+          type: 'error',
+          text1: 'Google Play Services không khả dụng',
+          text2: 'Vui lòng cập nhật Google Play Services và thử lại.',
+        });
+      } else {
+        const msg = extractAuthErrorMessage(error);
+        triggerShake();
+        setErrorMessage(msg);
+      }
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  }, [googleLoginMutation, router, isGoogleSignInAvailable]);
 
   // Submit handler
   const onSubmit = useCallback(
     async (data: LoginFormData) => {
       setIsLoading(true);
+      setErrorMessage(null);
       try {
-        const response = await mockLogin(data.phoneOrEmail, data.password, selectedRole);
-        await setAuth(response.user, response.tokens);
+        const response = await loginMutation.mutateAsync({
+          identifier: data.phoneOrEmail,
+          password: data.password,
+        });
 
         Toast.show({
           type: 'success',
-          text1: selectedRole === 'DRIVER' ? 'Chào mừng Tài xế đối tác!' : 'Đăng nhập thành công!',
+          text1: response.user.role === 'DRIVER' ? 'Chào mừng Tài xế đối tác!' : 'Đăng nhập thành công!',
           text2: `Xin chào, ${response.user.fullname}`,
           visibilityTime: 2000,
         });
 
-        if (selectedRole === 'DRIVER') {
+        if (response.user.role === 'DRIVER') {
           router.replace('/(driver)');
         } else {
           router.replace('/(passenger)/(home)');
         }
-      } catch (error) {
+      } catch (error: any) {
         triggerShake();
-        Toast.show({
-          type: 'error',
-          text1: 'Đăng nhập thất bại',
-          text2: error instanceof Error ? error.message : 'Có lỗi xảy ra',
-        });
+        const msg = extractAuthErrorMessage(error);
+        setErrorMessage(msg);
       } finally {
         setIsLoading(false);
       }
     },
-    [selectedRole, setAuth, router]
+    [loginMutation, router]
   );
+
 
   return (
     <KeyboardAvoidingView
@@ -249,7 +361,10 @@ export default function LoginScreen() {
                 <Input
                   label="Số điện thoại hoặc Email"
                   value={value}
-                  onChangeText={onChange}
+                  onChangeText={(text) => {
+                    onChange(text);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
                   error={errors.phoneOrEmail?.message}
                   leftIcon="call-outline"
                   keyboardType="email-address"
@@ -267,7 +382,10 @@ export default function LoginScreen() {
                 <Input
                   label="Mật khẩu"
                   value={value}
-                  onChangeText={onChange}
+                  onChangeText={(text) => {
+                    onChange(text);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
                   error={errors.password?.message}
                   secureTextEntry
                   leftIcon="lock-closed-outline"
@@ -289,6 +407,20 @@ export default function LoginScreen() {
             </Pressable>
           </View>
 
+          {/* Error Alert Banner */}
+          {errorMessage ? (
+            <Animated.View entering={FadeInDown.duration(250)} style={styles.errorAlert}>
+              <WarningCircle size={20} color="#DC2626" weight="fill" />
+              <View style={styles.errorAlertContent}>
+                <Text style={styles.errorAlertTitle}>Đăng nhập thất bại</Text>
+                <Text style={styles.errorAlertText}>{errorMessage}</Text>
+              </View>
+              <Pressable onPress={() => setErrorMessage(null)} hitSlop={10}>
+                <X size={16} color="#DC2626" weight="bold" />
+              </Pressable>
+            </Animated.View>
+          ) : null}
+
           {/* Submit button */}
           <Button
             title={selectedRole === 'DRIVER' ? 'Đăng nhập Tài xế' : 'Đăng nhập'}
@@ -298,28 +430,33 @@ export default function LoginScreen() {
           />
         </Animated.View>
 
-        {/* ─── Divider ─── */}
-        <View style={styles.dividerContainer}>
-          <Divider text="hoặc tiếp tục với" />
-        </View>
+        {/* ─── Social login (Chỉ dành cho Hành khách) ─── */}
+        {selectedRole === 'PASSENGER' ? (
+          <>
+            <View style={styles.dividerContainer}>
+              <Divider text="hoặc tiếp tục với" />
+            </View>
 
-        {/* ─── Social login ─── */}
-        <Animated.View
-          entering={FadeInUp.delay(500).duration(600).springify()}
-          style={styles.socialContainer}
-        >
-          <Button
-            title="Tiếp tục với Google"
-            variant="outline"
-            size="lg"
-            onPress={() => {
-              Toast.show({
-                type: 'info',
-                text1: 'Tính năng sắp ra mắt',
-              });
-            }}
-          />
-        </Animated.View>
+            <Animated.View
+              entering={FadeInUp.delay(500).duration(600).springify()}
+              style={styles.socialContainer}
+            >
+              <Button
+                title="Tiếp tục với Google"
+                variant="outline"
+                size="lg"
+                loading={isGoogleLoading}
+                onPress={handleGoogleSignIn}
+              />
+            </Animated.View>
+          </>
+        ) : (
+          <View style={styles.driverNoteContainer}>
+            <Text style={styles.driverNoteText}>
+              ℹ️ Tài khoản Tài xế do Quản trị viên cấp sau khi hồ sơ ứng tuyển được phê duyệt.
+            </Text>
+          </View>
+        )}
 
         {/* ─── Register link ─── */}
         <Animated.View
@@ -328,15 +465,16 @@ export default function LoginScreen() {
         >
           <Text style={styles.registerText}>
             {selectedRole === 'DRIVER'
-              ? 'Chưa đăng ký đối tác? '
+              ? 'Chưa nộp hồ sơ đối tác? '
               : 'Chưa có tài khoản? '}
           </Text>
           <Pressable onPress={() => router.push('/(auth)/register')} hitSlop={8}>
             <Text style={styles.registerLink}>
-              {selectedRole === 'DRIVER' ? 'Đăng ký Tài xế ngay' : 'Đăng ký ngay'}
+              {selectedRole === 'DRIVER' ? 'Nộp hồ sơ Tài xế ngay' : 'Đăng ký ngay'}
             </Text>
           </Pressable>
         </Animated.View>
+
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -472,4 +610,46 @@ const styles = StyleSheet.create({
     fontSize: FontSize.bodyMd,
     color: BRAND_COLOR,
   },
+  driverNoteContainer: {
+    backgroundColor: Colors.neutral[50],
+    padding: Spacing.md,
+    borderRadius: Radius.md,
+    marginVertical: Spacing.lg,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+  },
+  driverNoteText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[600],
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  errorAlert: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: Radius.md,
+    padding: Spacing.md,
+    marginBottom: Spacing.base,
+    gap: Spacing.sm,
+  },
+  errorAlertContent: {
+    flex: 1,
+  },
+  errorAlertTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#991B1B',
+    marginBottom: 2,
+  },
+  errorAlertText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: '#B91C1C',
+    lineHeight: 18,
+  },
 });
+

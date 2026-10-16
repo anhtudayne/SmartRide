@@ -9,4 +9,4 @@ export { Colors, BRAND_COLOR, DARK_BG, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_DISABL
 export { Typography, FontFamily, FontSize, LineHeight } from './typography';
 export { Spacing, Radius, IconSize, ComponentHeight, Layout } from './spacing';
 export { Shadows } from './shadows';
-export { API_CONFIG, MAPS_CONFIG, STORAGE_KEYS, APP_CONFIG, QUERY_KEYS } from './config';
+export { API_CONFIG, MAPS_CONFIG, GOOGLE_SIGNIN_CONFIG, STORAGE_KEYS, APP_CONFIG, QUERY_KEYS } from './config';

@@ -159,7 +159,7 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
       style={[
         styles.outerContainer,
         {
-          bottom: Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 16,
+          bottom: 12,
         },
       ]}
     >

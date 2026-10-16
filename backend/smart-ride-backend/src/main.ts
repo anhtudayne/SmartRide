@@ -1,13 +1,24 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import morgan from 'morgan';
 import { AppModule } from './app.module.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
+  // HTTP Request Logging with Morgan
+  app.use(
+    morgan(
+      process.env.NODE_ENV === 'production'
+        ? 'combined'
+        : 'dev',
+    ),
+  );
+
   // Global prefix
   app.setGlobalPrefix('api');
+
 
   // CORS
   app.enableCors({

@@ -36,7 +36,7 @@ async function main() {
 
   console.log('🧹 Đã xoá dữ liệu cũ\n');
 
-  const passwordHash = await bcrypt.hash('password123', 10);
+  const passwordHash = await bcrypt.hash('Password123!', 10);
 
   // ── ADMIN ──────────────────────────────────────────────────────────────
   const adminUser = await prisma.user.create({
