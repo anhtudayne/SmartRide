@@ -22,7 +22,6 @@ export interface Booking {
   id: number;
   tripId: number;
   passengerId: number;
-  rideRequestId: number | null;
   passengerCount: number;
   pickupAddress: string;
   pickupLat: number;

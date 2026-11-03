@@ -44,10 +44,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   /** Đăng nhập: lưu user + tokens */
   setAuth: async (user, tokens) => {
-    // Lưu tokens vào SecureStore (mã hóa)
+    // Lưu tokens và thông tin user vào SecureStore (mã hóa)
     await SecureStore.setItemAsync(STORAGE_KEYS.ACCESS_TOKEN, tokens.accessToken);
     await SecureStore.setItemAsync(STORAGE_KEYS.REFRESH_TOKEN, tokens.refreshToken);
     await SecureStore.setItemAsync(STORAGE_KEYS.USER_ID, String(user.id));
+    await SecureStore.setItemAsync(STORAGE_KEYS.USER_DATA, JSON.stringify(user));
 
     set({
       user,
@@ -64,6 +65,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await SecureStore.deleteItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
     await SecureStore.deleteItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
     await SecureStore.deleteItemAsync(STORAGE_KEYS.USER_ID);
+    await SecureStore.deleteItemAsync(STORAGE_KEYS.USER_DATA);
 
     set({
       user: null,
@@ -81,24 +83,27 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   /** Khôi phục auth từ SecureStore khi mở app */
   loadStoredAuth: async () => {
     try {
-      if (IS_DEV_MODE) {
-        // Dev mode: xóa token cũ → buộc đăng nhập lại
-        await SecureStore.deleteItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
-        await SecureStore.deleteItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
-        await SecureStore.deleteItemAsync(STORAGE_KEYS.USER_ID);
-        set({ isLoading: false });
-        return false;
-      }
-
       const accessToken = await SecureStore.getItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
       const refreshToken = await SecureStore.getItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
+      const userDataStr = await SecureStore.getItemAsync(STORAGE_KEYS.USER_DATA);
+
+      let user: AuthUser | null = null;
+      if (userDataStr) {
+        try {
+          user = JSON.parse(userDataStr);
+        } catch {
+          user = null;
+        }
+      }
 
       if (accessToken && refreshToken) {
         set({
+          user,
           accessToken,
           refreshToken,
           isAuthenticated: true,
           isLoading: false,
+          role: user?.account?.role ?? null,
         });
         return true;
       }

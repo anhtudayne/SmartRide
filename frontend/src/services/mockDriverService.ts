@@ -46,19 +46,6 @@ export interface DriverTrip {
   }>;
 }
 
-export interface RideRequestItem {
-  id: string;
-  passengerName: string;
-  passengerAvatar?: string;
-  passengerRating: number;
-  origin: string;
-  destination: string;
-  seats: number;
-  priceOffer: number;
-  departureTime: string;
-  distanceKm: number;
-}
-
 export interface WalletInfo {
   availableBalance: number;
   pendingBalance: number;
@@ -147,31 +134,6 @@ const mockDriverTrips: DriverTrip[] = [
   },
 ];
 
-const mockIncomingRequests: RideRequestItem[] = [
-  {
-    id: 'req-1',
-    passengerName: 'Nguyễn Thu Trang',
-    passengerRating: 4.9,
-    origin: 'Quận 1, TP.HCM',
-    destination: 'Bảo Lộc, Lâm Đồng',
-    seats: 2,
-    priceOffer: 450000,
-    departureTime: '19:00 Hôm nay',
-    distanceKm: 185,
-  },
-  {
-    id: 'req-2',
-    passengerName: 'Lê Anh Đức',
-    passengerRating: 4.8,
-    origin: 'Bình Thạnh, TP.HCM',
-    destination: 'Đà Lạt',
-    seats: 1,
-    priceOffer: 250000,
-    departureTime: '18:30 Hôm nay',
-    distanceKm: 300,
-  },
-];
-
 const mockWallet: WalletInfo = {
   availableBalance: 3450000,
   pendingBalance: 880000,
@@ -216,11 +178,6 @@ export async function getDriverVehicle(): Promise<DriverVehicle> {
 export async function getDriverTrips(): Promise<DriverTrip[]> {
   await delay(400);
   return mockDriverTrips;
-}
-
-export async function getIncomingRequests(): Promise<RideRequestItem[]> {
-  await delay(300);
-  return mockIncomingRequests;
 }
 
 export async function getDriverWallet(): Promise<WalletInfo> {
