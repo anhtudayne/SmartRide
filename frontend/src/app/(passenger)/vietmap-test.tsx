@@ -325,8 +325,8 @@ export default function VietMapTestScreen() {
     Keyboard.dismiss();
     setSuggestions([]);
     try {
-      // Gọi VietMap Place Detail API để lấy toạ độ chính xác
-      const placeUrl = `https://maps.vietmap.vn/api/place/v3?apikey=${VIETMAP_CONFIG.API_KEY}&refid=${encodeURIComponent(
+      // Gọi VietMap Place Detail v4 API để lấy toạ độ chính xác
+      const placeUrl = `https://maps.vietmap.vn/api/place/v4?apikey=${VIETMAP_CONFIG.API_KEY}&refid=${encodeURIComponent(
         item.ref_id
       )}`;
       const res = await fetch(placeUrl);

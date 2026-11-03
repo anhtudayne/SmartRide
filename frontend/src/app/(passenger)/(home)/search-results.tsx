@@ -1,0 +1,1474 @@
+/**
+ * SmartRide — Screen 3.13: Màn kết quả — Danh sách & 3.15 Empty state
+ *
+ * Tham khảo bố cục từ layout chuẩn (media_1792258424712.png):
+ * - Header gradient Cyan/Emerald cao cấp với thông tin tuyến & ngày
+ * - Horizontal date slider ribbon: 7 ngày lân cận + icon mở lịch
+ * - Thanh bộ lọc & sắp xếp (Bộ lọc, Phù hợp nhất, Đến sớm nhất, Giá rẻ nhất)
+ * - Modal bộ lọc tuỳ chọn (khung giờ, giá tối đa, hành lý, chỉ đón tận nơi)
+ * - Danh sách thẻ chuyến đi phong phú:
+ *   + Tài xế (avatar, tên, sao đánh giá, số chuyến, badge xác minh)
+ *   + Xe & số ghế trống
+ *   + Badges: BEST_MATCH, EARLIEST, CHEAPEST, DOOR_TO_DOOR
+ *   + Giờ đón dự kiến (ETA range), Thời gian trên xe, Giờ đến dự kiến
+ *   + Giá vé nổi bật
+ * - Task 3.15 Empty state: Khi 0 chuyến, gợi ý các ngày lân cận và hướng dẫn điều chỉnh tìm kiếm
+ */
+
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  FlatList,
+  TouchableOpacity,
+  Pressable,
+  ActivityIndicator,
+  Modal,
+  ScrollView,
+  Image,
+} from 'react-native';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import {
+  ArrowLeft,
+  Calendar,
+  Faders,
+  CheckCircle,
+  Star,
+  Users,
+  Suitcase,
+  ShieldCheck,
+  MapPin,
+  Clock,
+  Sparkle,
+  TrendDown,
+  Lightning,
+  X,
+  Check,
+  Compass,
+  WarningCircle,
+  NavigationArrow,
+} from 'phosphor-react-native';
+import * as Haptics from 'expo-haptics';
+import { format, addDays, parseISO, isSameDay } from 'date-fns';
+import { vi } from 'date-fns/locale';
+
+import { Colors, BRAND_COLOR } from '@/constants/colors';
+import { FontFamily, FontSize } from '@/constants/typography';
+import { Spacing } from '@/constants/spacing';
+import {
+  tripService,
+  TripSearchItem,
+  TripBadge,
+  SearchTripParams,
+} from '@/services/tripService';
+
+type SortOption = 'BEST_MATCH' | 'EARLIEST' | 'CHEAPEST';
+
+export default function SearchResultsScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{
+    pickupLat: string;
+    pickupLng: string;
+    pickupAddress: string;
+    dropoffLat: string;
+    dropoffLng: string;
+    dropoffAddress: string;
+    date: string;
+    seats: string;
+  }>();
+
+  // Search parameters
+  const pickupAddress = params.pickupAddress || 'TP. Hồ Chí Minh';
+  const dropoffAddress = params.dropoffAddress || 'TP. Đà Lạt';
+  const seatsCount = parseInt(params.seats || '1', 10);
+  const initialDateStr = params.date || format(new Date(), 'yyyy-MM-dd');
+
+  // State
+  const [selectedDate, setSelectedDate] = useState<string>(initialDateStr);
+  const [trips, setTrips] = useState<TripSearchItem[]>([]);
+  const [alternativeDates, setAlternativeDates] = useState<
+    Array<{ date: string; tripCount: number }>
+  >([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isError, setIsError] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string>('');
+
+  // Safe Date Formatting helper
+  const safeFormatDate = (dateStr?: string, fmt = "EEEE, dd 'thg' MM") => {
+    if (!dateStr) return '--';
+    try {
+      const d = parseISO(dateStr);
+      return isNaN(d.getTime()) ? '--' : format(d, fmt, { locale: vi });
+    } catch {
+      return '--';
+    }
+  };
+
+  // Sorting & Filtering State
+  const [sortBy, setSortBy] = useState<SortOption>('BEST_MATCH');
+  const [isFilterModalVisible, setIsFilterModalVisible] = useState<boolean>(false);
+  const [filterDoorToDoorOnly, setFilterDoorToDoorOnly] = useState<boolean>(false);
+  const [filterTimeWindow, setFilterTimeWindow] = useState<'ALL' | 'EARLY' | 'DAY' | 'EVENING'>('ALL');
+  const [filterMaxPrice, setFilterMaxPrice] = useState<number | null>(null);
+  const [filterLuggage, setFilterLuggage] = useState<string>('ALL');
+
+  // Generate 7-day date ribbon anchored at initial search date
+  const dateRibbon = useMemo(() => {
+    try {
+      const base = parseISO(initialDateStr);
+      const validBase = isNaN(base.getTime()) ? new Date() : base;
+      const list = [];
+      for (let i = 0; i <= 6; i++) {
+        const d = addDays(validBase, i);
+        list.push({
+          dateStr: format(d, 'yyyy-MM-dd'),
+          dayName: format(d, 'EE', { locale: vi }),
+          dayMonth: format(d, 'dd/MM'),
+          dateObj: d,
+        });
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  }, [initialDateStr]);
+
+  // Load Trips
+  const fetchTripsForDate = async (targetDate: string) => {
+    setIsLoading(true);
+    setIsError(false);
+    setErrorMessage('');
+    try {
+      const searchDto: SearchTripParams = {
+        pickup: {
+          lat: parseFloat(params.pickupLat || '10.7769'),
+          lng: parseFloat(params.pickupLng || '106.7009'),
+          address: pickupAddress,
+        },
+        dropoff: {
+          lat: parseFloat(params.dropoffLat || '11.9404'),
+          lng: parseFloat(params.dropoffLng || '108.4583'),
+          address: dropoffAddress,
+        },
+        date: targetDate,
+        seats: seatsCount,
+        doorToDoorOnly: filterDoorToDoorOnly ? true : undefined,
+      };
+
+      const result = await tripService.searchTrips(searchDto);
+      const tripsList = Array.isArray(result?.data)
+        ? result.data
+        : Array.isArray((result as any)?.data?.data)
+        ? (result as any).data.data
+        : [];
+      setTrips(tripsList);
+      if (result?.suggestions?.alternativeDates) {
+        setAlternativeDates(result.suggestions.alternativeDates);
+      }
+    } catch (e: any) {
+      console.error('[SearchResults] Error fetching trips:', e);
+      setIsError(true);
+      setErrorMessage(e?.message || 'Không thể kết nối với máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+      setTrips([]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchTripsForDate(selectedDate);
+  }, [selectedDate, filterDoorToDoorOnly]);
+
+  // Filter & Sort computation
+  const filteredAndSortedTrips = useMemo(() => {
+    let list = Array.isArray(trips) ? [...trips] : [];
+
+    // Filter door-to-door
+    if (filterDoorToDoorOnly) {
+      list = list.filter((t) => t.pickup.mode === 'DOOR_TO_DOOR' || t.badges.includes('DOOR_TO_DOOR'));
+    }
+
+    // Filter time window
+    if (filterTimeWindow === 'EARLY') {
+      list = list.filter((t) => {
+        const hour = new Date(t.pickup.eta).getHours();
+        return hour >= 4 && hour < 8;
+      });
+    } else if (filterTimeWindow === 'DAY') {
+      list = list.filter((t) => {
+        const hour = new Date(t.pickup.eta).getHours();
+        return hour >= 8 && hour < 14;
+      });
+    } else if (filterTimeWindow === 'EVENING') {
+      list = list.filter((t) => {
+        const hour = new Date(t.pickup.eta).getHours();
+        return hour >= 14 && hour < 22;
+      });
+    }
+
+    // Filter max price
+    if (filterMaxPrice !== null) {
+      list = list.filter((t) => t.pricePerSeat <= filterMaxPrice);
+    }
+
+    // Sorting
+    if (sortBy === 'BEST_MATCH') {
+      list.sort((a, b) => b.matchScore - a.matchScore);
+    } else if (sortBy === 'EARLIEST') {
+      list.sort(
+        (a, b) => new Date(a.pickup.eta).getTime() - new Date(b.pickup.eta).getTime()
+      );
+    } else if (sortBy === 'CHEAPEST') {
+      list.sort((a, b) => a.pricePerSeat - b.pricePerSeat);
+    }
+
+    return list;
+  }, [trips, sortBy, filterDoorToDoorOnly, filterTimeWindow, filterMaxPrice]);
+
+  // Format Helper
+  const formatTime = (isoString: string) => {
+    try {
+      return format(parseISO(isoString), 'HH:mm');
+    } catch {
+      return '--:--';
+    }
+  };
+
+  const formatVND = (amount: number) => {
+    return amount.toLocaleString('vi-VN') + ' đ';
+  };
+
+  // Badge Renderer
+  const renderBadge = (badge: TripBadge) => {
+    switch (badge) {
+      case 'BEST_MATCH':
+        return (
+          <View key={badge} style={[styles.badge, styles.badgeBestMatch]}>
+            <Sparkle size={12} color="#008055" weight="fill" />
+            <Text style={[styles.badgeText, styles.badgeTextBestMatch]}>Phù hợp nhất</Text>
+          </View>
+        );
+      case 'EARLIEST':
+        return (
+          <View key={badge} style={[styles.badge, styles.badgeEarliest]}>
+            <Clock size={12} color="#1565C0" weight="bold" />
+            <Text style={[styles.badgeText, styles.badgeTextEarliest]}>Đến sớm nhất</Text>
+          </View>
+        );
+      case 'CHEAPEST':
+        return (
+          <View key={badge} style={[styles.badge, styles.badgeCheapest]}>
+            <TrendDown size={12} color="#E65100" weight="bold" />
+            <Text style={[styles.badgeText, styles.badgeTextCheapest]}>Giá tốt nhất</Text>
+          </View>
+        );
+      case 'DOOR_TO_DOOR':
+        return (
+          <View key={badge} style={[styles.badge, styles.badgeDoorToDoor]}>
+            <MapPin size={12} color="#00897B" weight="fill" />
+            <Text style={[styles.badgeText, styles.badgeTextDoorToDoor]}>Đón tận nơi</Text>
+          </View>
+        );
+      case 'EN_ROUTE_PICKUP':
+        return (
+          <View key={badge} style={[styles.badge, styles.badgeEnRoute]}>
+            <NavigationArrow size={12} color="#5E35B1" weight="fill" />
+            <Text style={[styles.badgeText, styles.badgeTextEnRoute]}>Đón dọc đường</Text>
+          </View>
+        );
+      default:
+        return null;
+    }
+  };
+
+  // Handle Card Click -> Trip Detail
+  const handleTripPress = (trip: TripSearchItem) => {
+    Haptics.selectionAsync();
+    router.push({
+      pathname: '/(passenger)/(home)/trip-detail' as any,
+      params: {
+        tripId: trip.tripId.toString(),
+        tripData: JSON.stringify(trip),
+        seats: seatsCount.toString(),
+      },
+    });
+  };
+
+  return (
+    <View style={styles.screen}>
+      {/* ─── Top Cyan/Blue Gradient Header (media_1792258125856.png) ─── */}
+      <LinearGradient
+        colors={['#009EFD', '#2AF598']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[styles.headerGradient, { paddingTop: insets.top + Spacing.xs }]}
+      >
+        {/* Navigation Bar */}
+        <View style={styles.navRow}>
+          <TouchableOpacity
+            style={styles.navBackBtn}
+            onPress={() => router.back()}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <ArrowLeft size={22} color="#FFFFFF" weight="bold" />
+          </TouchableOpacity>
+
+          <View style={styles.routeHeaderInfo}>
+            <Text style={styles.routeHeaderTitle} numberOfLines={1}>
+              {(pickupAddress || '').split(',')[0]} → {(dropoffAddress || '').split(',')[0]}
+            </Text>
+            <Text style={styles.routeHeaderSub}>
+              {safeFormatDate(selectedDate, "EEEE, dd 'thg' MM")} • {seatsCount} khách
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={styles.headerActionBtn}
+            onPress={() => setIsFilterModalVisible(true)}
+          >
+            <Faders size={20} color="#FFFFFF" weight="bold" />
+          </TouchableOpacity>
+        </View>
+
+        {/* ─── Horizontal Date Ribbon Slider ─── */}
+        <View style={styles.ribbonContainer}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.ribbonScroll}
+          >
+            {dateRibbon.map((item) => {
+              const isActive = item.dateStr === selectedDate;
+              return (
+                <TouchableOpacity
+                  key={item.dateStr}
+                  style={[styles.ribbonCard, isActive && styles.ribbonCardActive]}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setSelectedDate(item.dateStr);
+                  }}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.ribbonDayName, isActive && styles.ribbonDayNameActive]}>
+                    {item.dayName}
+                  </Text>
+                  <Text style={[styles.ribbonDayMonth, isActive && styles.ribbonDayMonthActive]}>
+                    {item.dayMonth}
+                  </Text>
+                  <Text style={[styles.ribbonPrice, isActive && styles.ribbonPriceActive]}>
+                    từ 240k
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {/* Calendar Picker Icon Button */}
+          <TouchableOpacity
+            style={styles.calendarPickerBtn}
+            onPress={() => {
+              Haptics.selectionAsync();
+              // Toggle tomorrow
+              const nextDay = format(addDays(parseISO(selectedDate), 1), 'yyyy-MM-dd');
+              setSelectedDate(nextDay);
+            }}
+          >
+            <Calendar size={20} color="#FFFFFF" weight="fill" />
+          </TouchableOpacity>
+        </View>
+      </LinearGradient>
+
+      {/* ─── Filter & Sort Toolbar ─── */}
+      <View style={styles.toolbar}>
+        {/* Filter Trigger Button */}
+        <TouchableOpacity
+          style={[styles.filterTrigger, (filterDoorToDoorOnly || filterTimeWindow !== 'ALL') && styles.filterTriggerActive]}
+          onPress={() => setIsFilterModalVisible(true)}
+        >
+          <Faders size={16} color={BRAND_COLOR} weight="bold" />
+          <Text style={styles.filterTriggerText}>Bộ lọc</Text>
+        </TouchableOpacity>
+
+        {/* Sort Pills */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sortPillsScroll}>
+          <TouchableOpacity
+            style={[styles.sortPill, sortBy === 'BEST_MATCH' && styles.sortPillActive]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setSortBy('BEST_MATCH');
+            }}
+          >
+            <Text style={[styles.sortPillText, sortBy === 'BEST_MATCH' && styles.sortPillTextActive]}>
+              Phù hợp nhất
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.sortPill, sortBy === 'EARLIEST' && styles.sortPillActive]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setSortBy('EARLIEST');
+            }}
+          >
+            <Text style={[styles.sortPillText, sortBy === 'EARLIEST' && styles.sortPillTextActive]}>
+              Đến sớm nhất
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.sortPill, sortBy === 'CHEAPEST' && styles.sortPillActive]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setSortBy('CHEAPEST');
+            }}
+          >
+            <Text style={[styles.sortPillText, sortBy === 'CHEAPEST' && styles.sortPillTextActive]}>
+              Giá rẻ nhất
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.sortPill, filterDoorToDoorOnly && styles.sortPillActive]}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setFilterDoorToDoorOnly(!filterDoorToDoorOnly);
+            }}
+          >
+            <Text style={[styles.sortPillText, filterDoorToDoorOnly && styles.sortPillTextActive]}>
+              {filterDoorToDoorOnly ? '✓ Đón tận nơi' : 'Đón tận nơi'}
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </View>
+
+      {/* ─── Body Content: Loading / Error / Empty State / List ─── */}
+      {isLoading ? (
+        <View style={styles.loadingBox}>
+          <ActivityIndicator size="large" color={BRAND_COLOR} />
+          <Text style={styles.loadingLabel}>Đang tìm các chuyến đi ghép tối ưu...</Text>
+        </View>
+      ) : isError ? (
+        <View style={styles.errorContainer}>
+          <WarningCircle size={56} color="#E53935" weight="duotone" />
+          <Text style={styles.errorTitle}>Không thể tải chuyến đi</Text>
+          <Text style={styles.errorSubtitle}>
+            {errorMessage || 'Đã có lỗi xảy ra trong quá trình tìm chuyến. Vui lòng thử lại.'}
+          </Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => fetchTripsForDate(selectedDate)}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.retryBtnText}>Thử lại</Text>
+          </TouchableOpacity>
+        </View>
+      ) : filteredAndSortedTrips.length === 0 ? (
+        /* ─── Empty State ─── */
+        <ScrollView contentContainerStyle={styles.emptyContainer} showsVerticalScrollIndicator={false}>
+          <View style={styles.emptyIllustrationBox}>
+            <Compass size={64} color={BRAND_COLOR} weight="duotone" />
+          </View>
+          <Text style={styles.emptyTitle}>Chưa có chuyến phù hợp</Text>
+          <Text style={styles.emptySubtitle}>
+            Không tìm thấy chuyến đi nào vào ngày {safeFormatDate(selectedDate, 'dd/MM/yyyy')} khớp với điều kiện lọc.
+          </Text>
+
+          {/* Alternative Date Suggestions from Backend if available */}
+          {alternativeDates && alternativeDates.length > 0 ? (
+            <View style={styles.altDatesSection}>
+              <Text style={styles.altDatesHeader}>Các ngày lân cận có chuyến đi:</Text>
+              <View style={styles.altDatesRow}>
+                {alternativeDates.map((alt) => (
+                  <TouchableOpacity
+                    key={alt.date}
+                    style={styles.altDateChip}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setSelectedDate(alt.date);
+                    }}
+                  >
+                    <Text style={styles.altDateChipDay}>{safeFormatDate(alt.date, 'EE, dd/MM')}</Text>
+                    <Text style={styles.altDateChipSub}>
+                      {alt.tripCount > 0 ? `${alt.tripCount} chuyến` : 'Có chuyến'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          ) : dateRibbon.length > 1 ? (
+            <View style={styles.altDatesSection}>
+              <Text style={styles.altDatesHeader}>Gợi ý các ngày lân cận:</Text>
+              <View style={styles.altDatesRow}>
+                {dateRibbon.slice(1, 4).map((d) => (
+                  <TouchableOpacity
+                    key={d.dateStr}
+                    style={styles.altDateChip}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setSelectedDate(d.dateStr);
+                    }}
+                  >
+                    <Text style={styles.altDateChipDay}>{d.dayName}, {d.dayMonth}</Text>
+                    <Text style={styles.altDateChipSub}>Xem lịch</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
+          {/* User Guidance Box instead of "Request a Ride" button */}
+          <View style={styles.guidanceBox}>
+            <Text style={styles.guidanceTitle}>Gợi ý cho bạn:</Text>
+            <Text style={styles.guidanceText}>
+              • Thử chọn các ngày lân cận ở danh sách phía trên.{'\n'}
+              • Thay đổi điểm đón/trả ở gần tuyến đường chính hoặc trục cao tốc.{'\n'}
+              • Tắt bộ lọc "Đón tận nơi" để tìm thêm các chuyến đón dọc đường an toàn.
+            </Text>
+            <TouchableOpacity
+              style={styles.adjustSearchBtn}
+              onPress={() => {
+                Haptics.selectionAsync();
+                router.back();
+              }}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.adjustSearchBtnText}>Điều chỉnh tìm kiếm</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      ) : (
+        /* ─── Trips List ─── */
+        <FlatList
+          data={filteredAndSortedTrips}
+          keyExtractor={(item) => item.tripId.toString()}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
+          renderItem={({ item }) => {
+            const pickupTime = formatTime(item.pickup.eta);
+            const dropoffTime = formatTime(item.dropoff.eta);
+            const pickupStart = item.pickup.etaRange ? formatTime(item.pickup.etaRange[0]) : pickupTime;
+            const pickupEnd = item.pickup.etaRange ? formatTime(item.pickup.etaRange[1]) : pickupTime;
+
+            return (
+              <TouchableOpacity
+                style={styles.tripCard}
+                onPress={() => handleTripPress(item)}
+                activeOpacity={0.9}
+              >
+                {/* Driver & Vehicle Top Row */}
+                <View style={styles.cardHeader}>
+                  <Image
+                    source={{
+                      uri: item.driver.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+                    }}
+                    style={styles.driverAvatar}
+                  />
+                  <View style={styles.driverInfo}>
+                    <View style={styles.driverNameRow}>
+                      <Text style={styles.driverName}>{item.driver.name}</Text>
+                      {item.driver.verified && (
+                        <ShieldCheck size={16} color={BRAND_COLOR} weight="fill" />
+                      )}
+                    </View>
+                    <Text style={styles.vehicleInfo}>
+                      {item.vehicle.model} • {item.vehicle.licensePlate}
+                    </Text>
+                  </View>
+
+                  <View style={styles.driverRatingBox}>
+                    <Star size={14} color="#FFB300" weight="fill" />
+                    <Text style={styles.ratingText}>{(item.driver?.rating ?? 5.0).toFixed(1)}</Text>
+                    <Text style={styles.tripsCount}>({item.driver?.totalTrips ?? 0})</Text>
+                  </View>
+                </View>
+
+                {/* Badges Row */}
+                {item.badges && item.badges.length > 0 && (
+                  <View style={styles.badgesRow}>
+                    {item.badges.map((b) => renderBadge(b))}
+                    {item.pickup.mode === 'DOOR_TO_DOOR' && !item.badges.includes('DOOR_TO_DOOR') && (
+                      <View style={[styles.badge, styles.badgeDoorToDoor]}>
+                        <MapPin size={12} color="#00897B" weight="fill" />
+                        <Text style={[styles.badgeText, styles.badgeTextDoorToDoor]}>Đón tận nơi</Text>
+                      </View>
+                    )}
+                  </View>
+                )}
+
+                {/* Main Schedule & Price Section */}
+                <View style={styles.scheduleRow}>
+                  {/* Pickup Side */}
+                  <View style={styles.timeBlock}>
+                    <Text style={styles.timeMain}>{pickupTime}</Text>
+                    <Text style={styles.timeRange}>
+                      Đón: {pickupStart} - {pickupEnd}
+                    </Text>
+                    <Text style={styles.locationCity} numberOfLines={1}>
+                      {(item.pickup?.address || '').split(',')[0]}
+                    </Text>
+                  </View>
+
+                  {/* Route Duration Indicator */}
+                  <View style={styles.durationBlock}>
+                    <Text style={styles.durationText}>
+                      {Math.floor(item.inVehicleMin / 60)}h{item.inVehicleMin % 60}m
+                    </Text>
+                    <View style={styles.durationLine}>
+                      <View style={styles.durationDotLeft} />
+                      <View style={styles.durationLineBody} />
+                      <View style={styles.durationDotRight} />
+                    </View>
+                    <Text style={styles.directTag}>Xe đi thẳng</Text>
+                  </View>
+
+                  {/* Dropoff Side */}
+                  <View style={[styles.timeBlock, { alignItems: 'flex-end' }]}>
+                    <Text style={styles.timeMain}>{dropoffTime}</Text>
+                    <Text style={styles.timeRange}>Dự kiến đến</Text>
+                    <Text style={styles.locationCity} numberOfLines={1}>
+                      {(item.dropoff?.address || '').split(',')[0]}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* Divider */}
+                <View style={styles.cardDivider} />
+
+                {/* Footer: Luggage, Available Seats & Prominent Price */}
+                <View style={styles.cardFooter}>
+                  <View style={styles.footerDetails}>
+                    <View style={styles.seatPill}>
+                      <Users size={14} color="#008055" weight="bold" />
+                      <Text style={styles.seatPillText}>
+                        Còn {item.vehicle.availableSeats} ghế trống
+                      </Text>
+                    </View>
+
+                    <View style={styles.luggagePill}>
+                      <Suitcase size={14} color="#555555" weight="bold" />
+                      <Text style={styles.luggagePillText}>Hành lý xách tay</Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.priceContainer}>
+                    <Text style={styles.priceValue}>{formatVND(item.pricePerSeat)}</Text>
+                    <Text style={styles.priceUnit}>/khách</Text>
+                  </View>
+                </View>
+              </TouchableOpacity>
+            );
+          }}
+        />
+      )}
+
+      {/* ─── Filter Modal Bottom Sheet ─── */}
+      <Modal
+        visible={isFilterModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setIsFilterModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            {/* Modal Header */}
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Bộ lọc chuyến đi</Text>
+              <TouchableOpacity
+                onPress={() => setIsFilterModalVisible(false)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <X size={22} color={Colors.neutral[700]} weight="bold" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={styles.modalBody}>
+              {/* Filter 1: Khung giờ khởi hành */}
+              <View style={styles.filterSection}>
+                <Text style={styles.filterSectionTitle}>Khung giờ khởi hành</Text>
+                <View style={styles.filterOptionsGrid}>
+                  {[
+                    { key: 'ALL', label: 'Tất cả giờ' },
+                    { key: 'EARLY', label: 'Sáng sớm (04:00 - 08:00)' },
+                    { key: 'DAY', label: 'Ban ngày (08:00 - 14:00)' },
+                    { key: 'EVENING', label: 'Chiều tối (14:00 - 22:00)' },
+                  ].map((opt) => (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[
+                        styles.filterChip,
+                        filterTimeWindow === opt.key && styles.filterChipActive,
+                      ]}
+                      onPress={() => setFilterTimeWindow(opt.key as any)}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          filterTimeWindow === opt.key && styles.filterChipTextActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {/* Filter 2: Mức giá tối đa */}
+              <View style={styles.filterSection}>
+                <Text style={styles.filterSectionTitle}>Mức giá tối đa</Text>
+                <View style={styles.filterOptionsGrid}>
+                  {[
+                    { val: null, label: 'Mọi mức giá' },
+                    { val: 260000, label: 'Dưới 260.000 đ' },
+                    { val: 300000, label: 'Dưới 300.000 đ' },
+                    { val: 350000, label: 'Dưới 350.000 đ' },
+                  ].map((p, idx) => (
+                    <TouchableOpacity
+                      key={idx}
+                      style={[
+                        styles.filterChip,
+                        filterMaxPrice === p.val && styles.filterChipActive,
+                      ]}
+                      onPress={() => setFilterMaxPrice(p.val)}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          filterMaxPrice === p.val && styles.filterChipTextActive,
+                        ]}
+                      >
+                        {p.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {/* Filter 3: Phương thức đón */}
+              <View style={styles.filterSection}>
+                <Text style={styles.filterSectionTitle}>Hình thức đón</Text>
+                <TouchableOpacity
+                  style={[
+                    styles.toggleRow,
+                    filterDoorToDoorOnly && styles.toggleRowActive,
+                  ]}
+                  onPress={() => setFilterDoorToDoorOnly(!filterDoorToDoorOnly)}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.toggleTitle}>Chỉ hiển thị chuyến đón tận nơi</Text>
+                    <Text style={styles.toggleSub}>Tài xế ghé điểm đón bạn yêu cầu</Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.toggleIndicator,
+                      filterDoorToDoorOnly && styles.toggleIndicatorActive,
+                    ]}
+                  >
+                    {filterDoorToDoorOnly && <Check size={16} color="#FFFFFF" weight="bold" />}
+                  </View>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+
+            {/* Modal Actions */}
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.resetBtn}
+                onPress={() => {
+                  setFilterDoorToDoorOnly(false);
+                  setFilterTimeWindow('ALL');
+                  setFilterMaxPrice(null);
+                }}
+              >
+                <Text style={styles.resetBtnText}>Đặt lại</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.applyBtn}
+                onPress={() => setIsFilterModalVisible(false)}
+              >
+                <Text style={styles.applyBtnText}>Áp dụng</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+    backgroundColor: '#F4F7F5',
+  },
+  headerGradient: {
+    paddingBottom: Spacing.md,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+    shadowColor: '#004D33',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.md,
+    marginBottom: Spacing.sm,
+  },
+  navBackBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  routeHeaderInfo: {
+    flex: 1,
+    marginHorizontal: Spacing.sm,
+  },
+  routeHeaderTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyLg,
+    color: '#FFFFFF',
+  },
+  routeHeaderSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: 'rgba(255, 255, 255, 0.9)',
+    marginTop: 1,
+  },
+  headerActionBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ribbonContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: Spacing.md,
+    marginTop: Spacing.xs,
+  },
+  ribbonScroll: {
+    paddingRight: Spacing.sm,
+    gap: 8,
+  },
+  ribbonCard: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    alignItems: 'center',
+    minWidth: 78,
+  },
+  ribbonCardActive: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  ribbonDayName: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.caption,
+    color: 'rgba(255, 255, 255, 0.9)',
+  },
+  ribbonDayNameActive: {
+    color: '#007A55',
+    fontFamily: FontFamily.bold,
+  },
+  ribbonDayMonth: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodySm,
+    color: '#FFFFFF',
+    marginTop: 1,
+  },
+  ribbonDayMonthActive: {
+    color: Colors.neutral[900],
+  },
+  ribbonPrice: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+    color: '#FFEB3B',
+    marginTop: 2,
+  },
+  ribbonPriceActive: {
+    color: '#FF6D00',
+  },
+  calendarPickerBtn: {
+    width: 42,
+    height: 52,
+    marginRight: Spacing.md,
+    marginLeft: 4,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 10,
+    paddingHorizontal: Spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EBEBEB',
+  },
+  filterTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 20,
+    backgroundColor: '#E6F9F2',
+    marginRight: Spacing.xs,
+  },
+  filterTriggerActive: {
+    backgroundColor: '#B3EDDA',
+  },
+  filterTriggerText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.caption,
+    color: '#008055',
+  },
+  sortPillsScroll: {
+    gap: 6,
+    paddingRight: Spacing.md,
+  },
+  sortPill: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    backgroundColor: '#F3F4F6',
+  },
+  sortPillActive: {
+    backgroundColor: '#00B37D',
+  },
+  sortPillText: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[700],
+  },
+  sortPillTextActive: {
+    color: '#FFFFFF',
+    fontFamily: FontFamily.bold,
+  },
+  listContent: {
+    padding: Spacing.md,
+    paddingBottom: Spacing['2xl'],
+    gap: Spacing.md,
+  },
+  tripCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: Spacing.md,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+    borderWidth: 1,
+    borderColor: '#EBF0ED',
+  },
+  cardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  driverAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E0E0E0',
+  },
+  driverInfo: {
+    flex: 1,
+    marginLeft: Spacing.sm,
+  },
+  driverNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  driverName: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyMd,
+    color: Colors.neutral[900],
+  },
+  vehicleInfo: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[500],
+    marginTop: 1,
+  },
+  driverRatingBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFF9C4',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    gap: 3,
+  },
+  ratingText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.caption,
+    color: '#5D4037',
+  },
+  tripsCount: {
+    fontFamily: FontFamily.regular,
+    fontSize: 10,
+    color: '#8D6E63',
+  },
+  badgesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: Spacing.xs,
+  },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    gap: 4,
+  },
+  badgeBestMatch: {
+    backgroundColor: '#E6F9F2',
+  },
+  badgeTextBestMatch: {
+    color: '#008055',
+  },
+  badgeEarliest: {
+    backgroundColor: '#E3F2FD',
+  },
+  badgeTextEarliest: {
+    color: '#1565C0',
+  },
+  badgeCheapest: {
+    backgroundColor: '#FFF3E0',
+  },
+  badgeTextCheapest: {
+    color: '#E65100',
+  },
+  badgeDoorToDoor: {
+    backgroundColor: '#E0F2F1',
+  },
+  badgeTextDoorToDoor: {
+    color: '#00695C',
+  },
+  badgeEnRoute: {
+    backgroundColor: '#EDE7F6',
+  },
+  badgeTextEnRoute: {
+    color: '#5E35B1',
+  },
+  badgeText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+  },
+  scheduleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: Spacing.sm,
+  },
+  timeBlock: {
+    width: '32%',
+  },
+  timeMain: {
+    fontFamily: FontFamily.bold,
+    fontSize: 22,
+    color: Colors.neutral[900],
+  },
+  timeRange: {
+    fontFamily: FontFamily.regular,
+    fontSize: 10,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  locationCity: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[700],
+    marginTop: 2,
+  },
+  durationBlock: {
+    alignItems: 'center',
+    width: '36%',
+  },
+  durationText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[600],
+    marginBottom: 4,
+  },
+  durationLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: '100%',
+  },
+  durationDotLeft: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: BRAND_COLOR,
+  },
+  durationLineBody: {
+    flex: 1,
+    height: 2,
+    backgroundColor: '#B3EDDA',
+  },
+  durationDotRight: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#FF5252',
+  },
+  directTag: {
+    fontFamily: FontFamily.regular,
+    fontSize: 10,
+    color: BRAND_COLOR,
+    marginTop: 4,
+  },
+  cardDivider: {
+    height: 1,
+    backgroundColor: '#F0F2F1',
+    marginVertical: Spacing.sm,
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  footerDetails: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  seatPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#E6F9F2',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    gap: 4,
+  },
+  seatPillText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#008055',
+  },
+  luggagePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F5F5F5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    gap: 4,
+  },
+  luggagePillText: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: '#616161',
+  },
+  priceContainer: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+  },
+  priceValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 18,
+    color: '#FF6D00',
+  },
+  priceUnit: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[500],
+    marginLeft: 2,
+  },
+  loadingBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Spacing.sm,
+  },
+  loadingLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[600],
+  },
+  emptyContainer: {
+    flexGrow: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: Spacing.xl,
+  },
+  emptyIllustrationBox: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: '#E6F9F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: Spacing.md,
+  },
+  emptyTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.h4,
+    color: Colors.neutral[900],
+    marginBottom: Spacing.xs,
+  },
+  emptySubtitle: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[600],
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: Spacing.lg,
+  },
+  altDatesSection: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: Spacing.md,
+    borderWidth: 1,
+    borderColor: '#E8F0EC',
+    marginBottom: Spacing.lg,
+  },
+  altDatesHeader: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[800],
+    marginBottom: Spacing.sm,
+  },
+  altDatesRow: {
+    gap: 8,
+  },
+  altDateChip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#F4FBF8',
+    borderWidth: 1,
+    borderColor: '#D4EBE2',
+  },
+  altDateChipDay: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#008055',
+  },
+  altDateChipSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.caption,
+    color: BRAND_COLOR,
+  },
+  guidanceBox: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 16,
+    padding: Spacing.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: Spacing.sm,
+    gap: 8,
+  },
+  guidanceTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[800],
+  },
+  guidanceText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[600],
+    lineHeight: 20,
+  },
+  adjustSearchBtn: {
+    marginTop: 6,
+    backgroundColor: BRAND_COLOR,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adjustSearchBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#FFFFFF',
+  },
+  errorContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: Spacing.xl,
+    gap: 12,
+  },
+  errorTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.h3,
+    color: Colors.neutral[900],
+    marginTop: 8,
+  },
+  errorSubtitle: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[600],
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  retryBtn: {
+    marginTop: 8,
+    backgroundColor: BRAND_COLOR,
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  retryBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#FFFFFF',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: Spacing.lg,
+    maxHeight: '80%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: Spacing.md,
+  },
+  modalTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.h4,
+    color: Colors.neutral[900],
+  },
+  modalBody: {
+    marginBottom: Spacing.md,
+  },
+  filterSection: {
+    marginBottom: Spacing.lg,
+  },
+  filterSectionTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: Colors.neutral[800],
+    marginBottom: Spacing.xs,
+  },
+  filterOptionsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  filterChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: '#F5F5F5',
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  filterChipActive: {
+    backgroundColor: '#E6F9F2',
+    borderColor: BRAND_COLOR,
+  },
+  filterChipText: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[700],
+  },
+  filterChipTextActive: {
+    color: '#008055',
+    fontFamily: FontFamily.bold,
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: Spacing.sm,
+    backgroundColor: '#F8FAF9',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E8F0EC',
+  },
+  toggleRowActive: {
+    backgroundColor: '#E6F9F2',
+    borderColor: '#B3EDDA',
+  },
+  toggleTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[800],
+  },
+  toggleSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  toggleIndicator: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: '#BDBDBD',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  toggleIndicatorActive: {
+    backgroundColor: BRAND_COLOR,
+    borderColor: BRAND_COLOR,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  resetBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: '#EEEEEE',
+    alignItems: 'center',
+  },
+  resetBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: Colors.neutral[700],
+  },
+  applyBtn: {
+    flex: 2,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: BRAND_COLOR,
+    alignItems: 'center',
+  },
+  applyBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyMd,
+    color: '#FFFFFF',
+  },
+});
