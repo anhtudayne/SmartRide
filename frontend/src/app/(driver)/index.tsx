@@ -31,7 +31,6 @@ import {
   MapPin,
   Users,
   CheckCircle,
-  XCircle,
   PlusCircle,
   NavigationArrow,
   ShieldCheck,
@@ -48,11 +47,9 @@ import {
   getDriverStats,
   getDriverVehicle,
   getDriverTrips,
-  getIncomingRequests,
   type DriverStats,
   type DriverVehicle,
   type DriverTrip,
-  type RideRequestItem,
 } from '@/services/mockDriverService';
 
 export default function DriverDashboardScreen() {
@@ -64,23 +61,20 @@ export default function DriverDashboardScreen() {
   const [stats, setStats] = useState<DriverStats | null>(null);
   const [vehicle, setVehicle] = useState<DriverVehicle | null>(null);
   const [upcomingTrip, setUpcomingTrip] = useState<DriverTrip | null>(null);
-  const [incomingRequests, setIncomingRequests] = useState<RideRequestItem[]>([]);
 
   useEffect(() => {
     loadData();
   }, []);
 
   const loadData = async () => {
-    const [s, v, trips, reqs] = await Promise.all([
+    const [s, v, trips] = await Promise.all([
       getDriverStats(),
       getDriverVehicle(),
       getDriverTrips(),
-      getIncomingRequests(),
     ]);
     setStats(s);
     setVehicle(v);
     setUpcomingTrip(trips.find((t) => t.status === 'SCHEDULED') || null);
-    setIncomingRequests(reqs);
   };
 
   const toggleOnline = (value: boolean) => {
@@ -90,24 +84,9 @@ export default function DriverDashboardScreen() {
       type: value ? 'success' : 'info',
       text1: value ? 'Bạn đang Trực tuyến 🟢' : 'Bạn đã chuyển Ngoại tuyến ⚪',
       text2: value
-        ? 'Hệ thống đang tìm kiếm các yêu cầu ghép chuyến phù hợp'
-        : 'Tạm dừng nhận thông báo cuốc xe mới',
+        ? 'Hệ thống tự động xác nhận khi có khách đặt chỗ (AUTO_ACCEPT)'
+        : 'Tạm dừng nhận thông báo chuyến đi',
     });
-  };
-
-  const handleAcceptRequest = (reqId: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setIncomingRequests((prev) => prev.filter((r) => r.id !== reqId));
-    Toast.show({
-      type: 'success',
-      text1: 'Đã nhận yêu cầu ghép xe!',
-      text2: 'Đã thêm hành khách vào danh sách đón chuyến',
-    });
-  };
-
-  const handleRejectRequest = (reqId: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setIncomingRequests((prev) => prev.filter((r) => r.id !== reqId));
   };
 
   return (
@@ -256,60 +235,6 @@ export default function DriverDashboardScreen() {
                 </Pressable>
               </View>
             </View>
-          </Animated.View>
-        )}
-
-        {/* ─── Yêu cầu ghép xe mới (Incoming Ride Requests) ─── */}
-        {incomingRequests.length > 0 && isOnline && (
-          <Animated.View entering={FadeInDown.duration(400).delay(400)} style={styles.section}>
-            <View style={styles.sectionHeaderRow}>
-              <View style={styles.titleWithBadge}>
-                <Text style={styles.sectionTitle}>Yêu cầu ghép xe mới</Text>
-                <View style={styles.counterBadge}>
-                  <Text style={styles.counterText}>{incomingRequests.length}</Text>
-                </View>
-              </View>
-            </View>
-
-            {incomingRequests.map((req) => (
-              <View key={req.id} style={styles.requestCard}>
-                <View style={styles.reqTopRow}>
-                  <View style={styles.passengerInfo}>
-                    <Text style={styles.passengerName}>{req.passengerName}</Text>
-                    <Text style={styles.passengerRating}>★ {req.passengerRating}</Text>
-                  </View>
-                  <Text style={styles.reqOffer}>
-                    +{req.priceOffer.toLocaleString('vi-VN')}đ
-                  </Text>
-                </View>
-
-                <View style={styles.reqRoute}>
-                  <Text style={styles.reqRouteText} numberOfLines={1}>
-                    📍 {req.origin} ➔ {req.destination}
-                  </Text>
-                  <Text style={styles.reqMeta}>
-                    {req.seats} ghế • {req.departureTime}
-                  </Text>
-                </View>
-
-                <View style={styles.reqActionRow}>
-                  <Pressable
-                    onPress={() => handleRejectRequest(req.id)}
-                    style={styles.rejectBtn}
-                  >
-                    <XCircle size={18} color={Colors.neutral[500]} />
-                    <Text style={styles.rejectText}>Bỏ qua</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleAcceptRequest(req.id)}
-                    style={styles.acceptBtn}
-                  >
-                    <CheckCircle size={18} color={Colors.neutral[0]} weight="fill" />
-                    <Text style={styles.acceptText}>Nhận cuốc xe</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ))}
           </Animated.View>
         )}
 
@@ -509,22 +434,6 @@ const styles = StyleSheet.create({
     fontSize: FontSize.bodySm,
     color: BRAND_COLOR,
   },
-  titleWithBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  counterBadge: {
-    backgroundColor: Colors.error.main,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: Radius.full,
-  },
-  counterText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: Colors.neutral[0],
-  },
   // Upcoming Trip Card
   upcomingCard: {
     backgroundColor: Colors.neutral[0],
@@ -621,90 +530,6 @@ const styles = StyleSheet.create({
     borderRadius: Radius.full,
   },
   startTripText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[0],
-  },
-  // Request Card
-  requestCard: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    marginBottom: Spacing.sm,
-    gap: 8,
-    ...Shadows.xs,
-  },
-  reqTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  passengerInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  passengerName: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: Colors.neutral[900],
-  },
-  passengerRating: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.caption,
-    color: '#F59E0B',
-  },
-  reqOffer: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: BRAND_COLOR,
-  },
-  reqRoute: {
-    gap: 2,
-  },
-  reqRouteText: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[800],
-  },
-  reqMeta: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[500],
-  },
-  reqActionRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 6,
-  },
-  rejectBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: Colors.neutral[100],
-    paddingVertical: 9,
-    borderRadius: Radius.full,
-  },
-  rejectText: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[700],
-  },
-  acceptBtn: {
-    flex: 2,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: BRAND_COLOR,
-    paddingVertical: 9,
-    borderRadius: Radius.full,
-  },
-  acceptText: {
     fontFamily: FontFamily.semiBold,
     fontSize: FontSize.bodySm,
     color: Colors.neutral[0],

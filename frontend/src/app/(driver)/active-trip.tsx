@@ -140,7 +140,7 @@ export default function ActiveTripScreen() {
   const [showSummaryModal, setShowSummaryModal] = useState(false);
 
   // Current active waypoint
-  const currentActiveWaypoint = waypoints.find((w) => w.status === 'ACTIVE') || waypoints[waypoints.length - 1];
+  const currentActiveWaypoint = waypoints.find((w) => w.status === 'ACTIVE') || (waypoints.length > 0 ? waypoints[waypoints.length - 1] : undefined);
 
   // Simulated GPS speed fluctuation
   useEffect(() => {
@@ -417,80 +417,94 @@ export default function ActiveTripScreen() {
       <View style={[styles.bottomSheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         {/* Next Waypoint Target Card */}
         <Animated.View entering={FadeInUp.duration(350)}>
-          <View style={styles.targetCard}>
-            <View style={styles.targetHeaderRow}>
-              <View style={styles.targetTypeBadge}>
-                {currentActiveWaypoint.type === 'PICKUP' ? (
-                  <>
-                    <Users size={14} color={BRAND_COLOR} weight="bold" />
-                    <Text style={styles.targetTypeText}>ĐIỂM ĐÓN KHÁCH KẾ TIẾP</Text>
-                  </>
-                ) : currentActiveWaypoint.type === 'DROPOFF' ? (
-                  <>
-                    <MapPin size={14} color={Colors.error.main} weight="bold" />
-                    <Text style={[styles.targetTypeText, { color: Colors.error.main }]}>
-                      ĐIỂM TRẢ KHÁCH KẾ TIẾP
-                    </Text>
-                  </>
-                ) : (
-                  <>
-                    <Clock size={14} color="#F59E0B" weight="bold" />
-                    <Text style={[styles.targetTypeText, { color: '#F59E0B' }]}>
-                      TRẠM DỪNG NGHỈ
-                    </Text>
-                  </>
+          {currentActiveWaypoint ? (
+            <View style={styles.targetCard}>
+              <View style={styles.targetHeaderRow}>
+                <View style={styles.targetTypeBadge}>
+                  {currentActiveWaypoint?.type === 'PICKUP' ? (
+                    <>
+                      <Users size={14} color={BRAND_COLOR} weight="bold" />
+                      <Text style={styles.targetTypeText}>ĐIỂM ĐÓN KHÁCH KẾ TIẾP</Text>
+                    </>
+                  ) : currentActiveWaypoint?.type === 'DROPOFF' ? (
+                    <>
+                      <MapPin size={14} color={Colors.error.main} weight="bold" />
+                      <Text style={[styles.targetTypeText, { color: Colors.error.main }]}>
+                        ĐIỂM TRẢ KHÁCH KẾ TIẾP
+                      </Text>
+                    </>
+                  ) : (
+                    <>
+                      <Clock size={14} color="#F59E0B" weight="bold" />
+                      <Text style={[styles.targetTypeText, { color: '#F59E0B' }]}>
+                        TRẠM DỪNG NGHỈ
+                      </Text>
+                    </>
+                  )}
+                </View>
+
+                <Text style={styles.targetTimeEst}>ETA: {currentActiveWaypoint?.plannedTime || '--:--'}</Text>
+              </View>
+
+              {/* Passenger Info & Address */}
+              <View style={styles.passengerRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.passengerName}>
+                    {currentActiveWaypoint?.passengerName || 'Trạm nghỉ chân'}
+                    {currentActiveWaypoint?.seats ? ` (${currentActiveWaypoint.seats} ghế)` : ''}
+                  </Text>
+                  <Text style={styles.passengerAddress} numberOfLines={2}>
+                    {currentActiveWaypoint?.address || 'Chưa có thông tin địa chỉ'}
+                  </Text>
+                </View>
+
+                {/* Action Buttons: Phone & Chat */}
+                {currentActiveWaypoint?.phone && (
+                  <View style={styles.commActionsRow}>
+                    <Pressable
+                      onPress={() => handleCallPassenger(currentActiveWaypoint.phone)}
+                      style={styles.commBtn}
+                    >
+                      <Phone size={18} color={BRAND_COLOR} weight="bold" />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleChatPassenger(currentActiveWaypoint.passengerName)}
+                      style={styles.commBtn}
+                    >
+                      <ChatCircle size={18} color="#2563EB" weight="bold" />
+                    </Pressable>
+                  </View>
                 )}
               </View>
 
-              <Text style={styles.targetTimeEst}>ETA: {currentActiveWaypoint.plannedTime}</Text>
+              {/* Main Action Button (Confirm Pickup / Confirm Dropoff) */}
+              <Pressable
+                onPress={() => handleOpenActionModal(currentActiveWaypoint)}
+                style={styles.confirmActionButton}
+              >
+                <CheckCircle size={20} color="#FFFFFF" weight="bold" />
+                <Text style={styles.confirmActionText}>
+                  {currentActiveWaypoint?.type === 'PICKUP'
+                    ? 'Xác nhận đã đón khách lên xe'
+                    : currentActiveWaypoint?.type === 'DROPOFF'
+                    ? 'Xác nhận đã trả khách tới nơi'
+                    : 'Xác nhận tiếp tục lộ trình'}
+                </Text>
+              </Pressable>
             </View>
-
-            {/* Passenger Info & Address */}
-            <View style={styles.passengerRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.passengerName}>
-                  {currentActiveWaypoint.passengerName || 'Trạm nghỉ chân'}
-                  {currentActiveWaypoint.seats ? ` (${currentActiveWaypoint.seats} ghế)` : ''}
-                </Text>
-                <Text style={styles.passengerAddress} numberOfLines={2}>
-                  {currentActiveWaypoint.address}
-                </Text>
-              </View>
-
-              {/* Action Buttons: Phone & Chat */}
-              {currentActiveWaypoint.phone && (
-                <View style={styles.commActionsRow}>
-                  <Pressable
-                    onPress={() => handleCallPassenger(currentActiveWaypoint.phone)}
-                    style={styles.commBtn}
-                  >
-                    <Phone size={18} color={BRAND_COLOR} weight="bold" />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => handleChatPassenger(currentActiveWaypoint.passengerName)}
-                    style={styles.commBtn}
-                  >
-                    <ChatCircle size={18} color="#2563EB" weight="bold" />
-                  </Pressable>
+          ) : (
+            <View style={styles.targetCard}>
+              <View style={styles.targetHeaderRow}>
+                <View style={styles.targetTypeBadge}>
+                  <CheckCircle size={14} color={BRAND_COLOR} weight="bold" />
+                  <Text style={styles.targetTypeText}>CHUYẾN ĐI ĐÃ HOÀN TẤT</Text>
                 </View>
-              )}
-            </View>
-
-            {/* Main Action Button (Confirm Pickup / Confirm Dropoff) */}
-            <Pressable
-              onPress={() => handleOpenActionModal(currentActiveWaypoint)}
-              style={styles.confirmActionButton}
-            >
-              <CheckCircle size={20} color="#FFFFFF" weight="bold" />
-              <Text style={styles.confirmActionText}>
-                {currentActiveWaypoint.type === 'PICKUP'
-                  ? 'Xác nhận đã đón khách lên xe'
-                  : currentActiveWaypoint.type === 'DROPOFF'
-                  ? 'Xác nhận đã trả khách tới nơi'
-                  : 'Xác nhận tiếp tục lộ trình'}
+              </View>
+              <Text style={styles.passengerAddress}>
+                Đã đón trả tất cả các điểm trên lộ trình hoặc không có điểm dừng nào.
               </Text>
-            </Pressable>
-          </View>
+            </View>
+          )}
         </Animated.View>
 
         {/* Expandable Itinerary Waypoint Timeline */}
