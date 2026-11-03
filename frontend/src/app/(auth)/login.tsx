@@ -152,11 +152,12 @@ export default function LoginScreen() {
         await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       }
       const userInfo = await GoogleSignin.signIn();
+      console.log('[Google Sign-In] User info result:', JSON.stringify(userInfo));
 
-      // Lấy idToken từ kết quả đăng nhập
-      const idToken = userInfo.data?.idToken;
+      // Lấy idToken từ kết quả đăng nhập (hỗ trợ cả các phiên bản SDK khác nhau)
+      const idToken = userInfo?.data?.idToken || (userInfo as any)?.idToken;
       if (!idToken) {
-        throw new Error('Không lấy được idToken từ Google Sign-In');
+        throw new Error('Google Sign-In không trả về idToken. Vui lòng kiểm tra Web Client ID.');
       }
 
       // Gửi idToken lên backend để xác thực
@@ -171,6 +172,8 @@ export default function LoginScreen() {
 
       router.replace('/(passenger)/(home)');
     } catch (error: any) {
+      console.error('[Google Sign-In Error]:', error);
+
       // Import statusCodes để check error codes
       let SIGN_IN_CANCELLED = '12';
       let IN_PROGRESS = '10';
@@ -182,7 +185,7 @@ export default function LoginScreen() {
         PLAY_SERVICES_NOT_AVAILABLE = statusCodes.PLAY_SERVICES_NOT_AVAILABLE;
       } catch { /* ignore */ }
 
-      if (error.code === SIGN_IN_CANCELLED) {
+      if (error.code === SIGN_IN_CANCELLED || error.code === '13') {
         // Người dùng huỷ → không show lỗi
         return;
       } else if (error.code === IN_PROGRESS) {
@@ -197,6 +200,9 @@ export default function LoginScreen() {
           text1: 'Google Play Services không khả dụng',
           text2: 'Vui lòng cập nhật Google Play Services và thử lại.',
         });
+      } else if (error.code === 'DEVELOPER_ERROR' || error.code === '10' || error.code === 10) {
+        triggerShake();
+        setErrorMessage('Lỗi cấu hình Google (DEVELOPER_ERROR: 10): Mã SHA-1 hoặc Web Client ID trong Google Cloud Console chưa khớp.');
       } else {
         const msg = extractAuthErrorMessage(error);
         triggerShake();

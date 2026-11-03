@@ -100,11 +100,11 @@ export function extractAuthErrorMessage(error: any): string {
     return `Lỗi máy chủ (${status}). Vui lòng thử lại.`;
   }
 
-  // 3. Lỗi mạng (Network Error, Timeout, sai IP máy chủ)
+  // 3. Lỗi mạng khi gọi Axios đến backend (Network Error, Timeout, sai IP máy chủ)
   if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout')) {
     return 'Hết thời gian chờ phản hồi từ máy chủ (Timeout). Vui lòng thử lại.';
   }
-  if (error?.message === 'Network Error' || !error?.response) {
+  if (error?.isAxiosError && (error?.message === 'Network Error' || !error?.response)) {
     return `Không thể kết nối đến máy chủ (${API_CONFIG.BASE_URL}). Vui lòng kiểm tra điện thoại đã kết nối chung Wi-Fi với máy tính chưa.`;
   }
 
