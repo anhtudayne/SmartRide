@@ -264,18 +264,21 @@ export const SmartMapView = forwardRef<SmartMapViewRefHandle, SmartMapViewProps>
             );
           })}
 
-          {/* Render Markers bằng WebGL CircleLayer siêu mượt và an toàn tuyệt đối trên Fabric */}
+          {/* Render Markers bằng 2 lớp WebGL CircleLayer (viền trắng + chấm màu) siêu mượt và hợp lệ 100% với VietMap GL */}
           <ShapeSource id="smartRideMarkersSource" shape={markersGeoJson}>
             <CircleLayer
+              id="smartRideMarkersHaloLayer"
+              style={{
+                circleRadius: 11,
+                circleColor: '#FFFFFF',
+              }}
+            />
+            <CircleLayer
               id="smartRideMarkersLayer"
-              style={
-                {
-                  circleRadius: 9,
-                  circleColor: ['get', 'color'],
-                  circleStrokeWidth: 3,
-                  circleStrokeColor: '#FFFFFF',
-                } as any
-              }
+              style={{
+                circleRadius: 8,
+                circleColor: ['get', 'color'],
+              }}
             />
           </ShapeSource>
 
