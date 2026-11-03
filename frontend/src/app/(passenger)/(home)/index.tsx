@@ -69,15 +69,21 @@ export default function HomeScreen() {
 
   // Navigation handlers
   const handleSearchPress = () => {
-    // TODO: Navigate to Search screen (Stage 3B)
+    router.push('/(passenger)/(home)/search' as any);
   };
 
   const handleBookForOther = () => {
-    // TODO: Open book for friend/relative modal (Stage 3B)
+    router.push({
+      pathname: '/(passenger)/(home)/search' as any,
+      params: { bookForOther: 'true' },
+    });
   };
 
   const handleQuickDestination = (dest: string) => {
-    // TODO: Navigate to Search screen with destination prefilled (Stage 3B)
+    router.push({
+      pathname: '/(passenger)/(home)/search' as any,
+      params: { destination: dest },
+    });
   };
 
   const handleBellPress = () => {
@@ -195,7 +201,7 @@ export default function HomeScreen() {
         </View>
 
         {/* Bottom padding (avoid tab bar overlap) */}
-        <View style={{ height: 85 }} />
+        <View style={styles.bottomPadding} />
       </ScrollView>
     </View>
   );
