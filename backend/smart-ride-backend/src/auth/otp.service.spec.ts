@@ -12,9 +12,17 @@ const mockRedis = {
   ttl: vi.fn(),
 };
 
-vi.mock('ioredis', () => ({
-  default: vi.fn().mockImplementation(() => mockRedis),
-}));
+vi.mock('ioredis', () => {
+  return {
+    Redis: vi.fn().mockImplementation(function () {
+      return mockRedis;
+    }),
+    default: vi.fn().mockImplementation(function () {
+      return mockRedis;
+    }),
+  };
+});
+
 
 describe('OtpService', () => {
   let service: OtpService;

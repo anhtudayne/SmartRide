@@ -38,6 +38,15 @@ export class BookingsService {
       throw new NotFoundException('Chuyến đi không tồn tại');
     }
 
+    // Kiểm tra hạn chót nhận đặt chỗ (Cố định 120 phút - T-2h)
+    const now = new Date();
+    const cutoffTimeMs = 120 * 60 * 1000;
+    if (trip.isFrozen || trip.departureTime.getTime() - now.getTime() < cutoffTimeMs) {
+      throw new BadRequestException(
+        'Đã quá thời hạn đặt chỗ (hạn chót nhận khách là 2 giờ trước khi khởi hành)',
+      );
+    }
+
     if (
       trip.status !== TripStatus.PUBLISHED &&
       trip.status !== TripStatus.OPEN_FOR_BOOKING &&
@@ -61,11 +70,8 @@ export class BookingsService {
 
     const totalPrice = Number(trip.pricePerSeat) * dto.passengerCount;
 
-    // Determine booking status based on driver's acceptance strategy
-    const status =
-      trip.driver.acceptanceStrategy === 'AUTO_ACCEPT'
-        ? BookingStatus.CONFIRMED
-        : BookingStatus.PENDING;
+    // Instant Booking: Xác nhận ngay (AUTO_ACCEPT)
+    const status = BookingStatus.CONFIRMED;
 
     const booking = await this.prisma.booking.create({
       data: {
@@ -159,10 +165,14 @@ export class BookingsService {
       where: { id: booking.tripId },
     });
 
+    if (!trip) {
+      throw new NotFoundException('Chuyến đi không tồn tại');
+    }
+
     const refundResult = this.calculateRefund(
       Number(booking.totalPrice),
-      trip!.departureTime,
-      trip!.status,
+      trip.departureTime,
+      trip.status,
     );
 
     // Update booking
@@ -245,49 +255,17 @@ export class BookingsService {
   }
 
   /**
-   * UC-12: Accept/Reject request cho tài xế
+   * @deprecated Đã bãi bỏ luồng DRIVER_APPROVAL theo quyết định nghiệp vụ GĐ1 (Instant Booking duy nhất)
    */
-  async acceptBooking(bookingId: number, driverId: number) {
-    const booking = await this.prisma.booking.findUnique({
-      where: { id: bookingId },
-      include: { trip: true },
-    });
-
-    if (!booking) throw new NotFoundException('Booking không tồn tại');
-    if (booking.trip.driverId !== driverId)
-      throw new ForbiddenException('Không phải chuyến của bạn');
-    if (booking.status !== BookingStatus.PENDING)
-      throw new BadRequestException('Booking không ở trạng thái chờ duyệt');
-
-    return this.prisma.booking.update({
-      where: { id: bookingId },
-      data: {
-        status: BookingStatus.CONFIRMED,
-        bookedAt: new Date(),
-      },
-    });
+  async acceptBooking(_bookingId: number, _driverId: number) {
+    throw new BadRequestException('Hệ thống áp dụng Instant Booking (AUTO_ACCEPT) độc quyền. Không còn tính năng duyệt thủ công.');
   }
 
-  async rejectBooking(bookingId: number, driverId: number) {
-    const booking = await this.prisma.booking.findUnique({
-      where: { id: bookingId },
-      include: { trip: true },
-    });
-
-    if (!booking) throw new NotFoundException('Booking không tồn tại');
-    if (booking.trip.driverId !== driverId)
-      throw new ForbiddenException('Không phải chuyến của bạn');
-    if (booking.status !== BookingStatus.PENDING)
-      throw new BadRequestException('Booking không ở trạng thái chờ duyệt');
-
-    return this.prisma.booking.update({
-      where: { id: bookingId },
-      data: {
-        status: BookingStatus.CANCELLED,
-        cancelledAt: new Date(),
-        cancellationReason: 'Tài xế từ chối',
-      },
-    });
+  /**
+   * @deprecated Đã bãi bỏ luồng DRIVER_APPROVAL theo quyết định nghiệp vụ GĐ1
+   */
+  async rejectBooking(_bookingId: number, _driverId: number) {
+    throw new BadRequestException('Tính năng từ chối booking thủ công không còn được hỗ trợ.');
   }
 
   // ─── Private helpers ───────────────────────────────────────────────────

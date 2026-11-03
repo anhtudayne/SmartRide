@@ -1,0 +1,15 @@
+import { Module } from '@nestjs/common';
+import { TripPublishController } from './trip-publish.controller.js';
+import { TripPublishService } from './trip-publish.service.js';
+import { RouteCalculatorService } from './route-calculator.service.js';
+import { PostgisModule } from '../postgis/postgis.module.js';
+import { RoutingModule } from '../routing/routing.module.js';
+import { SystemConfigModule } from '../system-config/system-config.module.js';
+
+@Module({
+  imports: [PostgisModule, RoutingModule, SystemConfigModule],
+  controllers: [TripPublishController],
+  providers: [TripPublishService, RouteCalculatorService],
+  exports: [TripPublishService, RouteCalculatorService],
+})
+export class TripPublishModule {}

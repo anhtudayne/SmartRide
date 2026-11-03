@@ -15,11 +15,9 @@ import { PaymentsModule } from './payments/payments.module.js';
 import { RatingsModule } from './ratings/ratings.module.js';
 import { TrackingModule } from './tracking/tracking.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
-
 import { MatchingModule } from './matching/matching.module.js';
 import { AdminModule } from './admin/admin.module.js';
-import { UploadModule } from './upload/upload.module.js';
-
+import { CoreAlgorithmModule } from './core-algorithm/core-algorithm.module.js';
 
 @Module({
   imports: [
@@ -43,16 +41,12 @@ import { UploadModule } from './upload/upload.module.js';
         OTP_LOCK_MINUTES: Joi.number().default(15),
         BOOKING_HOLD_MINUTES: Joi.number().default(10),
         RIDE_REQUEST_EXPIRY_HOURS: Joi.number().default(24),
-        // Cloudinary
-        CLOUDINARY_CLOUD_NAME: Joi.string().required(),
-        CLOUDINARY_API_KEY: Joi.string().required(),
-        CLOUDINARY_API_SECRET: Joi.string().required(),
-        CLOUDINARY_FOLDER: Joi.string().default('smartride'),
-        // Google OAuth
-        GOOGLE_CLIENT_ID_WEB: Joi.string().allow('').optional(),
-        GOOGLE_CLIENT_ID_ANDROID: Joi.string().allow('').optional(),
-        GOOGLE_CLIENT_ID_IOS: Joi.string().allow('').optional(),
-        GOOGLE_CLIENT_SECRET: Joi.string().allow('').optional(),
+        VIETMAP_API_KEY: Joi.string().allow('').optional(),
+        VIETMAP_TILEMAP_KEY: Joi.string().allow('').optional(),
+        OSRM_CAR_URL: Joi.string().default('http://localhost:5000'),
+        MATRIX_PROVIDER: Joi.string().valid('osrm', 'vietmap').default('osrm'),
+        ROUTE_PROVIDER: Joi.string().valid('vietmap', 'osrm').default('vietmap'),
+        GEO_PROVIDER: Joi.string().valid('vietmap').default('vietmap'),
       }),
     }),
 
@@ -71,6 +65,7 @@ import { UploadModule } from './upload/upload.module.js';
     // Core modules
     PrismaModule,
     CommonModule,
+    CoreAlgorithmModule,
 
     // Feature modules
     AuthModule,
@@ -85,10 +80,7 @@ import { UploadModule } from './upload/upload.module.js';
     TrackingModule,
     NotificationsModule,
     MatchingModule,
-    // Upload module — Cloudinary CDN (Public + Secure)
-    UploadModule,
     AdminModule,
   ],
 })
-
 export class AppModule {}

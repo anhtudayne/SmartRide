@@ -90,8 +90,11 @@ export class BookingsController {
 
   @Post(':id/accept')
   @Roles(Role.DRIVER)
-  @ApiOperation({ summary: 'UC-12: Tài xế chấp nhận booking' })
-  @ApiResponse({ status: 200, description: 'Đã chấp nhận' })
+  @ApiOperation({
+    summary: 'UC-12: Tài xế chấp nhận booking (Deprecated - Chỉ hỗ trợ AUTO_ACCEPT)',
+    deprecated: true,
+  })
+  @ApiResponse({ status: 400, description: 'Luồng duyệt thủ công đã bị bãi bỏ' })
   accept(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser('driverId') driverId: number,
@@ -101,8 +104,11 @@ export class BookingsController {
 
   @Post(':id/reject')
   @Roles(Role.DRIVER)
-  @ApiOperation({ summary: 'UC-12: Tài xế từ chối booking' })
-  @ApiResponse({ status: 200, description: 'Đã từ chối' })
+  @ApiOperation({
+    summary: 'UC-12: Tài xế từ chối booking (Deprecated - Chỉ hỗ trợ AUTO_ACCEPT)',
+    deprecated: true,
+  })
+  @ApiResponse({ status: 400, description: 'Luồng duyệt thủ công đã bị bãi bỏ' })
   reject(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser('driverId') driverId: number,

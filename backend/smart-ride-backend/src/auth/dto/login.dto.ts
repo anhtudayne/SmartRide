@@ -1,20 +1,30 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { Role } from '@prisma/client';
 
 export class LoginDto {
   @ApiProperty({
-    example: 'driver@smartride.vn',
-    description: 'Số điện thoại hoặc Email đăng nhập',
+    description: 'Số điện thoại hoặc Email',
+    example: '0904444444',
   })
   @IsString()
-  @IsNotEmpty({ message: 'Tài khoản không được để trống' })
-  identifier: string;
+  @IsNotEmpty({ message: 'Vui lòng nhập số điện thoại hoặc email' })
+  phoneOrEmail: string;
 
   @ApiProperty({
-    example: 'Password123!',
-    description: 'Mật khẩu tài khoản',
+    description: 'Mật khẩu',
+    example: 'password123',
   })
   @IsString()
-  @MinLength(6, { message: 'Mật khẩu phải có ít nhất 6 ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu' })
   password: string;
+
+  @ApiProperty({
+    description: 'Vai trò mong muốn',
+    enum: Role,
+    required: false,
+    example: 'DRIVER',
+  })
+  @IsOptional()
+  role?: Role;
 }

@@ -8,18 +8,13 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
-import { OAuth2Client } from 'google-auth-library';
-import { Redis } from 'ioredis';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OtpService } from './otp.service.js';
-import {
-  RequestOtpDto,
-  VerifyOtpDto,
-  RefreshTokenDto,
-  GoogleAuthDto,
-  LoginDto,
-} from './dto/index.js';
-import { Role, AccountStatus } from '@prisma/client';
+import { RequestOtpDto } from './dto/request-otp.dto.js';
+import { VerifyOtpDto } from './dto/verify-otp.dto.js';
+import { RefreshTokenDto } from './dto/refresh-token.dto.js';
+import { LoginDto } from './dto/login.dto.js';
+import { Role } from '@prisma/client';
 
 interface JwtPayload {
   sub: number;
@@ -31,24 +26,13 @@ interface JwtPayload {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
-  private readonly googleClient: OAuth2Client;
-  private readonly redis: Redis;
-  private readonly maxLoginAttempts = 5;
-  private readonly lockoutMinutes = 15;
 
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
     private otpService: OtpService,
     private config: ConfigService,
-  ) {
-    this.googleClient = new OAuth2Client();
-    this.redis = new Redis({
-      host: config.get<string>('REDIS_HOST', 'localhost'),
-      port: config.get<number>('REDIS_PORT', 6379),
-      password: config.get<string>('REDIS_PASSWORD'),
-    });
-  }
+  ) {}
 
   /**
    * UC-01: Request OTP — sends OTP to phone number
@@ -56,6 +40,7 @@ export class AuthService {
   async requestOtp(dto: RequestOtpDto) {
     const { phone } = dto;
 
+    // Check if phone is locked
     if (await this.otpService.isLocked(phone)) {
       const ttl = await this.otpService.getLockTTL(phone);
       throw new BadRequestException(
@@ -77,6 +62,7 @@ export class AuthService {
   async verifyOtp(dto: VerifyOtpDto) {
     const { phone, code, fullname, role } = dto;
 
+    // Check if phone is locked
     if (await this.otpService.isLocked(phone)) {
       const ttl = await this.otpService.getLockTTL(phone);
       throw new BadRequestException(
@@ -84,6 +70,7 @@ export class AuthService {
       );
     }
 
+    // Verify OTP
     const isValid = await this.otpService.verifyOtp(phone, code);
     if (!isValid) {
       const remaining = await this.otpService.getRemainingAttempts(phone);
@@ -97,12 +84,14 @@ export class AuthService {
       );
     }
 
+    // Find or create user account
     let account = await this.prisma.userAccount.findUnique({
       where: { phone },
       include: { user: true },
     });
 
     if (!account) {
+      // New user — create User + UserAccount
       const randomPassword = uuidv4();
       const passwordHash = await bcrypt.hash(randomPassword, 10);
 
@@ -115,7 +104,6 @@ export class AuthService {
               email: `${phone}@smartride.placeholder`,
               passwordHash,
               role: role || Role.PASSENGER,
-              status: AccountStatus.ACTIVE,
             },
           },
         },
@@ -126,12 +114,14 @@ export class AuthService {
         include: { user: true },
       }))!;
     } else {
+      // Update last login
       await this.prisma.userAccount.update({
         where: { id: account.id },
         data: { lastLoginAt: new Date() },
       });
     }
 
+    // Generate tokens
     const tokens = await this.generateTokens({
       sub: account!.userId,
       accountId: account!.id,
@@ -144,7 +134,6 @@ export class AuthService {
       user: {
         id: account!.userId,
         phone: account!.phone,
-        email: account!.email,
         fullname: account!.user.fullname,
         role: account!.role,
       },
@@ -152,207 +141,7 @@ export class AuthService {
   }
 
   /**
-   * Đăng nhập bằng Google OAuth (Dành cho Hành khách)
-   * Kiểm tra chính xác Audience và xử lý Account Linking nếu email đã tồn tại
-   */
-  async googleLogin(dto: GoogleAuthDto) {
-    let payload;
-    try {
-      const audiences = [
-        this.config.get<string>('GOOGLE_CLIENT_ID_WEB', ''),
-        this.config.get<string>('GOOGLE_CLIENT_ID_ANDROID', ''),
-        this.config.get<string>('GOOGLE_CLIENT_ID_IOS', ''),
-      ].filter(Boolean);
-
-      const ticket = await this.googleClient.verifyIdToken({
-        idToken: dto.idToken,
-        audience: audiences.length > 0 ? audiences : undefined,
-      });
-      payload = ticket.getPayload();
-    } catch (error) {
-      this.logger.error('Google token verification failed', error);
-      throw new UnauthorizedException('Xác thực tài khoản Google không thành công');
-    }
-
-    if (!payload || !payload.email) {
-      throw new UnauthorizedException('Token Google không hợp lệ hoặc thiếu thông tin Email');
-    }
-
-    const email = payload.email.toLowerCase();
-    const fullname = payload.name || `User_${email.split('@')[0]}`;
-    const avatarUrl = payload.picture;
-
-    // Tìm tài khoản theo email (Account Linking)
-    let account = await this.prisma.userAccount.findUnique({
-      where: { email },
-      include: { user: true },
-    });
-
-    if (account) {
-      // Nếu tài khoản đã tồn tại
-      if (account.status === AccountStatus.BANNED) {
-        throw new UnauthorizedException('Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.');
-      }
-
-      // Cập nhật avatar nếu trước đó chưa có
-      if (!account.user.avatarUrl && avatarUrl) {
-        await this.prisma.user.update({
-          where: { id: account.userId },
-          data: { avatarUrl },
-        });
-      }
-
-      await this.prisma.userAccount.update({
-        where: { id: account.id },
-        data: { lastLoginAt: new Date() },
-      });
-    } else {
-      // Người dùng mới -> Tự động đăng ký vai trò PASSENGER
-      const placeholderPhone = `gg_${payload.sub.slice(0, 8)}_${Date.now().toString().slice(-4)}`;
-      const randomPassword = uuidv4();
-      const passwordHash = await bcrypt.hash(randomPassword, 10);
-
-      const newUser = await this.prisma.user.create({
-        data: {
-          fullname,
-          avatarUrl,
-          account: {
-            create: {
-              phone: placeholderPhone,
-              email,
-              passwordHash,
-              role: Role.PASSENGER,
-              status: AccountStatus.ACTIVE,
-            },
-          },
-        },
-        include: { account: true },
-      });
-
-      account = (await this.prisma.userAccount.findUnique({
-        where: { userId: newUser.id },
-        include: { user: true },
-      }))!;
-    }
-
-    const tokens = await this.generateTokens({
-      sub: account.userId,
-      accountId: account.id,
-      role: account.role,
-      phone: account.phone,
-    });
-
-    return {
-      ...tokens,
-      user: {
-        id: account.userId,
-        phone: account.phone,
-        email: account.email,
-        fullname: account.user.fullname,
-        avatarUrl: account.user.avatarUrl,
-        role: account.role,
-      },
-    };
-  }
-
-  /**
-   * Đăng nhập bằng Email/SĐT + Mật khẩu (Dành cho Tài xế do Admin cấp & Admin)
-   * Tích hợp Brute-force Lockout qua Redis và Anti-User Enumeration
-   */
-  async login(dto: LoginDto) {
-    const { identifier, password } = dto;
-    const lockKey = `login_lock:${identifier}`;
-    const attemptsKey = `login_attempts:${identifier}`;
-
-    // Kiểm tra khóa tạm sau nhiều lần đăng nhập sai
-    const isLocked = await this.redis.get(lockKey);
-    if (isLocked) {
-      const ttl = await this.redis.ttl(lockKey);
-      throw new BadRequestException(
-        `Đăng nhập thất bại quá nhiều lần. Vui lòng thử lại sau ${Math.ceil(ttl / 60)} phút.`,
-      );
-    }
-
-    // Tìm kiếm bằng số điện thoại hoặc email
-    const account = await this.prisma.userAccount.findFirst({
-      where: {
-        OR: [{ phone: identifier }, { email: identifier }],
-      },
-      include: { user: true },
-    });
-
-    // Anti-user enumeration: Báo lỗi chung nếu tài khoản không tồn tại
-    if (!account) {
-      await this.handleFailedLogin(identifier);
-      throw new UnauthorizedException('Thông tin đăng nhập hoặc mật khẩu không chính xác.');
-    }
-
-    // So khớp mật khẩu
-    const isPasswordValid = await bcrypt.compare(password, account.passwordHash);
-    if (!isPasswordValid) {
-      await this.handleFailedLogin(identifier);
-      throw new UnauthorizedException('Thông tin đăng nhập hoặc mật khẩu không chính xác.');
-    }
-
-    // Kiểm tra trạng thái tài khoản
-    if (account.status === AccountStatus.BANNED) {
-      throw new UnauthorizedException('Tài khoản đã bị tạm khóa do vi phạm chính sách.');
-    }
-
-    if (account.status === AccountStatus.INACTIVE) {
-      if (account.role === Role.DRIVER) {
-        throw new UnauthorizedException(
-          'Hồ sơ tài xế đang được Admin thẩm định hoặc chưa kích hoạt.',
-        );
-      }
-      throw new UnauthorizedException('Tài khoản chưa được kích hoạt.');
-    }
-
-    // Đăng nhập thành công -> Xóa bộ đếm thất bại
-    await this.redis.del(attemptsKey);
-    await this.redis.del(lockKey);
-
-    await this.prisma.userAccount.update({
-      where: { id: account.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    const tokens = await this.generateTokens({
-      sub: account.userId,
-      accountId: account.id,
-      role: account.role,
-      phone: account.phone,
-    });
-
-    return {
-      ...tokens,
-      user: {
-        id: account.userId,
-        phone: account.phone,
-        email: account.email,
-        fullname: account.user.fullname,
-        avatarUrl: account.user.avatarUrl,
-        role: account.role,
-      },
-    };
-  }
-
-  private async handleFailedLogin(identifier: string) {
-    const attemptsKey = `login_attempts:${identifier}`;
-    const lockKey = `login_lock:${identifier}`;
-
-    const attempts = await this.redis.incr(attemptsKey);
-    await this.redis.expire(attemptsKey, this.lockoutMinutes * 60);
-
-    if (attempts >= this.maxLoginAttempts) {
-      await this.redis.setex(lockKey, this.lockoutMinutes * 60, 'locked');
-      await this.redis.del(attemptsKey);
-      this.logger.warn(`🔒 Tài khoản ${identifier} bị khóa ${this.lockoutMinutes} phút do thử sai nhiều lần`);
-    }
-  }
-
-  /**
-   * Làm mới Access Token
+   * Refresh access token
    */
   async refreshToken(dto: RefreshTokenDto) {
     try {
@@ -365,8 +154,8 @@ export class AuthService {
         include: { user: true },
       });
 
-      if (!account || account.status !== AccountStatus.ACTIVE) {
-        throw new UnauthorizedException('Tài khoản không hợp lệ hoặc đã bị khóa');
+      if (!account || account.status !== 'ACTIVE') {
+        throw new UnauthorizedException('Tài khoản không hợp lệ');
       }
 
       const tokens = await this.generateTokens({
@@ -381,7 +170,6 @@ export class AuthService {
         user: {
           id: account.userId,
           phone: account.phone,
-          email: account.email,
           fullname: account.user.fullname,
           role: account.role,
         },
@@ -389,6 +177,124 @@ export class AuthService {
     } catch {
       throw new UnauthorizedException('Refresh token không hợp lệ hoặc đã hết hạn');
     }
+  }
+
+  /**
+   * Đăng nhập bằng SĐT/Email và Mật khẩu (Hỗ trợ Dev Quick Login)
+   */
+  async login(dto: LoginDto) {
+    const { phoneOrEmail, password, role } = dto;
+    const isDev = process.env.NODE_ENV !== 'production';
+
+    // 1. Tìm tài khoản theo SĐT hoặc Email
+    let account = await this.prisma.userAccount.findFirst({
+      where: {
+        OR: [{ phone: phoneOrEmail }, { email: phoneOrEmail }],
+      },
+      include: {
+        user: {
+          include: {
+            driver: {
+              include: {
+                vehicles: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    // 2. Dev Mode Fallback: Nếu không tìm thấy và là tài khoản mẫu/dev quick fill
+    if (!account && isDev) {
+      if (role === Role.DRIVER || phoneOrEmail === '0987654321' || phoneOrEmail === '0904444444') {
+        account = await this.prisma.userAccount.findFirst({
+          where: { role: Role.DRIVER },
+          include: {
+            user: {
+              include: {
+                driver: {
+                  include: {
+                    vehicles: true,
+                  },
+                },
+              },
+            },
+          },
+        });
+      } else {
+        account = await this.prisma.userAccount.findFirst({
+          where: { role: Role.PASSENGER },
+          include: {
+            user: {
+              include: {
+                driver: {
+                  include: {
+                    vehicles: true,
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+    }
+
+    if (!account) {
+      throw new UnauthorizedException('Tài khoản không tồn tại trên hệ thống');
+    }
+
+    const currentAccount = account;
+    if (currentAccount.status !== 'ACTIVE') {
+      throw new UnauthorizedException('Tài khoản đã bị tạm khoá hoặc ngưng hoạt động');
+    }
+
+    // 3. Kiểm tra mật khẩu (hỗ trợ dev bypass với mật khẩu 123456 / password123)
+    const isDevBypass = isDev && (password === '123456' || password === 'password123');
+    const isPasswordValid = await bcrypt.compare(password, currentAccount.passwordHash).catch(() => false);
+
+    if (!isPasswordValid && !isDevBypass) {
+      throw new UnauthorizedException('Mật khẩu không chính xác');
+    }
+
+    // 4. Cập nhật thời điểm đăng nhập gần nhất
+    await this.prisma.userAccount.update({
+      where: { id: currentAccount.id },
+      data: { lastLoginAt: new Date() },
+    });
+
+    // 5. Sinh JWT tokens hợp lệ được ký bằng secret của hệ thống
+    const tokens = await this.generateTokens({
+      sub: currentAccount.userId,
+      accountId: currentAccount.id,
+      role: currentAccount.role,
+      phone: currentAccount.phone,
+    });
+
+    return {
+      ...tokens,
+      user: {
+        id: currentAccount.userId,
+        fullname: currentAccount.user.fullname,
+        dateOfBirth: currentAccount.user.dateOfBirth,
+        gender: currentAccount.user.gender,
+        avatarUrl: currentAccount.user.avatarUrl,
+        account: {
+          id: currentAccount.id,
+          userId: currentAccount.userId,
+          phone: currentAccount.phone,
+          email: currentAccount.email,
+          role: currentAccount.role,
+          status: currentAccount.status,
+        },
+        driver: currentAccount.user.driver
+          ? {
+              id: currentAccount.user.driver.id,
+              acceptanceStrategy: currentAccount.user.driver.acceptanceStrategy,
+              vehicles: currentAccount.user.driver.vehicles,
+            }
+          : null,
+      },
+    };
   }
 
   private async generateTokens(payload: JwtPayload) {
