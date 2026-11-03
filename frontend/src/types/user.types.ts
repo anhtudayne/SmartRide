@@ -65,7 +65,7 @@ export interface OtpVerifyRequest {
 }
 
 // ─── Driver (extended user) ───
-export type RequestAcceptanceStrategy = 'AUTO_ACCEPT' | 'DRIVER_APPROVAL';
+export type RequestAcceptanceStrategy = 'AUTO_ACCEPT';
 
 export interface Driver {
   id: number;

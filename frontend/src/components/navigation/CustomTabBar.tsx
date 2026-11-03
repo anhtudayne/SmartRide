@@ -13,6 +13,7 @@
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet, Platform, Image } from 'react-native';
+import { useSegments, usePathname } from 'expo-router';
 import { House, Car, Bell, UserCircle } from 'phosphor-react-native';
 import Animated, { FadeIn, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { BlurView } from 'expo-blur';
@@ -57,6 +58,19 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
   const insets = useSafeAreaInsets();
   const unreadCount = useNotificationStore((s) => s.unreadCount);
   const user = useAuthStore((s) => s.user);
+  const segments = useSegments();
+  const pathname = usePathname();
+
+  // Hide tab bar when viewing Trip Detail screen (Requirement R3)
+  const isTripDetail = (segments as string[]).includes('trip-detail') || pathname.includes('trip-detail');
+
+  // Also check standard React Navigation tabBarStyle: { display: 'none' }
+  const currentRoute = state.routes[state.index];
+  const isHiddenByOptions = descriptors[currentRoute?.key]?.options?.tabBarStyle?.display === 'none';
+
+  if (isTripDetail || isHiddenByOptions) {
+    return null;
+  }
 
   // Lọc đúng 4 tabs chính
   const visibleRoutes = state.routes.filter((route) => VISIBLE_TABS.includes(route.name));
@@ -159,7 +173,7 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
       style={[
         styles.outerContainer,
         {
-          bottom: 12,
+          bottom: Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 16,
         },
       ]}
     >

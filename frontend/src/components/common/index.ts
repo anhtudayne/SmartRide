@@ -19,3 +19,7 @@ export type { AvatarProps, AvatarSize } from './Avatar';
 
 export { Divider, LoadingSpinner, ScreenWrapper, SectionHeader } from './Utilities';
 export type { DividerProps, LoadingSpinnerProps, ScreenWrapperProps, SectionHeaderProps } from './Utilities';
+
+export { CustomBottomSheet } from './CustomBottomSheet';
+export type { CustomBottomSheetProps } from './CustomBottomSheet';
+

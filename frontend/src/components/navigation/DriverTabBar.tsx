@@ -65,7 +65,8 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
   const user = useAuthStore((s) => s.user);
 
   const currentRouteName = state.routes[state.index]?.name;
-  if (currentRouteName && !VISIBLE_TABS.includes(currentRouteName)) {
+  // Ẩn Tab Bar khi đang ở màn hình Đăng chuyến hoặc Đang chạy chuyến để lộ toàn bộ nút bấm
+  if (currentRouteName === 'publish' || currentRouteName === 'active-trip' || (currentRouteName && !VISIBLE_TABS.includes(currentRouteName))) {
     return null;
   }
 
@@ -156,7 +157,7 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
       style={[
         styles.outerContainer,
         {
-          bottom: 12,
+          bottom: Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 16,
         },
       ]}
     >

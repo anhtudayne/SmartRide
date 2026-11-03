@@ -4,17 +4,73 @@
  * Các hằng số cấu hình cho toàn bộ app
  */
 
+import Constants from 'expo-constants';
+
 // ─── Dev Mode ───
 /** Khi true: onboarding luôn hiển thị, login không ghi nhớ */
 export const IS_DEV_MODE = process.env.EXPO_PUBLIC_DEV_MODE === 'true';
 
+// Tự động phát hiện IP của máy tính chạy Metro để máy thật/simulator kết nối đúng
+function resolveApiBaseUrl(): string {
+  const metroHost = Constants.expoConfig?.hostUri?.split(':')[0];
+  const envUrl = process.env.EXPO_PUBLIC_API_URL;
+
+  if (__DEV__ && metroHost) {
+    if (envUrl) {
+      // Nếu envUrl có IP LAN cũ khác với IP hiện tại của Metro, tự động sửa sang IP mới của Metro
+      try {
+        const parsed = new URL(envUrl);
+        if (
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1' ||
+          (parsed.hostname.startsWith('192.168.') && parsed.hostname !== metroHost)
+        ) {
+          return `${parsed.protocol}//${metroHost}:${parsed.port || '3000'}${parsed.pathname}`;
+        }
+      } catch {
+        // ignore
+      }
+      return envUrl;
+    }
+    return `http://${metroHost}:3000/api`;
+  }
+
+  return envUrl || 'http://localhost:3000/api';
+}
+
+function resolveWsUrl(): string {
+  const metroHost = Constants.expoConfig?.hostUri?.split(':')[0];
+  const envUrl = process.env.EXPO_PUBLIC_WS_URL;
+
+  if (__DEV__ && metroHost) {
+    if (envUrl) {
+      try {
+        const parsed = new URL(envUrl);
+        if (
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1' ||
+          (parsed.hostname.startsWith('192.168.') && parsed.hostname !== metroHost)
+        ) {
+          return `${parsed.protocol}//${metroHost}:${parsed.port || '3000'}`;
+        }
+      } catch {
+        // ignore
+      }
+      return envUrl;
+    }
+    return `http://${metroHost}:3000`;
+  }
+
+  return envUrl || 'http://localhost:3000';
+}
+
 // ─── API Configuration ───
 export const API_CONFIG = {
-  /** Base URL cho REST API — thay bằng URL thực khi kết nối backend */
-  BASE_URL: process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3000/api',
+  /** Base URL cho REST API — tự động nhận diện IP máy tính */
+  BASE_URL: resolveApiBaseUrl(),
 
-  /** WebSocket URL — thay bằng URL thực khi kết nối backend */
-  WS_URL: process.env.EXPO_PUBLIC_WS_URL || 'http://localhost:3000',
+  /** WebSocket URL — tự động nhận diện IP máy tính */
+  WS_URL: resolveWsUrl(),
 
   /** Request timeout (ms) */
   TIMEOUT: 15000,
@@ -40,36 +96,17 @@ export const MAPS_CONFIG = {
   DEFAULT_ZOOM: 14,
 } as const;
 
-// ─── Google Sign-In ───
-export const GOOGLE_SIGNIN_CONFIG = {
-  /** Web Client ID — backend dùng để verify idToken */
-  WEB_CLIENT_ID:
-    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ||
-    '925885993806-8cf478cjvud3kqa52hkglhturt3kv5e8.apps.googleusercontent.com',
-
-  /** Android Client ID */
-  ANDROID_CLIENT_ID:
-    process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID ||
-    '925885993806-urq8calurv5t2772qaqecudgjk53p6tr.apps.googleusercontent.com',
-
-  /** iOS Client ID */
-  IOS_CLIENT_ID:
-    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ||
-    '925885993806-48hpohvbtquahil0kf8g394safehpne6.apps.googleusercontent.com',
-} as const;
-
-
 // ─── VietMap ───
 export const VIETMAP_CONFIG = {
   /** Tilemap Key — hiển thị bản đồ (map tiles, styles) */
-  TILEMAP_KEY: process.env.EXPO_PUBLIC_VIETMAP_TILEMAP_KEY || '',
+  TILEMAP_KEY: process.env.EXPO_PUBLIC_VIETMAP_TILEMAP_KEY || '27b29c77db414bae2e0fbe4c80cfce6e51a263eeb60f6e45',
 
   /** Default Key — REST API (Search, Geocoding, Routing, Matrix...) */
-  API_KEY: process.env.EXPO_PUBLIC_VIETMAP_API_KEY || '',
+  API_KEY: process.env.EXPO_PUBLIC_VIETMAP_API_KEY || 'c6c1e4c8bd2098efee12e41474212f34379acda75fdb4042',
 
-  /** Style URL (sử dụng Tilemap Key) */
+  /** Style URL chuẩn chính thức theo Document của VietMap (Vector Street Map tm) */
   get STYLE_URL() {
-    return `https://maps.vietmap.vn/api/maps/light/styles.json?apikey=${this.TILEMAP_KEY}`;
+    return `https://maps.vietmap.vn/maps/styles/tm/style.json?apikey=${this.TILEMAP_KEY}`;
   },
 
   /** Default center (TP. Hồ Chí Minh) — [lng, lat] format cho MapLibre */
@@ -84,6 +121,7 @@ export const STORAGE_KEYS = {
   ACCESS_TOKEN: 'smartride_access_token',
   REFRESH_TOKEN: 'smartride_refresh_token',
   USER_ID: 'smartride_user_id',
+  USER_DATA: 'smartride_user_data',
   IS_ONBOARDED: 'smartride_is_onboarded',
   THEME: 'smartride_theme',
   RECENT_SEARCHES: 'smartride_recent_searches',
@@ -134,10 +172,6 @@ export const QUERY_KEYS = {
   },
   reviews: {
     byDriver: (driverId: number) => ['reviews', 'driver', driverId] as const,
-  },
-  rideRequests: {
-    all: ['ride-requests'] as const,
-    myRequests: ['ride-requests', 'my'] as const,
   },
   driver: {
     statistics: ['driver', 'statistics'] as const,

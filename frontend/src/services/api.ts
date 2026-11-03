@@ -21,12 +21,33 @@ export const api = axios.create({
   },
 });
 
-// ─── Request Interceptor: Gắn JWT token ───
+// ─── Request Interceptor: Gắn JWT token + In log trực quan ───
 api.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    const token = useAuthStore.getState().accessToken;
+    const token = useAuthStore.getState().accessToken || (__DEV__ ? 'dev-token' : '');
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (__DEV__) {
+      const url = config.url || '';
+      let tag = '📡 API';
+      if (url.includes('/geo/autocomplete')) tag = '🔍 VietMap Autocomplete';
+      else if (url.includes('/geo/place')) tag = '📍 VietMap Toạ độ';
+      else if (url.includes('/geo/reverse')) tag = '🧭 VietMap Giải mã GPS';
+      else if (url.includes('/trips/route-options')) tag = '🛣️ Lộ trình (Route Options)';
+      else if (url.includes('/trips/zone-preview')) tag = '🗺️ Vùng Isochrone (Zone Preview)';
+      else if (url.includes('/auth/login')) tag = '🔐 Đăng nhập (Auth Login)';
+      else if (url.includes('/auth/otp')) tag = '📱 Xác thực OTP';
+      else if (url.includes('/trips') && config.method?.toUpperCase() === 'POST') tag = '🚗 Đăng chuyến đi (Create Trip)';
+
+      const detail = config.params
+        ? JSON.stringify(config.params)
+        : config.data
+        ? typeof config.data === 'string'
+          ? config.data
+          : JSON.stringify(config.data)
+        : '';
+      console.log(`[${tag}] ${config.method?.toUpperCase()} ${url} ${detail ? `=> ${detail}` : ''}`);
     }
     return config;
   },
@@ -52,21 +73,7 @@ const processQueue = (error: unknown, token: string | null) => {
 };
 
 api.interceptors.response.use(
-  (response) => {
-    // Tự động unwrap payload từ format chuẩn backend: { success: true, data: ... }
-    if (
-      response.data &&
-      typeof response.data === 'object' &&
-      'data' in response.data &&
-      (response.data as any).success === true
-    ) {
-      return {
-        ...response,
-        data: (response.data as any).data,
-      };
-    }
-    return response;
-  },
+  (response) => response,
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
