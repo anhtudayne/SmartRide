@@ -1,0 +1,218 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { TripPublishService } from './trip-publish.service.js';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+
+describe('TripPublishService', () => {
+  let service: TripPublishService;
+  let mockPrisma: any;
+  let mockPostgis: any;
+  let mockIsochrone: any;
+  let mockRouteProvider: any;
+  let mockRouteCalculator: any;
+  let mockSysConfig: any;
+
+  beforeEach(() => {
+    mockPrisma = {
+      trip: {
+        create: vi.fn(),
+        findFirst: vi.fn(),
+      },
+      routeDetail: {
+        create: vi.fn(),
+      },
+      routeStop: {
+        createMany: vi.fn(),
+      },
+      vehicle: {
+        findFirst: vi.fn(),
+      },
+    };
+
+    mockPostgis = {
+      calcDistanceMeters: vi.fn(),
+      updateTripGeometries: vi.fn(),
+    };
+
+    mockIsochrone = {
+      getIsochronePolygon: vi.fn().mockResolvedValue({
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            geometry: {
+              type: 'Polygon',
+              coordinates: [[[108.8, 15.1], [108.82, 15.1], [108.82, 15.12], [108.8, 15.12], [108.8, 15.1]]],
+            },
+            properties: {},
+          },
+        ],
+      }),
+    };
+
+    mockRouteProvider = {
+      route: vi.fn().mockResolvedValue({
+        polyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@',
+        distanceM: 135000,
+        durationSec: 7200,
+        hasToll: true,
+        hasCongestion: false,
+      }),
+    };
+
+    mockRouteCalculator = {
+      decodePolyline: vi.fn().mockReturnValue([
+        { lat: 15.12, lng: 108.79 },
+        { lat: 15.5, lng: 108.5 },
+        { lat: 16.05, lng: 108.2 },
+      ]),
+      calculateExitEntryPoints: vi.fn().mockReturnValue({
+        exitLat: 15.2,
+        exitLng: 108.75,
+        entryLat: 15.95,
+        entryLng: 108.25,
+      }),
+      polylineToGeoJson: vi.fn().mockReturnValue(
+        JSON.stringify({
+          type: 'LineString',
+          coordinates: [[108.79, 15.12], [108.5, 15.5], [108.2, 16.05]],
+        }),
+      ),
+      extractHighwaySegment: vi.fn().mockReturnValue('mock_highway_segment_polyline'),
+    };
+
+    mockSysConfig = {
+      getNumber: vi.fn().mockImplementation((key: string) => {
+        if (key === 'DELTA_A_FACTOR') return Promise.resolve(1.0);
+        if (key === 'H_A_MIN') return Promise.resolve(45);
+        if (key === 'H_A_FACTOR') return Promise.resolve(3);
+        return Promise.resolve(1);
+      }),
+    };
+
+    service = new TripPublishService(
+      mockPrisma,
+      mockPostgis,
+      mockIsochrone,
+      mockRouteProvider,
+      mockRouteCalculator,
+      mockSysConfig,
+    );
+  });
+
+  describe('getRouteOptions', () => {
+    it('should return route options from provider', async () => {
+      const result = await service.getRouteOptions({
+        originLat: 15.12,
+        originLng: 108.79,
+        destinationLat: 16.05,
+        destinationLng: 108.2,
+      });
+
+      expect(result).toHaveLength(1);
+      expect(result[0].distanceM).toBe(135000);
+      expect(result[0].hasToll).toBe(true);
+      expect(mockRouteProvider.route).toHaveBeenCalled();
+    });
+  });
+
+  describe('getZonePreview', () => {
+    it('should return isochrone GeoJSON from service', async () => {
+      const result = await service.getZonePreview(15.12, 108.79, 15, 'car');
+      expect(result.type).toBe('FeatureCollection');
+      expect(mockIsochrone.getIsochronePolygon).toHaveBeenCalledWith(
+        { lat: 15.12, lng: 108.79 },
+        15,
+        'car',
+      );
+    });
+  });
+
+  describe('createTrip', () => {
+    const validDto: any = {
+      originAddress: 'Quảng Ngãi',
+      originLat: 15.12,
+      originLng: 108.79,
+      destinationAddress: 'Đà Nẵng',
+      destinationLat: 16.05,
+      destinationLng: 108.2,
+      encodedPolyline: '_p~iF~ps|U_ulLnnqC_mqNvxq`@',
+      routeDistanceM: 135000,
+      routeDurationSec: 7200,
+      departureTime: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+      vehicleId: 10,
+      pickupTimeLimitMin: 20,
+      dropoffTimeLimitMin: 20,
+      seatsOffered: 4,
+      pricePerSeat: 150000,
+      optimizationMode: 'BALANCED',
+    };
+
+    it('should throw BadRequestException if distance < 20km', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(15000); // 15km < 20km
+
+      await expect(service.createTrip(1, validDto)).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException if departure is in the past', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      const pastDto = {
+        ...validDto,
+        departureTime: new Date(Date.now() - 3600 * 1000).toISOString(),
+      };
+
+      await expect(service.createTrip(1, pastDto)).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw NotFoundException if vehicle does not belong to driver', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.vehicle.findFirst.mockResolvedValue(null);
+
+      await expect(service.createTrip(1, validDto)).rejects.toThrow(NotFoundException);
+    });
+
+    it('should throw BadRequestException if driver has conflicting trip', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.vehicle.findFirst.mockResolvedValue({ id: 10, driverId: 1, isActive: true });
+      mockPrisma.trip.findFirst.mockResolvedValue({ id: 99 }); // Conflicting trip exists
+
+      await expect(service.createTrip(1, validDto)).rejects.toThrow(BadRequestException);
+    });
+
+    it('should successfully create trip, route stops, and save PostGIS geometries', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.vehicle.findFirst.mockResolvedValue({ id: 10, driverId: 1, isActive: true });
+      mockPrisma.trip.findFirst.mockResolvedValue(null);
+      mockPrisma.trip.create.mockResolvedValue({ id: 123 });
+
+      const response = await service.createTrip(1, validDto);
+
+      expect(response.tripId).toBe(123);
+      expect(response.status).toBe('OPEN_FOR_BOOKING');
+      expect(response.exitPoint).toEqual({ lat: 15.2, lng: 108.75 });
+      expect(response.entryPoint).toEqual({ lat: 15.95, lng: 108.25 });
+      expect(response.highwaySegmentPolyline).toBe('mock_highway_segment_polyline');
+
+      // Verifications
+      expect(mockPrisma.trip.create).toHaveBeenCalled();
+      expect(mockPrisma.routeDetail.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          highwaySegmentPolyline: expect.any(String),
+        }),
+      });
+      expect(mockPostgis.updateTripGeometries).toHaveBeenCalledWith(
+        123,
+        expect.objectContaining({
+          routeLineGeoJson: expect.any(String),
+          pickupZoneGeoJson: expect.any(String),
+          dropoffZoneGeoJson: expect.any(String),
+        }),
+      );
+      expect(mockPrisma.routeStop.createMany).toHaveBeenCalledWith({
+        data: expect.arrayContaining([
+          expect.objectContaining({ stopType: 'PICKUP', phase: 'PICKUP_ZONE', routePosition: 0 }),
+          expect.objectContaining({ stopType: 'DROPOFF', phase: 'DROPOFF_ZONE', routePosition: 1 }),
+        ]),
+      });
+    });
+  });
+});

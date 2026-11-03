@@ -1,30 +1,34 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import morgan from 'morgan';
 import { AppModule } from './app.module.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // HTTP Request Logging with Morgan
-  app.use(
-    morgan(
-      process.env.NODE_ENV === 'production'
-        ? 'combined'
-        : 'dev',
-    ),
-  );
-
   // Global prefix
   app.setGlobalPrefix('api');
-
 
   // CORS
   app.enableCors({
     origin: '*',
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
     credentials: true,
+  });
+
+  // HTTP Request Logger Middleware — In log rõ ràng mỗi khi có request từ Frontend
+  app.use((req: any, res: any, next: () => void) => {
+    const start = Date.now();
+    const { method, originalUrl } = req;
+    res.on('finish', () => {
+      const duration = Date.now() - start;
+      const status = res.statusCode;
+      const statusColor = status >= 400 ? '\x1b[31m' : status >= 300 ? '\x1b[33m' : '\x1b[32m';
+      console.log(
+        `\x1b[36m[HTTP]\x1b[0m ${new Date().toLocaleTimeString()} \x1b[1m${method}\x1b[0m ${originalUrl} ${statusColor}${status}\x1b[0m (${duration}ms)`,
+      );
+    });
+    next();
   });
 
   // Global validation pipe
@@ -75,8 +79,8 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, document);
 
   const port = process.env.PORT ?? 3000;
-  await app.listen(port);
-  console.log(`🚀 SmartRide API running on http://localhost:${port}`);
+  await app.listen(port, '0.0.0.0');
+  console.log(`🚀 SmartRide API running on http://0.0.0.0:${port} (LAN & Localhost)`);
   console.log(`📖 Swagger docs at http://localhost:${port}/api/docs`);
 }
 

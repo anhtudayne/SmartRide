@@ -1,0 +1,311 @@
+/**
+ * TripPublishService — Xử lý nghiệp vụ đăng chuyến tài xế
+ *
+ * Quy trình (task 2.4):
+ * (a) Validate: A→B ≥ 20km, ngày ≥ hôm nay, xe thuộc tài xế + đã duyệt
+ * (b) Lưu Trip + tham số thuật toán
+ * (c) Decode polyline → lưu route_line PostGIS
+ * (d) Gọi VietMap Isochrone cho A (T_A) và B (T_B) → lưu pickup_zone, dropoff_zone
+ * (e) Gọi RouteCalculatorService tính X, Y
+ * (f) Tính ΔA, HA từ SystemConfig
+ * (g) Tạo 2 RouteStop gốc: ORIGIN + DESTINATION
+ * (h) status = OPEN_FOR_BOOKING, availableSeats = seatsOffered
+ * (i) Schedule BullMQ job freeze-trip (placeholder)
+ */
+
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  NotFoundException,
+  ForbiddenException,
+} from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service.js';
+import { PostgisService } from '../postgis/postgis.service.js';
+import { MapboxIsochroneService } from '../routing/mapbox/mapbox-isochrone.service.js';
+import { VietMapRoutingProvider } from '../routing/vietmap/vietmap-routing.provider.js';
+import { SystemConfigService } from '../system-config/system-config.service.js';
+import { RouteCalculatorService } from './route-calculator.service.js';
+import { CreateTripDto, CreateTripResponseDto } from './dto/create-trip.dto.js';
+import { RouteOptionsRequestDto, RouteOptionItemDto } from './dto/route-options.dto.js';
+import { LatLng, IsochroneResult } from '../routing/interfaces/types.js';
+
+@Injectable()
+export class TripPublishService {
+  private readonly logger = new Logger(TripPublishService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly postgis: PostgisService,
+    private readonly mapboxIsochrone: MapboxIsochroneService,
+    private readonly routeProvider: VietMapRoutingProvider,
+    private readonly routeCalculator: RouteCalculatorService,
+    private readonly sysConfig: SystemConfigService,
+  ) {}
+
+  // ──────────── Route Options (task 2.1) ────────────
+
+  async getRouteOptions(dto: RouteOptionsRequestDto): Promise<RouteOptionItemDto[]> {
+    const origin: LatLng = { lat: dto.originLat, lng: dto.originLng };
+    const destination: LatLng = { lat: dto.destinationLat, lng: dto.destinationLng };
+
+    // Gọi duy nhất 1 tuyến đường tối ưu nhất từ VietMap (paths[0], car profile)
+    // Tắt alternatives để giảm 50-70% thời gian phản hồi API
+    const optimalRoute = await this.routeProvider.route([origin, destination], 'car', {
+      alternatives: false,
+    });
+
+    return [
+      {
+        routeIndex: 0,
+        polyline: optimalRoute.polyline,
+        distanceM: optimalRoute.distanceM,
+        durationSec: optimalRoute.durationSec,
+        hasToll: optimalRoute.hasToll ?? false,
+        hasCongestion: optimalRoute.hasCongestion ?? false,
+      },
+    ];
+  }
+
+  // ──────────── Zone Preview (task 2.2) ────────────
+
+  async getZonePreview(
+    lat: number,
+    lng: number,
+    minutes: number,
+    vehicle: 'car' | 'motorcycle' = 'car',
+  ): Promise<IsochroneResult> {
+    return this.mapboxIsochrone.getIsochronePolygon({ lat, lng }, minutes, vehicle);
+  }
+
+  // ──────────── Create Trip (task 2.4) ────────────
+
+  async createTrip(
+    driverId: number,
+    dto: CreateTripDto,
+  ): Promise<CreateTripResponseDto> {
+    // ── (a) Validation ──
+    await this.validateTrip(driverId, dto);
+
+    // ── (b) Decode polyline ──
+    const decodedPoints = this.routeCalculator.decodePolyline(dto.encodedPolyline);
+    if (decodedPoints.length < 2) {
+      throw new BadRequestException('Polyline không hợp lệ (cần ≥ 2 điểm)');
+    }
+
+    // ── (c) Tính X, Y ──
+    const exitEntry = this.routeCalculator.calculateExitEntryPoints(
+      decodedPoints,
+      dto.routeDurationSec,
+      dto.pickupTimeLimitMin,
+      dto.dropoffTimeLimitMin,
+    );
+
+    // ── (c.1) Trích xuất đoạn highway segment EK ──
+    const highwaySegmentPolyline = this.routeCalculator.extractHighwaySegment(
+      decodedPoints,
+      { lat: exitEntry.exitLat, lng: exitEntry.exitLng },
+      { lat: exitEntry.entryLat, lng: exitEntry.entryLng },
+    );
+
+    // ── (d) Lấy polygon Isochrone cho vùng đón/trả ──
+    const [pickupIso, dropoffIso] = await Promise.all([
+      this.mapboxIsochrone.getIsochronePolygon(
+        { lat: dto.originLat, lng: dto.originLng },
+        dto.pickupTimeLimitMin,
+      ),
+      this.mapboxIsochrone.getIsochronePolygon(
+        { lat: dto.destinationLat, lng: dto.destinationLng },
+        dto.dropoffTimeLimitMin,
+      ),
+    ]);
+
+    // ── (f) Tính ΔA, HA từ SystemConfig ──
+    const [deltaAFactor, hAMin, hAFactor] = await Promise.all([
+      this.sysConfig.getNumber('DELTA_A_FACTOR'),
+      this.sysConfig.getNumber('H_A_MIN'),
+      this.sysConfig.getNumber('H_A_FACTOR'),
+    ]);
+
+    // ── (b) Lưu Trip ──
+    const departureDate = new Date(dto.departureTime);
+
+    const trip = await this.prisma.trip.create({
+      data: {
+        driverId,
+        vehicleId: dto.vehicleId,
+        originAddress: dto.originAddress,
+        originLat: dto.originLat,
+        originLng: dto.originLng,
+        destinationAddress: dto.destinationAddress,
+        destinationLat: dto.destinationLat,
+        destinationLng: dto.destinationLng,
+        departureTime: departureDate,
+        availableSeats: dto.seatsOffered,
+        pricePerSeat: dto.pricePerSeat,
+        pickupTimeLimitMin: dto.pickupTimeLimitMin,
+        dropoffTimeLimitMin: dto.dropoffTimeLimitMin,
+        optimizationMode: dto.optimizationMode,
+        bookingCutoffMin: 120, // Cố định 120 phút (T-2h) theo quyết định nghiệp vụ GĐ1
+        seatsOffered: dto.seatsOffered,
+        exitPointLat: exitEntry.exitLat,
+        exitPointLng: exitEntry.exitLng,
+        entryPointLat: exitEntry.entryLat,
+        entryPointLng: exitEntry.entryLng,
+        luggagePolicy: dto.luggagePolicy ?? 'NONE',
+        freezeBeforeMin: 120, // Cố định 120 phút (T-2h)
+        driverNote: dto.driverNote ?? null,
+        status: 'OPEN_FOR_BOOKING',
+      },
+    });
+
+    // ── (c) Lưu RouteDetail (encoded polyline + khoảng cách + thời gian + highway segment EK dạng GeoJSON) ──
+    const highwaySegmentGeoJson = highwaySegmentPolyline
+      ? this.routeCalculator.polylineToGeoJson(highwaySegmentPolyline)
+      : null;
+
+    await this.prisma.routeDetail.create({
+      data: {
+        tripId: trip.id,
+        encodedPolyline: dto.encodedPolyline,
+        totalDistanceKm: Math.round(dto.routeDistanceM / 10) / 100, // m → km (2 dp)
+        totalDurationMin: Math.round(dto.routeDurationSec / 60),
+        highwaySegmentPolyline: highwaySegmentGeoJson,
+      },
+    });
+
+    // ── (c) Lưu route_line PostGIS ──
+    const routeLineGeoJson = this.routeCalculator.polylineToGeoJson(dto.encodedPolyline);
+    const pickupZoneGeoJson = this.extractPolygonGeoJson(pickupIso);
+    const dropoffZoneGeoJson = this.extractPolygonGeoJson(dropoffIso);
+
+    await this.postgis.updateTripGeometries(trip.id, {
+      routeLineGeoJson,
+      pickupZoneGeoJson,
+      dropoffZoneGeoJson,
+    });
+
+    // ── (g) Tạo 2 RouteStop gốc ──
+    await this.prisma.routeStop.createMany({
+      data: [
+        {
+          tripId: trip.id,
+          stopType: 'PICKUP',
+          stopOrder: 0,
+          latitude: dto.originLat,
+          longitude: dto.originLng,
+          address: dto.originAddress,
+          routePosition: 0,
+          phase: 'PICKUP_ZONE',
+          status: 'PENDING',
+        },
+        {
+          tripId: trip.id,
+          stopType: 'DROPOFF',
+          stopOrder: 1,
+          latitude: dto.destinationLat,
+          longitude: dto.destinationLng,
+          address: dto.destinationAddress,
+          routePosition: 1,
+          phase: 'DROPOFF_ZONE',
+          status: 'PENDING',
+        },
+      ],
+    });
+
+    // ── (i) TODO: Schedule BullMQ job freeze-trip (Sprint 5) ──
+    this.logger.log(
+      `Trip #${trip.id} created: ${dto.originAddress} → ${dto.destinationAddress}, ` +
+      `seats=${dto.seatsOffered}, X=(${exitEntry.exitLat.toFixed(4)},${exitEntry.exitLng.toFixed(4)}), ` +
+      `Y=(${exitEntry.entryLat.toFixed(4)},${exitEntry.entryLng.toFixed(4)})`,
+    );
+
+    return {
+      tripId: trip.id,
+      status: 'OPEN_FOR_BOOKING',
+      originAddress: dto.originAddress,
+      destinationAddress: dto.destinationAddress,
+      departureTime: departureDate.toISOString(),
+      seatsOffered: dto.seatsOffered,
+      pricePerSeat: dto.pricePerSeat,
+      pickupTimeLimitMin: dto.pickupTimeLimitMin,
+      dropoffTimeLimitMin: dto.dropoffTimeLimitMin,
+      exitPoint: { lat: exitEntry.exitLat, lng: exitEntry.exitLng },
+      entryPoint: { lat: exitEntry.entryLat, lng: exitEntry.entryLng },
+      highwaySegmentPolyline: highwaySegmentPolyline ?? undefined,
+      message: 'Chuyến xe đã được đăng thành công!',
+    };
+  }
+
+  // ──────────── Private Helpers ────────────
+
+  private async validateTrip(driverId: number, dto: CreateTripDto): Promise<void> {
+    // Kiểm tra khoảng cách A→B ≥ 20km
+    const distanceM = await this.postgis.calcDistanceMeters(
+      { lat: dto.originLat, lng: dto.originLng },
+      { lat: dto.destinationLat, lng: dto.destinationLng },
+    );
+    if (distanceM < 20000) {
+      throw new BadRequestException(
+        `Khoảng cách A→B quá ngắn (${(distanceM / 1000).toFixed(1)} km). ` +
+        `Yêu cầu tối thiểu 20 km cho chuyến xe ghép.`,
+      );
+    }
+
+    // Kiểm tra ngày khởi hành ≥ hiện tại
+    const departure = new Date(dto.departureTime);
+    if (departure <= new Date()) {
+      throw new BadRequestException('Thời gian khởi hành phải sau thời điểm hiện tại');
+    }
+
+    // Kiểm tra xe thuộc tài xế
+    const vehicle = await this.prisma.vehicle.findFirst({
+      where: {
+        id: dto.vehicleId,
+        driverId,
+        isActive: true,
+      },
+    });
+    if (!vehicle) {
+      throw new NotFoundException('Xe không tồn tại hoặc không thuộc tài xế');
+    }
+
+    // Kiểm tra không trùng chuyến khác cùng ngày (cùng khoảng thời gian ±2h)
+    const twoHoursBefore = new Date(departure.getTime() - 2 * 60 * 60 * 1000);
+    const twoHoursAfter = new Date(departure.getTime() + 2 * 60 * 60 * 1000);
+
+    const conflictTrip = await this.prisma.trip.findFirst({
+      where: {
+        driverId,
+        departureTime: {
+          gte: twoHoursBefore,
+          lte: twoHoursAfter,
+        },
+        status: {
+          in: ['OPEN_FOR_BOOKING', 'PARTIALLY_BOOKED', 'FULL', 'IN_PROGRESS'],
+        },
+      },
+    });
+    if (conflictTrip) {
+      if (process.env.NODE_ENV === 'development') {
+        this.logger.warn(
+          `[DEV MODE] Bỏ qua kiểm tra trùng lặp chuyến xe (±2h) cho driver ${driverId} (Trip conflict #${conflictTrip.id}) để phục vụ test tính năng.`,
+        );
+      } else {
+        throw new BadRequestException(
+          'Bạn đã có chuyến xe khác trong khoảng ±2h của thời gian khởi hành này',
+        );
+      }
+    }
+  }
+
+
+  private extractPolygonGeoJson(iso: IsochroneResult): string | null {
+    if (!iso.features || iso.features.length === 0) return null;
+
+    const feature = iso.features[0];
+    if (!feature.geometry) return null;
+
+    return JSON.stringify(feature.geometry);
+  }
+}

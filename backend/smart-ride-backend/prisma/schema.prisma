@@ -131,12 +131,35 @@ enum TransactionType {
 
 enum NotificationType {
   BOOKING_CONFIRMED
+  TRIP_FROZEN
   TRIP_STARTED
   DRIVER_ARRIVING
   RIDE_REQUEST_MATCH
   TRIP_CANCELLED
   REVIEW_REMINDER
   SYSTEM
+}
+
+enum OptimizationMode {
+  FAST
+  BALANCED
+  PASSENGER_FIRST
+}
+
+enum ServiceMode {
+  DOOR_TO_DOOR
+}
+
+enum LuggagePolicy {
+  NONE
+  SMALL_ONLY
+  ANY
+}
+
+enum StopPhase {
+  PICKUP_ZONE
+  ROUTE
+  DROPOFF_ZONE
 }
 
 // ============================================================================
@@ -154,16 +177,16 @@ model User {
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
   // 1–1 relations
-  account       UserAccount?
-  admin         Admin?
-  driver        Driver?
+  account UserAccount?
+  admin   Admin?
+  driver  Driver?
 
   // 1–N relations
   notifications    Notification[]
   rideRequests     RideRequest[] // Passenger tạo RideRequest (role = PASSENGER)
-  bookings         Booking[]     // Passenger đặt chỗ
-  sentMessages     ChatMessage[] @relation("SentMessages")
-  receivedMessages ChatMessage[] @relation("ReceivedMessages")
+  bookings         Booking[] // Passenger đặt chỗ
+  sentMessages     ChatMessage[]  @relation("SentMessages")
+  receivedMessages ChatMessage[]  @relation("ReceivedMessages")
 
   @@map("users")
 }
@@ -194,7 +217,7 @@ model Admin {
 
   user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   verificationRecords VerificationRecord[]
- 
+
   @@map("admins")
 }
 
@@ -202,7 +225,7 @@ model Admin {
 model Driver {
   id                 Int                       @id @default(autoincrement())
   userId             Int                       @unique @map("user_id")
-  acceptanceStrategy RequestAcceptanceStrategy  @default(AUTO_ACCEPT) @map("acceptance_strategy")
+  acceptanceStrategy RequestAcceptanceStrategy @default(AUTO_ACCEPT) @map("acceptance_strategy")
 
   user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   statistics      DriverStatistics?
@@ -260,14 +283,14 @@ model RideRequest {
 
 // ── DriverStatistics ────────────────────────────────────────────────────────
 model DriverStatistics {
-  id                Int     @id @default(autoincrement()) @map("statistic_id")
-  driverId          Int     @unique @map("driver_id")
-  totalTrips        Int     @default(0) @map("total_trips")
-  totalEarnings     Decimal @default(0) @map("total_earnings") @db.Decimal(12, 2)
-  totalPassengers   Int     @default(0) @map("total_passengers")
-  totalDistanceKm   Float   @default(0) @map("total_distance_km")
-  totalReviews      Int     @default(0) @map("total_reviews")
-  completionRate    Float   @default(0) @map("completion_rate")
+  id                Int      @id @default(autoincrement()) @map("statistic_id")
+  driverId          Int      @unique @map("driver_id")
+  totalTrips        Int      @default(0) @map("total_trips")
+  totalEarnings     Decimal  @default(0) @map("total_earnings") @db.Decimal(12, 2)
+  totalPassengers   Int      @default(0) @map("total_passengers")
+  totalDistanceKm   Float    @default(0) @map("total_distance_km")
+  totalReviews      Int      @default(0) @map("total_reviews")
+  completionRate    Float    @default(0) @map("completion_rate")
   cancellationCount Int      @default(0) @map("cancellation_count")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -373,24 +396,38 @@ model Vehicle {
 
 // ── Trip ─────────────────────────────────────────────────────────────────────
 model Trip {
-  id                 Int        @id @default(autoincrement()) @map("trip_id")
-  driverId           Int        @map("driver_id")
-  vehicleId          Int        @map("vehicle_id")
-  originAddress      String     @map("origin_address")
-  originLat          Float      @map("origin_lat")
-  originLng          Float      @map("origin_lng")
-  destinationAddress String     @map("destination_address")
-  destinationLat     Float      @map("destination_lat")
-  destinationLng     Float      @map("destination_lng")
-  departureTime      DateTime   @map("departure_time")
-  estimatedArrival   DateTime?  @map("estimated_arrival")
-  availableSeats     Int        @map("available_seats")
-  pricePerSeat       Decimal    @map("price_per_seat") @db.Decimal(12, 2)
-  pickupRangeKm      Float?     @map("pickup_range_km")
-  status             TripStatus @default(DRAFT)
-  driverNote         String?    @map("driver_note")
-  createdAt          DateTime   @default(now()) @map("created_at")
-  updatedAt          DateTime   @updatedAt @map("updated_at")
+  id                  Int              @id @default(autoincrement()) @map("trip_id")
+  driverId            Int              @map("driver_id")
+  vehicleId           Int              @map("vehicle_id")
+  originAddress       String           @map("origin_address")
+  originLat           Float            @map("origin_lat")
+  originLng           Float            @map("origin_lng")
+  destinationAddress  String           @map("destination_address")
+  destinationLat      Float            @map("destination_lat")
+  destinationLng      Float            @map("destination_lng")
+  departureTime       DateTime         @map("departure_time")
+  estimatedArrival    DateTime?        @map("estimated_arrival")
+  availableSeats      Int              @map("available_seats")
+  pricePerSeat        Decimal          @map("price_per_seat") @db.Decimal(12, 2)
+  pickupRangeKm       Float?           @map("pickup_range_km")
+  pickupTimeLimitMin  Int              @default(15) @map("pickup_time_limit_min")
+  dropoffTimeLimitMin Int              @default(15) @map("dropoff_time_limit_min")
+  optimizationMode    OptimizationMode @default(BALANCED) @map("optimization_mode")
+  bookingCutoffMin    Int              @default(60) @map("booking_cutoff_min")
+  seatsOffered        Int              @default(4) @map("seats_offered")
+  exitPointLat        Float?           @map("exit_point_lat")
+  exitPointLng        Float?           @map("exit_point_lng")
+  entryPointLat       Float?           @map("entry_point_lat")
+  entryPointLng       Float?           @map("entry_point_lng")
+  allowRoutePickups   Boolean          @default(true) @map("allow_route_pickups")
+  luggagePolicy       LuggagePolicy    @default(NONE) @map("luggage_policy")
+  freezeBeforeMin     Int              @default(120) @map("freeze_before_min")
+  isFrozen            Boolean          @default(false) @map("is_frozen")
+  frozenAt            DateTime?        @map("frozen_at")
+  status              TripStatus       @default(DRAFT)
+  driverNote          String?          @map("driver_note")
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
 
   driver            Driver            @relation(fields: [driverId], references: [id])
   vehicle           Vehicle           @relation(fields: [vehicleId], references: [id])
@@ -404,22 +441,30 @@ model Trip {
 
 // ── Booking ──────────────────────────────────────────────────────────────────
 model Booking {
-  id                 Int           @id @default(autoincrement()) @map("booking_id")
-  tripId             Int           @map("trip_id")
-  passengerId        Int           @map("passenger_id")
-  rideRequestId      Int?          @unique @map("ride_request_id")
-  passengerCount     Int           @map("passenger_count")
-  pickupAddress      String        @map("pickup_address")
-  pickupLat          Float         @map("pickup_lat")
-  pickupLng          Float         @map("pickup_lng")
-  dropoffAddress     String        @map("dropoff_address")
-  dropoffLat         Float         @map("dropoff_lat")
-  dropoffLng         Float         @map("dropoff_lng")
-  totalPrice         Decimal       @map("total_price") @db.Decimal(12, 2)
-  status             BookingStatus @default(PENDING)
-  bookedAt           DateTime?     @map("booked_at")
-  cancelledAt        DateTime?     @map("cancelled_at")
-  cancellationReason String?       @map("cancellation_reason")
+  id                   Int           @id @default(autoincrement()) @map("booking_id")
+  tripId               Int           @map("trip_id")
+  passengerId          Int           @map("passenger_id")
+  rideRequestId        Int?          @unique @map("ride_request_id")
+  passengerCount       Int           @map("passenger_count")
+  pickupAddress        String        @map("pickup_address")
+  pickupLat            Float         @map("pickup_lat")
+  pickupLng            Float         @map("pickup_lng")
+  dropoffAddress       String        @map("dropoff_address")
+  dropoffLat           Float         @map("dropoff_lat")
+  dropoffLng           Float         @map("dropoff_lng")
+  totalPrice           Decimal       @map("total_price") @db.Decimal(12, 2)
+  pricePerSeat         Decimal?      @map("price_per_seat") @db.Decimal(12, 2)
+  pickupMode           ServiceMode   @default(DOOR_TO_DOOR) @map("pickup_mode")
+  dropoffMode          ServiceMode   @default(DOOR_TO_DOOR) @map("dropoff_mode")
+  estimatedPickupTime  DateTime?     @map("estimated_pickup_time")
+  estimatedDropoffTime DateTime?     @map("estimated_dropoff_time")
+  pickupWindowStart    DateTime?     @map("pickup_window_start")
+  pickupWindowEnd      DateTime?     @map("pickup_window_end")
+  promisedPickupTime   DateTime?     @map("promised_pickup_time")
+  status               BookingStatus @default(PENDING)
+  bookedAt             DateTime?     @map("booked_at")
+  cancelledAt          DateTime?     @map("cancelled_at")
+  cancellationReason   String?       @map("cancellation_reason")
 
   trip         Trip          @relation(fields: [tripId], references: [id])
   passenger    User          @relation(fields: [passengerId], references: [id])
@@ -467,6 +512,7 @@ model RouteDetail {
   totalDistanceKm  Float    @map("total_distance_km")
   totalDurationMin Int      @map("total_duration_min")
   totalDetourMin   Int      @default(0) @map("total_detour_min")
+  highwaySegmentPolyline String? @map("highway_segment_polyline") @db.Text
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -501,6 +547,14 @@ model RouteStop {
   bookingId        Int?       @map("booking_id")
   stopType         StopType   @map("stop_type")
   stopOrder        Int        @map("stop_order")
+  latitude         Float      @default(0) @map("latitude")
+  longitude        Float      @default(0) @map("longitude")
+  address          String?    @map("address")
+  routePosition    Float?     @map("route_position")
+  phase            StopPhase  @default(ROUTE) @map("phase")
+  plannedArrival   DateTime?  @map("planned_arrival")
+  plannedDeparture DateTime?  @map("planned_departure")
+  passengerCount   Int?       @map("passenger_count")
   estimatedArrival DateTime?  @map("estimated_arrival")
   actualArrival    DateTime?  @map("actual_arrival")
   status           StopStatus @default(PENDING)
@@ -542,4 +596,15 @@ model ChatMessage {
   receiver User    @relation("ReceivedMessages", fields: [receiverId], references: [id])
 
   @@map("chat_messages")
+}
+
+// ── SystemConfig ─────────────────────────────────────────────────────────────
+model SystemConfig {
+  key       String   @id
+  value     String
+  type      String   @default("number") // number, boolean, json, string
+  label     String?
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_configs")
 }
