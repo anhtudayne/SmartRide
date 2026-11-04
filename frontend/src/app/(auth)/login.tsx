@@ -70,6 +70,7 @@ export default function LoginScreen() {
     control,
     handleSubmit,
     setValue,
+    getValues,
     formState: { errors },
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
@@ -82,6 +83,13 @@ export default function LoginScreen() {
   const handleRoleSelect = (role: 'PASSENGER' | 'DRIVER') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedRole(role);
+    const currentInput = getValues('phoneOrEmail')?.trim();
+    // Nếu đang điền sẵn SĐT mẫu của vai trò kia thì tự động đổi theo tab mới
+    if (role === 'DRIVER' && currentInput === '0901234567') {
+      setValue('phoneOrEmail', '0904444444', { shouldValidate: true });
+    } else if (role === 'PASSENGER' && currentInput === '0904444444') {
+      setValue('phoneOrEmail', '0901234567', { shouldValidate: true });
+    }
   };
 
   // Quick fill sample credentials for convenient testing
@@ -101,17 +109,20 @@ export default function LoginScreen() {
     async (data: LoginFormData) => {
       setIsLoading(true);
       try {
-        const response = await authService.login(data.phoneOrEmail, data.password, selectedRole);
+        const trimmedInput = data.phoneOrEmail.trim();
+        const response = await authService.login(trimmedInput, data.password, selectedRole);
+        const actualRole = response.user.account.role;
+
         await setAuth(response.user, response.tokens);
 
         Toast.show({
           type: 'success',
-          text1: selectedRole === 'DRIVER' ? 'Chào mừng Tài xế đối tác!' : 'Đăng nhập thành công!',
+          text1: actualRole === 'DRIVER' ? 'Chào mừng Tài xế đối tác!' : 'Đăng nhập thành công!',
           text2: `Xin chào, ${response.user.fullname}`,
           visibilityTime: 2000,
         });
 
-        if (selectedRole === 'DRIVER') {
+        if (actualRole === 'DRIVER') {
           router.replace('/(driver)');
         } else {
           router.replace('/(passenger)/(home)');

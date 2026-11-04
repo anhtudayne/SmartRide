@@ -8,6 +8,8 @@
  */
 
 import { api } from './api';
+import { useAuthStore } from '@/stores/useAuthStore';
+import type { DriverVehicleSummary } from '@/types/user.types';
 
 // ──────────── Types ────────────
 
@@ -115,13 +117,33 @@ export const tripService = {
   },
 
   /**
-   * Tạo chuyến mới (đăng chuyến)
+   * Lấy danh sách phương tiện thật của tài xế đang đăng nhập từ Backend (GET /api/vehicles)
+   */
+  async getMyVehicles(): Promise<DriverVehicleSummary[]> {
+    const res = await api.get<any>('/vehicles');
+    let data = res.data;
+    while (data && typeof data === 'object' && 'data' in data && data.data !== undefined) {
+      data = data.data;
+    }
+    return Array.isArray(data) ? data : [];
+  },
+
+  /**
+   * Tạo chuyến mới (đăng chuyến — dùng JWT token thật và vehicleId thật của tài xế)
    */
   async createTrip(params: CreateTripRequest): Promise<CreateTripResponse> {
+    const authUser = useAuthStore.getState().user;
+    const driverId = authUser?.driver?.id;
+    const realVehicleId = authUser?.driver?.vehicles?.[0]?.id;
+    const payload: CreateTripRequest = {
+      ...params,
+      vehicleId: realVehicleId && (!params.vehicleId || params.vehicleId === 1) ? realVehicleId : params.vehicleId,
+    };
+
     const res = await api.post<any>(
       '/v1/trips',
-      params,
-      { params: { driverId: 1 } }, // TODO: lấy từ auth store
+      payload,
+      driverId ? { params: { driverId } } : undefined,
     );
     return res.data?.data ?? res.data;
   },
@@ -197,26 +219,30 @@ export const tripService = {
   },
 
   /**
-   * Đặt chỗ trên chuyến (Passenger)
+   * Đặt chỗ trên chuyến (Passenger) — Gọi trực tiếp Backend + PostgreSQL
    */
   async bookTrip(params: CreateBookingParams): Promise<BookingResponse> {
-    try {
-      const res = await api.post<any>('/bookings', params);
-      return res.data?.data ?? res.data;
-    } catch (err: any) {
-      console.warn('[tripService] bookTrip real API failed, creating mock success booking:', err?.message);
-      return {
-        id: Math.floor(Math.random() * 10000) + 100,
-        tripId: params.tripId,
-        passengerId: 1,
-        status: 'CONFIRMED',
-        passengerCount: params.passengerCount,
-        pickupAddress: params.pickupAddress,
-        dropoffAddress: params.dropoffAddress,
-        totalPrice: 280000 * params.passengerCount,
-        bookedAt: new Date().toISOString(),
-      };
-    }
+    const res = await api.post<any>('/bookings', params);
+    return res.data?.data ?? res.data;
+  },
+
+  /**
+   * Lấy danh sách đặt chỗ của hành khách từ PostgreSQL
+   */
+  async getMyBookings(): Promise<any[]> {
+    const res = await api.get<any>('/bookings/me');
+    const data = res.data?.data ?? res.data;
+    return Array.isArray(data) ? data : [];
+  },
+
+  /**
+   * Huỷ đặt chỗ của hành khách
+   */
+  async cancelBooking(bookingId: number, cancellationReason?: string): Promise<any> {
+    const res = await api.post<any>(`/bookings/${bookingId}/cancel`, {
+      cancellationReason: cancellationReason || 'Hành khách chủ động huỷ đặt chỗ',
+    });
+    return res.data?.data ?? res.data;
   },
 };
 
@@ -318,159 +344,4 @@ export interface BookingResponse {
   [key: string]: any;
 }
 
-// ──────────── Demo Helper for Empty / Testing Fallback ────────────
-
-function generateDemoSearchResults(params: SearchTripParams): TripSearchResponse {
-  const baseDate = params.date || new Date().toISOString().split('T')[0];
-  const seats = params.seats || 1;
-
-  // Generate 3 sample trips matching route
-  const trips: TripSearchItem[] = [
-    {
-      tripId: 101,
-      driver: {
-        id: 1,
-        name: 'Nguyễn Văn Minh',
-        avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-        rating: 4.95,
-        totalTrips: 184,
-        verified: true,
-      },
-      vehicle: {
-        id: 1,
-        model: 'Toyota Innova Cross 2024',
-        licensePlate: '51K-892.45',
-        seatsTotal: 7,
-        availableSeats: 4,
-      },
-      pickup: {
-        address: params.pickup.address || 'Điểm đón của bạn',
-        lat: params.pickup.lat,
-        lng: params.pickup.lng,
-        eta: `${baseDate}T06:30:00.000Z`,
-        etaRange: [`${baseDate}T06:20:00.000Z`, `${baseDate}T06:40:00.000Z`],
-        mode: 'DOOR_TO_DOOR',
-      },
-      dropoff: {
-        address: params.dropoff.address || 'Điểm trả của bạn',
-        lat: params.dropoff.lat,
-        lng: params.dropoff.lng,
-        eta: `${baseDate}T09:45:00.000Z`,
-        mode: 'DOOR_TO_DOOR',
-      },
-      inVehicleMin: 195,
-      pricePerSeat: 280000,
-      totalPrice: 280000 * seats,
-      matchScore: 98,
-      badges: ['BEST_MATCH', 'DOOR_TO_DOOR'],
-      acceptanceMode: 'AUTO_ACCEPT',
-      etaQuality: 'ESTIMATED',
-      luggagePolicy: 'ANY',
-    },
-    {
-      tripId: 102,
-      driver: {
-        id: 2,
-        name: 'Trần Hoàng Nam',
-        avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
-        rating: 4.88,
-        totalTrips: 92,
-        verified: true,
-      },
-      vehicle: {
-        id: 2,
-        model: 'Kia Carnival Royal 2023',
-        licensePlate: '51H-441.29',
-        seatsTotal: 7,
-        availableSeats: 3,
-      },
-      pickup: {
-        address: params.pickup.address || 'Điểm đón của bạn',
-        lat: params.pickup.lat,
-        lng: params.pickup.lng,
-        eta: `${baseDate}T05:45:00.000Z`,
-        etaRange: [`${baseDate}T05:35:00.000Z`, `${baseDate}T05:55:00.000Z`],
-        mode: 'DOOR_TO_DOOR',
-      },
-      dropoff: {
-        address: params.dropoff.address || 'Điểm trả của bạn',
-        lat: params.dropoff.lat,
-        lng: params.dropoff.lng,
-        eta: `${baseDate}T08:50:00.000Z`,
-        mode: 'DOOR_TO_DOOR',
-      },
-      inVehicleMin: 185,
-      pricePerSeat: 320000,
-      totalPrice: 320000 * seats,
-      matchScore: 92,
-      badges: ['EARLIEST', 'DOOR_TO_DOOR'],
-      acceptanceMode: 'AUTO_ACCEPT',
-      etaQuality: 'ESTIMATED',
-      luggagePolicy: 'ANY',
-    },
-    {
-      tripId: 103,
-      driver: {
-        id: 3,
-        name: 'Lê Thành Đạt',
-        avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150',
-        rating: 4.82,
-        totalTrips: 65,
-        verified: true,
-      },
-      vehicle: {
-        id: 3,
-        model: 'Hyundai Custin 2024',
-        licensePlate: '49A-678.90',
-        seatsTotal: 7,
-        availableSeats: 2,
-      },
-      pickup: {
-        address: params.pickup.address || 'Điểm đón của bạn',
-        lat: params.pickup.lat,
-        lng: params.pickup.lng,
-        eta: `${baseDate}T08:00:00.000Z`,
-        etaRange: [`${baseDate}T07:45:00.000Z`, `${baseDate}T08:15:00.000Z`],
-        mode: 'DOOR_TO_DOOR',
-      },
-      dropoff: {
-        address: params.dropoff.address || 'Điểm trả của bạn',
-        lat: params.dropoff.lat,
-        lng: params.dropoff.lng,
-        eta: `${baseDate}T11:20:00.000Z`,
-        mode: 'DOOR_TO_DOOR',
-      },
-      inVehicleMin: 200,
-      pricePerSeat: 240000,
-      totalPrice: 240000 * seats,
-      matchScore: 89,
-      badges: ['CHEAPEST'],
-      acceptanceMode: 'AUTO_ACCEPT',
-      etaQuality: 'ESTIMATED',
-      luggagePolicy: 'SMALL_ONLY',
-    },
-  ];
-
-  return {
-    success: true,
-    total: trips.length,
-    page: 1,
-    limit: 10,
-    data: trips,
-    suggestions: {
-      alternativeDates: [
-        { date: baseDate, tripCount: trips.length },
-        { date: getOffsetDate(baseDate, 1), tripCount: 5 },
-        { date: getOffsetDate(baseDate, 2), tripCount: 4 },
-      ],
-      message: 'Có 3 chuyến đi phù hợp với tuyến đường của bạn',
-    },
-  };
-}
-
-function getOffsetDate(dateStr: string, offsetDays: number): string {
-  const d = new Date(dateStr);
-  d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().split('T')[0];
-}
 

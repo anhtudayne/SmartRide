@@ -43,6 +43,7 @@ import {
   House,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
+import Toast from 'react-native-toast-message';
 import { format, parseISO } from 'date-fns';
 import { vi } from 'date-fns/locale';
 
@@ -132,14 +133,18 @@ export default function TripDetailScreen() {
         dropoffLng: trip!.dropoff.lng,
       });
 
-      setBookingId(`SR-${res.id || Math.floor(Math.random() * 9000 + 1000)}`);
+      setBookingId(`SR-${res.id}`);
       setIsBooking(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setBookingSuccessModal(true);
-    } catch (err) {
+    } catch (err: any) {
       setIsBooking(false);
-      setBookingId(`SR-${Math.floor(Math.random() * 9000 + 1000)}`);
-      setBookingSuccessModal(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Toast.show({
+        type: 'error',
+        text1: 'Đặt chuyến thất bại',
+        text2: err?.message || 'Không thể đặt chỗ trên chuyến này. Vui lòng thử lại.',
+      });
     }
   };
 

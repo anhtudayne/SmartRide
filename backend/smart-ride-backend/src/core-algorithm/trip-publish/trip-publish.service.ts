@@ -84,8 +84,8 @@ export class TripPublishService {
     driverId: number,
     dto: CreateTripDto,
   ): Promise<CreateTripResponseDto> {
-    // ── (a) Validation ──
-    await this.validateTrip(driverId, dto);
+    // ── (a) Validation (và đồng bộ driverId / vehicleId thực tế trong DB) ──
+    driverId = await this.validateTrip(driverId, dto);
 
     // ── (b) Decode polyline ──
     const decodedPoints = this.routeCalculator.decodePolyline(dto.encodedPolyline);
@@ -185,30 +185,32 @@ export class TripPublishService {
       dropoffZoneGeoJson,
     });
 
-    // ── (g) Tạo 2 RouteStop gốc ──
+    // ── (g) Tạo 2 RouteStop gốc (ORIGIN & DESTINATION) ──
     await this.prisma.routeStop.createMany({
       data: [
         {
           tripId: trip.id,
-          stopType: 'PICKUP',
-          stopOrder: 0,
+          stopType: 'ORIGIN',
+          stopOrder: 1,
           latitude: dto.originLat,
           longitude: dto.originLng,
           address: dto.originAddress,
           routePosition: 0,
           phase: 'PICKUP_ZONE',
           status: 'PENDING',
+          plannedDeparture: departureDate,
         },
         {
           tripId: trip.id,
-          stopType: 'DROPOFF',
-          stopOrder: 1,
+          stopType: 'DESTINATION',
+          stopOrder: 10,
           latitude: dto.destinationLat,
           longitude: dto.destinationLng,
           address: dto.destinationAddress,
           routePosition: 1,
           phase: 'DROPOFF_ZONE',
           status: 'PENDING',
+          plannedArrival: new Date(departureDate.getTime() + dto.routeDurationSec * 1000),
         },
       ],
     });
@@ -239,7 +241,7 @@ export class TripPublishService {
 
   // ──────────── Private Helpers ────────────
 
-  private async validateTrip(driverId: number, dto: CreateTripDto): Promise<void> {
+  private async validateTrip(driverId: number, dto: CreateTripDto): Promise<number> {
     // Kiểm tra khoảng cách A→B ≥ 20km
     const distanceM = await this.postgis.calcDistanceMeters(
       { lat: dto.originLat, lng: dto.originLng },
@@ -258,14 +260,32 @@ export class TripPublishService {
       throw new BadRequestException('Thời gian khởi hành phải sau thời điểm hiện tại');
     }
 
-    // Kiểm tra xe thuộc tài xế
-    const vehicle = await this.prisma.vehicle.findFirst({
+    // Kiểm tra xe thuộc tài xế đang đăng nhập trong DB
+    let vehicle = await this.prisma.vehicle.findFirst({
       where: {
         id: dto.vehicleId,
         driverId,
         isActive: true,
       },
     });
+
+    // Nếu FE chưa kịp đồng bộ vehicleId của tài xế đang đăng nhập, lấy đúng xe mặc định của chính driverId đó trong DB
+    if (!vehicle && driverId) {
+      vehicle = await this.prisma.vehicle.findFirst({
+        where: {
+          driverId,
+          isActive: true,
+        },
+        orderBy: { isDefault: 'desc' },
+      });
+      if (vehicle) {
+        this.logger.log(
+          `Đồng bộ xe đăng ký của tài xế driverId=${driverId}: vehicleId=${vehicle.id} (${vehicle.licensePlate})`,
+        );
+        dto.vehicleId = vehicle.id;
+      }
+    }
+
     if (!vehicle) {
       throw new NotFoundException('Xe không tồn tại hoặc không thuộc tài xế');
     }
@@ -297,6 +317,8 @@ export class TripPublishService {
         );
       }
     }
+
+    return driverId;
   }
 
 

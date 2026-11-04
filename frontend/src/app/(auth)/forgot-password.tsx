@@ -24,7 +24,7 @@ import {
   forgotPasswordSchema,
   type ForgotPasswordFormData,
 } from '@/schemas/auth.schema';
-import { mockForgotPassword } from '@/services/mockAuthService';
+import { authService } from '@/services/authService';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
@@ -45,7 +45,7 @@ export default function ForgotPasswordScreen() {
   const onSubmit = useCallback(async (data: ForgotPasswordFormData) => {
     setIsLoading(true);
     try {
-      await mockForgotPassword(data.phoneOrEmail);
+      await authService.forgotPassword(data.phoneOrEmail);
       setIsSent(true);
     } catch (error) {
       Toast.show({

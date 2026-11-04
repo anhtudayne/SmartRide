@@ -1,6 +1,11 @@
 // ============================================================================
-// SmartRide — Seed Script (GĐ1 Tối ưu ghép chuyến)
-// Tạo dữ liệu mẫu cho development/demo: SystemConfig, 3 Drivers, 10 Passengers, 5 Trips
+// SmartRide — Seed Script (GĐ1 Tối ưu ghép chuyến — Dữ liệu chuẩn PostgreSQL + PostGIS)
+// Tạo dữ liệu thật đồng bộ cho Development/Demo:
+// - SystemConfig (20+ tham số thuật toán)
+// - 3 Drivers + 3 Vehicles khớp 100% + Ví & Lịch sử giao dịch thật
+// - 10 Passengers
+// - 6 Trips (với Encoded Polyline chuẩn Google/VietMap & PostGIS Geography)
+// - Bookings, RouteStops & Notifications thật
 // ============================================================================
 
 import {
@@ -17,14 +22,98 @@ import {
   LuggagePolicy,
   StopType,
   StopPhase,
+  TransactionType,
+  NotificationType,
 } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { SYSTEM_CONFIG_SEEDS } from '../src/core-algorithm/system-config/system-config.seed.js';
 
 const prisma = new PrismaClient();
 
+/**
+ * Mã hoá danh sách toạ độ {lat, lng} thành chuỗi Google Encoded Polyline (precision 5)
+ * Tương thích 100% với RouteCalculatorService.decodePolyline() và VietMap SDK
+ */
+function encodePolyline(points: Array<{ lat: number; lng: number }>): string {
+  let prevLat = 0;
+  let prevLng = 0;
+  let result = '';
+
+  const encodeSignedNumber = (num: number): string => {
+    let sgnNum = num << 1;
+    if (num < 0) {
+      sgnNum = ~sgnNum;
+    }
+    let encoded = '';
+    while (sgnNum >= 0x20) {
+      encoded += String.fromCharCode((0x20 | (sgnNum & 0x1f)) + 63);
+      sgnNum >>= 5;
+    }
+    encoded += String.fromCharCode(sgnNum + 63);
+    return encoded;
+  };
+
+  for (const pt of points) {
+    const latE5 = Math.round(pt.lat * 1e5);
+    const lngE5 = Math.round(pt.lng * 1e5);
+    result += encodeSignedNumber(latE5 - prevLat);
+    result += encodeSignedNumber(lngE5 - prevLng);
+    prevLat = latE5;
+    prevLng = lngE5;
+  }
+
+  return result;
+}
+
+function toLineStringGeoJson(points: Array<{ lat: number; lng: number }>): string {
+  return JSON.stringify({
+    type: 'LineString',
+    coordinates: points.map((p) => [p.lng, p.lat]),
+  });
+}
+
+// Quỹ đạo thực tế dọc theo cao tốc / quốc lộ cho các tuyến mẫu
+const TRAJECTORY_QN_DN = [
+  { lat: 15.1205, lng: 108.7924 }, // TP. Quảng Ngãi
+  { lat: 15.1500, lng: 108.7900 }, // Sơn Tịnh
+  { lat: 15.1850, lng: 108.8200 }, // Nút giao cao tốc Bắc Quảng Ngãi
+  { lat: 15.3200, lng: 108.6900 }, // Bình Sơn / Chu Lai
+  { lat: 15.5650, lng: 108.4850 }, // Tam Kỳ (Quảng Nam)
+  { lat: 15.7700, lng: 108.3500 }, // Thăng Bình
+  { lat: 15.8800, lng: 108.2500 }, // Điện Bàn
+  { lat: 15.9800, lng: 108.1900 }, // Nút giao Túy Loan / Cẩm Lệ
+  { lat: 16.0544, lng: 108.1722 }, // Bến xe Trung tâm Đà Nẵng
+];
+
+const TRAJECTORY_DN_QN = [...TRAJECTORY_QN_DN].reverse();
+
+const TRAJECTORY_HCM_DL = [
+  { lat: 10.8765, lng: 106.8234 }, // Bến xe Miền Đông mới (TP. Thủ Đức)
+  { lat: 10.9500, lng: 107.0100 }, // Cao tốc Long Thành - Dầu Giây
+  { lat: 11.1200, lng: 107.2800 }, // Định Quán
+  { lat: 11.2700, lng: 107.4300 }, // Tân Phú
+  { lat: 11.4500, lng: 107.6200 }, // Đạ Huoai / Đèo Bảo Lộc
+  { lat: 11.5480, lng: 107.8070 }, // TP. Bảo Lộc
+  { lat: 11.6600, lng: 108.0700 }, // Di Linh
+  { lat: 11.7400, lng: 108.2900 }, // Đức Trọng (Liên Khương)
+  { lat: 11.8900, lng: 108.4100 }, // Đèo Prenn
+  { lat: 11.9431, lng: 108.4377 }, // Chợ Đà Lạt
+];
+
+const TRAJECTORY_DL_HCM = [...TRAJECTORY_HCM_DL].reverse();
+
+const TRAJECTORY_HCM_VT = [
+  { lat: 10.8012, lng: 106.7100 }, // Ngã tư Hàng Xanh, Bình Thạnh
+  { lat: 10.7880, lng: 106.7500 }, // Nút giao An Phú (Mai Chí Thọ)
+  { lat: 10.7600, lng: 106.9500 }, // Long Thành
+  { lat: 10.6500, lng: 107.0200 }, // Phú Mỹ (QL51)
+  { lat: 10.5000, lng: 107.1600 }, // TP. Bà Rịa
+  { lat: 10.4200, lng: 107.1200 }, // Cửa Lấp
+  { lat: 10.3460, lng: 107.0843 }, // Bãi Sau, TP. Vũng Tàu
+];
+
 async function main() {
-  console.log('🌱 Bắt đầu seed dữ liệu SmartRide GĐ1...\n');
+  console.log('🌱 Bắt đầu seed dữ liệu SmartRide GĐ1 (PostgreSQL + PostGIS)...\n');
 
   // 1. Clean up existing data (theo thứ tự quan hệ khoá ngoại)
   await prisma.chatMessage.deleteMany();
@@ -50,7 +139,18 @@ async function main() {
   await prisma.user.deleteMany();
   await prisma.systemConfig.deleteMany();
 
-  console.log('🧹 Đã xoá dữ liệu cũ\n');
+  // Reset toàn bộ sequence auto-increment của PostgreSQL về 1 để ID luôn cố định (driver1 = 1, vehicle1 = 1...)
+  await prisma.$executeRawUnsafe(`
+    DO $$ DECLARE
+      r RECORD;
+    BEGIN
+      FOR r IN (SELECT sequencename FROM pg_sequences WHERE schemaname = 'public') LOOP
+        EXECUTE 'ALTER SEQUENCE public.' || quote_ident(r.sequencename) || ' RESTART WITH 1';
+      END LOOP;
+    END $$;
+  `);
+
+  console.log('🧹 Đã xoá dữ liệu cũ và reset sequence ID về 1\n');
 
   // 2. Seed SystemConfig (20+ tham số thuật toán)
   console.log('⚙️ Đang nạp cấu hình hệ thống (SystemConfig)...');
@@ -132,7 +232,8 @@ async function main() {
   }
   console.log(`✅ Đã tạo ${passengers.length} hành khách mẫu`);
 
-  // 5. 3 TÀI XẾ + 3 XE ĐÃ XÁC MINH
+  // 5. 3 TÀI XẾ + 3 XE ĐÃ XÁC MINH + LỊCH SỬ VÍ THẬT
+  // ── Driver 1: Phạm Minh Đức (0904444444) -> Toyota Innova Cross (76A-123.45, 7 chỗ)
   const driver1User = await prisma.user.create({
     data: {
       fullname: 'Phạm Minh Đức',
@@ -163,7 +264,43 @@ async function main() {
           cancellationCount: 2,
         },
       },
-      wallet: { create: { balance: 3500000 } },
+      wallet: {
+        create: {
+          balance: 3500000,
+          transactions: {
+            create: [
+              {
+                type: TransactionType.TOP_UP,
+                amount: 640000,
+                balanceAfter: 5564000,
+                description: 'Thu nhập chuyến Quảng Ngãi → Đà Nẵng (4 hành khách)',
+                transactionRef: 'EARN-001',
+              },
+              {
+                type: TransactionType.PLATFORM_FEE,
+                amount: -64000,
+                balanceAfter: 5500000,
+                description: 'Phí nền tảng SmartRide (10%)',
+                transactionRef: 'FEE-001',
+              },
+              {
+                type: TransactionType.TOP_UP,
+                amount: 480000,
+                balanceAfter: 5980000,
+                description: 'Thu nhập chuyến Đà Nẵng → Quảng Ngãi (3 hành khách)',
+                transactionRef: 'EARN-002',
+              },
+              {
+                type: TransactionType.PLATFORM_FEE,
+                amount: -2000000,
+                balanceAfter: 3500000,
+                description: 'Rút tiền về Vietcombank ****6789 (PHAM MINH DUC)',
+                transactionRef: 'WD-001',
+              },
+            ],
+          },
+        },
+      },
       documents: {
         create: {
           documentType: DocumentType.DRIVER_LICENSE,
@@ -213,6 +350,7 @@ async function main() {
     },
   });
 
+  // ── Driver 2: Võ Thị Hạnh (0905555555) -> Ford Transit Limousine (51B-678.90, 10 chỗ)
   const driver2User = await prisma.user.create({
     data: {
       fullname: 'Võ Thị Hạnh',
@@ -231,7 +369,7 @@ async function main() {
   const driver2 = await prisma.driver.create({
     data: {
       userId: driver2User.id,
-      acceptanceStrategy: RequestAcceptanceStrategy.DRIVER_APPROVAL,
+      acceptanceStrategy: RequestAcceptanceStrategy.AUTO_ACCEPT,
       statistics: {
         create: {
           totalTrips: 85,
@@ -243,7 +381,29 @@ async function main() {
           cancellationCount: 4,
         },
       },
-      wallet: { create: { balance: 2200000 } },
+      wallet: {
+        create: {
+          balance: 2200000,
+          transactions: {
+            create: [
+              {
+                type: TransactionType.TOP_UP,
+                amount: 1400000,
+                balanceAfter: 2340000,
+                description: 'Thu nhập chuyến TP.HCM → Đà Lạt (5 hành khách)',
+                transactionRef: 'EARN-003',
+              },
+              {
+                type: TransactionType.PLATFORM_FEE,
+                amount: -140000,
+                balanceAfter: 2200000,
+                description: 'Phí nền tảng SmartRide (10%)',
+                transactionRef: 'FEE-003',
+              },
+            ],
+          },
+        },
+      },
       documents: {
         create: {
           documentType: DocumentType.DRIVER_LICENSE,
@@ -293,6 +453,7 @@ async function main() {
     },
   });
 
+  // ── Driver 3: Đặng Quốc Tuấn (0906666666) -> Toyota Vios G (59A-999.88, 4 chỗ)
   const driver3User = await prisma.user.create({
     data: {
       fullname: 'Đặng Quốc Tuấn',
@@ -323,7 +484,22 @@ async function main() {
           cancellationCount: 1,
         },
       },
-      wallet: { create: { balance: 1500000 } },
+      wallet: {
+        create: {
+          balance: 1500000,
+          transactions: {
+            create: [
+              {
+                type: TransactionType.TOP_UP,
+                amount: 450000,
+                balanceAfter: 1500000,
+                description: 'Thu nhập chuyến TP.HCM → Vũng Tàu (3 hành khách)',
+                transactionRef: 'EARN-004',
+              },
+            ],
+          },
+        },
+      },
       documents: {
         create: {
           documentType: DocumentType.DRIVER_LICENSE,
@@ -375,7 +551,7 @@ async function main() {
 
   console.log(`✅ 3 Tài xế & 3 Xe đã được xác minh thành công!`);
 
-  // 6. 5 CHUYẾN MẪU VỚI THAM SỐ GĐ1 VÀ TOẠ ĐỘ THẬT
+  // 6. CÁC CHUYẾN ĐI THẬT VỚI ENCODED POLYLINE HỢP LỆ VÀ TOẠ ĐỘ THẬT
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(7, 30, 0, 0);
@@ -384,7 +560,17 @@ async function main() {
   dayAfter.setDate(dayAfter.getDate() + 2);
   dayAfter.setHours(8, 0, 0, 0);
 
-  // ── Trip 1: Quảng Ngãi → Đà Nẵng (Tài xế Đức)
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  yesterday.setHours(8, 0, 0, 0);
+
+  const polyQnDn = encodePolyline(TRAJECTORY_QN_DN);
+  const polyDnQn = encodePolyline(TRAJECTORY_DN_QN);
+  const polyHcmDl = encodePolyline(TRAJECTORY_HCM_DL);
+  const polyDlHcm = encodePolyline(TRAJECTORY_DL_HCM);
+  const polyHcmVt = encodePolyline(TRAJECTORY_HCM_VT);
+
+  // ── Trip 1: Quảng Ngãi → Đà Nẵng (Tài xế Đức - Toyota Innova Cross 76A-123.45)
   const trip1 = await prisma.trip.create({
     data: {
       driverId: driver1.id,
@@ -412,43 +598,18 @@ async function main() {
       entryPointLng: 108.1900,
       allowRoutePickups: true,
       luggagePolicy: LuggagePolicy.ANY,
-      status: TripStatus.OPEN_FOR_BOOKING,
+      status: TripStatus.PARTIALLY_BOOKED,
       driverNote: 'Đi cao tốc Đà Nẵng - Quảng Ngãi, đón tận nơi TP. Quảng Ngãi, Sơn Tịnh, Tư Nghĩa.',
       routeDetail: {
         create: {
-          encodedPolyline: 'u~`gAk{jiSh...encodedPolyline_QN_DN...',
+          encodedPolyline: polyQnDn,
+          highwaySegmentPolyline: toLineStringGeoJson(TRAJECTORY_QN_DN.slice(2, -1)),
           totalDistanceKm: 135.5,
           totalDurationMin: 145,
           totalDetourMin: 18,
         },
       },
     },
-  });
-
-  // Gốc 2 RouteStop cho Trip 1
-  await prisma.routeStop.createMany({
-    data: [
-      {
-        tripId: trip1.id,
-        stopType: StopType.ORIGIN,
-        stopOrder: 1,
-        latitude: 15.1205,
-        longitude: 108.7924,
-        address: 'Bến xe Quảng Ngãi',
-        phase: StopPhase.PICKUP_ZONE,
-        plannedDeparture: tomorrow,
-      },
-      {
-        tripId: trip1.id,
-        stopType: StopType.DESTINATION,
-        stopOrder: 2,
-        latitude: 16.0544,
-        longitude: 108.1722,
-        address: 'Bến xe Trung tâm Đà Nẵng',
-        phase: StopPhase.DROPOFF_ZONE,
-        plannedArrival: new Date(tomorrow.getTime() + 2.5 * 3600 * 1000),
-      },
-    ],
   });
 
   // ── Trip 2: Đà Nẵng → Quảng Ngãi (Tài xế Đức - chuyến về buổi chiều)
@@ -459,10 +620,10 @@ async function main() {
     data: {
       driverId: driver1.id,
       vehicleId: vehicle1.id,
-      originAddress: 'Sân bay Quốc tế Đà Nẵng, Hải Châu',
+      originAddress: 'Sân bay Quốc tế Đà Nẵng, Hải Châu, Đà Nẵng',
       originLat: 16.0538,
       originLng: 108.1994,
-      destinationAddress: 'Quảng trường TP. Quảng Ngãi, Phạm Văn Đồng',
+      destinationAddress: 'Quảng trường TP. Quảng Ngãi, Phạm Văn Đồng, Quảng Ngãi',
       destinationLat: 15.1189,
       destinationLng: 108.7989,
       departureTime: trip2Depart,
@@ -486,7 +647,8 @@ async function main() {
       driverNote: 'Đón tại sân bay Đà Nẵng hoặc quận Hải Châu, trả tận nơi TP. Quảng Ngãi.',
       routeDetail: {
         create: {
-          encodedPolyline: 'w~`gAm~iiSh...encodedPolyline_DN_QN...',
+          encodedPolyline: polyDnQn,
+          highwaySegmentPolyline: toLineStringGeoJson(TRAJECTORY_DN_QN.slice(1, -2)),
           totalDistanceKm: 136.0,
           totalDurationMin: 140,
         },
@@ -494,7 +656,7 @@ async function main() {
     },
   });
 
-  // ── Trip 3: TP.HCM → Đà Lạt (Tài xế Hạnh)
+  // ── Trip 3: TP.HCM → Đà Lạt (Tài xế Hạnh - Ford Transit Limousine 51B-678.90)
   const trip3 = await prisma.trip.create({
     data: {
       driverId: driver2.id,
@@ -505,8 +667,8 @@ async function main() {
       destinationAddress: 'Chợ Đà Lạt, Nguyễn Thị Minh Khai, TP. Đà Lạt',
       destinationLat: 11.9431,
       destinationLng: 108.4377,
-      departureTime: dayAfter,
-      estimatedArrival: new Date(dayAfter.getTime() + 6.5 * 3600 * 1000),
+      departureTime: tomorrow,
+      estimatedArrival: new Date(tomorrow.getTime() + 6.5 * 3600 * 1000),
       seatsOffered: 9,
       availableSeats: 8,
       pricePerSeat: 280000,
@@ -526,7 +688,8 @@ async function main() {
       driverNote: 'Xe Limousine ghế ngả massage, có cổng sạc, nước suối.',
       routeDetail: {
         create: {
-          encodedPolyline: '_{zgAevsiS...encodedPolyline_HCM_DL...',
+          encodedPolyline: polyHcmDl,
+          highwaySegmentPolyline: toLineStringGeoJson(TRAJECTORY_HCM_DL.slice(1, -1)),
           totalDistanceKm: 305.0,
           totalDurationMin: 390,
         },
@@ -536,7 +699,6 @@ async function main() {
 
   // ── Trip 4: Đà Lạt → TP.HCM (Tài xế Hạnh)
   const trip4Depart = new Date(dayAfter);
-  trip4Depart.setDate(trip4Depart.getDate() + 1);
   trip4Depart.setHours(13, 0, 0, 0);
 
   const trip4 = await prisma.trip.create({
@@ -560,13 +722,18 @@ async function main() {
       optimizationMode: OptimizationMode.BALANCED,
       bookingCutoffMin: 90,
       freezeBeforeMin: 60,
+      exitPointLat: 11.8900,
+      exitPointLng: 108.4100,
+      entryPointLat: 10.9500,
+      entryPointLng: 107.0100,
       allowRoutePickups: true,
       luggagePolicy: LuggagePolicy.ANY,
       status: TripStatus.OPEN_FOR_BOOKING,
       driverNote: 'Đón trung tâm Đà Lạt, trả sân bay Tân Sơn Nhất.',
       routeDetail: {
         create: {
-          encodedPolyline: 'u{zgA_vsiS...encodedPolyline_DL_HCM...',
+          encodedPolyline: polyDlHcm,
+          highwaySegmentPolyline: toLineStringGeoJson(TRAJECTORY_DL_HCM.slice(1, -1)),
           totalDistanceKm: 310.0,
           totalDurationMin: 395,
         },
@@ -574,7 +741,7 @@ async function main() {
     },
   });
 
-  // ── Trip 5: TP.HCM → Vũng Tàu (Tài xế Tuấn)
+  // ── Trip 5: TP.HCM → Vũng Tàu (Tài xế Tuấn - Toyota Vios G 59A-999.88)
   const trip5 = await prisma.trip.create({
     data: {
       driverId: driver3.id,
@@ -596,8 +763,8 @@ async function main() {
       optimizationMode: OptimizationMode.FAST,
       bookingCutoffMin: 30,
       freezeBeforeMin: 60,
-      exitPointLat: 10.8200,
-      exitPointLng: 106.7900,
+      exitPointLat: 10.7880,
+      exitPointLng: 106.7500,
       entryPointLat: 10.4200,
       entryPointLng: 107.1200,
       allowRoutePickups: true,
@@ -606,7 +773,8 @@ async function main() {
       driverNote: 'Xe 4 chỗ đời mới, chạy cao tốc Long Thành - Dầu Giây ra QL51.',
       routeDetail: {
         create: {
-          encodedPolyline: '_{zgAevsiS...encodedPolyline_HCM_VT...',
+          encodedPolyline: polyHcmVt,
+          highwaySegmentPolyline: toLineStringGeoJson(TRAJECTORY_HCM_VT.slice(1, -1)),
           totalDistanceKm: 98.0,
           totalDurationMin: 120,
         },
@@ -614,18 +782,83 @@ async function main() {
     },
   });
 
-  console.log(`✅ 5 Chuyến mẫu đã được tạo:`);
-  console.log(`   #${trip1.id} Quảng Ngãi → Đà Nẵng (7 chỗ)`);
-  console.log(`   #${trip2.id} Đà Nẵng → Quảng Ngãi (7 chỗ)`);
-  console.log(`   #${trip3.id} TP.HCM → Đà Lạt (Limousine)`);
-  console.log(`   #${trip4.id} Đà Lạt → TP.HCM (Limousine)`);
-  console.log(`   #${trip5.id} TP.HCM → Vũng Tàu (4 chỗ)`);
+  // ── Trip 6: Chuyến đã hoàn thành hôm qua của Tài xế Đức (để lịch sử chuyến đi thật 100%)
+  const trip6 = await prisma.trip.create({
+    data: {
+      driverId: driver1.id,
+      vehicleId: vehicle1.id,
+      originAddress: 'Bến xe Quảng Ngãi, 26 Bà Triệu, TP. Quảng Ngãi',
+      originLat: 15.1205,
+      originLng: 108.7924,
+      destinationAddress: 'Bến xe Trung tâm Đà Nẵng, Tôn Đức Thắng, Liên Chiểu',
+      destinationLat: 16.0544,
+      destinationLng: 108.1722,
+      departureTime: yesterday,
+      estimatedArrival: new Date(yesterday.getTime() + 2.5 * 3600 * 1000),
+      seatsOffered: 6,
+      availableSeats: 2,
+      pricePerSeat: 160000,
+      pickupRangeKm: 8,
+      pickupTimeLimitMin: 15,
+      dropoffTimeLimitMin: 15,
+      optimizationMode: OptimizationMode.BALANCED,
+      bookingCutoffMin: 60,
+      freezeBeforeMin: 60,
+      exitPointLat: 15.1850,
+      exitPointLng: 108.8200,
+      entryPointLat: 15.9800,
+      entryPointLng: 108.1900,
+      allowRoutePickups: true,
+      luggagePolicy: LuggagePolicy.ANY,
+      status: TripStatus.COMPLETED,
+      driverNote: 'Chuyến sáng đi Đà Nẵng cao tốc.',
+      routeDetail: {
+        create: {
+          encodedPolyline: polyQnDn,
+          highwaySegmentPolyline: toLineStringGeoJson(TRAJECTORY_QN_DN.slice(2, -1)),
+          totalDistanceKm: 135.5,
+          totalDurationMin: 145,
+          totalDetourMin: 12,
+        },
+      },
+    },
+  });
 
-  // 7. BOOKINGS MẪU CHO TRIP 1 (Hành khách Sơn Tịnh & Tư Nghĩa)
+  // Tạo RouteStop gốc (ORIGIN + DESTINATION) cho tất cả các chuyến
+  for (const t of [trip1, trip2, trip3, trip4, trip5, trip6]) {
+    await prisma.routeStop.createMany({
+      data: [
+        {
+          tripId: t.id,
+          stopType: StopType.ORIGIN,
+          stopOrder: 1,
+          latitude: t.originLat,
+          longitude: t.originLng,
+          address: t.originAddress,
+          phase: StopPhase.PICKUP_ZONE,
+          plannedDeparture: t.departureTime,
+        },
+        {
+          tripId: t.id,
+          stopType: StopType.DESTINATION,
+          stopOrder: 10,
+          latitude: t.destinationLat,
+          longitude: t.destinationLng,
+          address: t.destinationAddress,
+          phase: StopPhase.DROPOFF_ZONE,
+          plannedArrival: t.estimatedArrival,
+        },
+      ],
+    });
+  }
+
+  console.log(`✅ 6 Chuyến thật đã được tạo với Encoded Polyline chuẩn`);
+
+  // 7. BOOKINGS THẬT CHO TRIP 1, TRIP 3 & TRIP 6
   const booking1 = await prisma.booking.create({
     data: {
       tripId: trip1.id,
-      passengerId: passengers[4].id, // Phạm Văn Hùng
+      passengerId: passengers[4].id, // Phạm Văn Hùng (0907111222)
       passengerCount: 1,
       pickupAddress: 'Thị trấn Sơn Tịnh, Quảng Ngãi',
       pickupLat: 15.1500,
@@ -649,7 +882,7 @@ async function main() {
   const booking2 = await prisma.booking.create({
     data: {
       tripId: trip1.id,
-      passengerId: passengers[5].id, // Nguyễn Thị Mai
+      passengerId: passengers[5].id, // Nguyễn Thị Mai (0907222333)
       passengerCount: 1,
       pickupAddress: 'La Hà, Tư Nghĩa, Quảng Ngãi',
       pickupLat: 15.0800,
@@ -670,7 +903,51 @@ async function main() {
     },
   });
 
-  console.log(`✅ 2 Bookings mẫu cho chuyến #${trip1.id}: #${booking1.id} (Sơn Tịnh), #${booking2.id} (Tư Nghĩa)`);
+  // Booking đã hoàn thành hôm qua cho Đặng Thuỳ Trang (0901234567) trên Trip 6
+  const booking3 = await prisma.booking.create({
+    data: {
+      tripId: trip6.id,
+      passengerId: passengers[3].id, // Đặng Thuỳ Trang (0901234567)
+      passengerCount: 2,
+      pickupAddress: 'Vincom Plaza Quảng Ngãi, Lê Thánh Tôn, TP. Quảng Ngãi',
+      pickupLat: 15.1225,
+      pickupLng: 108.7980,
+      dropoffAddress: 'Cầu Rồng, Hải Châu, Đà Nẵng',
+      dropoffLat: 16.0612,
+      dropoffLng: 108.2215,
+      pricePerSeat: 160000,
+      totalPrice: 320000,
+      pickupMode: ServiceMode.DOOR_TO_DOOR,
+      dropoffMode: ServiceMode.DOOR_TO_DOOR,
+      estimatedPickupTime: new Date(yesterday.getTime() + 15 * 60 * 1000),
+      estimatedDropoffTime: new Date(yesterday.getTime() + 135 * 60 * 1000),
+      status: BookingStatus.COMPLETED,
+      bookedAt: new Date(yesterday.getTime() - 12 * 3600 * 1000),
+    },
+  });
+
+  // Booking sắp tới cho Nguyễn Văn An (0901111111) trên Trip 3 (TP.HCM -> Đà Lạt)
+  const booking4 = await prisma.booking.create({
+    data: {
+      tripId: trip3.id,
+      passengerId: passengers[0].id, // Nguyễn Văn An (0901111111)
+      passengerCount: 1,
+      pickupAddress: 'Ngã tư Thủ Đức, TP. Thủ Đức, TP.HCM',
+      pickupLat: 10.8505,
+      pickupLng: 106.7719,
+      dropoffAddress: 'Chợ Đà Lạt, Nguyễn Thị Minh Khai, TP. Đà Lạt',
+      dropoffLat: 11.9431,
+      dropoffLng: 108.4377,
+      pricePerSeat: 280000,
+      totalPrice: 280000,
+      pickupMode: ServiceMode.DOOR_TO_DOOR,
+      dropoffMode: ServiceMode.DOOR_TO_DOOR,
+      estimatedPickupTime: new Date(tomorrow.getTime() + 20 * 60 * 1000),
+      estimatedDropoffTime: new Date(tomorrow.getTime() + 380 * 60 * 1000),
+      status: BookingStatus.CONFIRMED,
+      bookedAt: new Date(),
+    },
+  });
 
   // 8. TẠO CÁC ĐIỂM DỪNG (RouteStop) CHO TRIP 1
   await prisma.routeStop.createMany({
@@ -728,44 +1005,86 @@ async function main() {
     ],
   });
 
-  console.log('✅ Đã tạo các RouteStops tối ưu cho chuyến #1');
+  // 9. TẠO THÔNG BÁO THẬT (Notifications) CHO TÀI XẾ & HÀNH KHÁCH
+  await prisma.notification.createMany({
+    data: [
+      {
+        userId: driver1User.id,
+        notificationType: NotificationType.BOOKING_CONFIRMED,
+        title: 'Hành khách mới đặt chỗ!',
+        body: 'Phạm Văn Hùng và Nguyễn Thị Mai đã đặt 2 ghế trên chuyến Quảng Ngãi → Đà Nẵng.',
+        referenceId: trip1.id,
+        isRead: false,
+      },
+      {
+        userId: driver1User.id,
+        notificationType: NotificationType.SYSTEM,
+        title: 'Hồ sơ tài xế & phương tiện đã xác minh',
+        body: 'Xe Toyota Innova Cross (76A-123.45) của bạn đã được duyệt và sẵn sàng nhận khách.',
+        referenceId: vehicle1.id,
+        isRead: true,
+      },
+      {
+        userId: passengers[3].id, // Đặng Thuỳ Trang (0901234567)
+        notificationType: NotificationType.REVIEW_REMINDER,
+        title: 'Chuyến đi đã hoàn thành',
+        body: 'Cảm ơn bạn đã đồng hành cùng tài xế Phạm Minh Đức (Toyota Innova Cross • 76A-123.45) trên tuyến Quảng Ngãi → Đà Nẵng.',
+        referenceId: booking3.id,
+        isRead: false,
+      },
+      {
+        userId: passengers[0].id, // Nguyễn Văn An (0901111111)
+        notificationType: NotificationType.BOOKING_CONFIRMED,
+        title: 'Đặt chỗ thành công!',
+        body: 'Tài xế Võ Thị Hạnh (Ford Transit Limousine • 51B-678.90) sẽ đón bạn trên chuyến TP.HCM → Đà Lạt.',
+        referenceId: booking4.id,
+        isRead: false,
+      },
+    ],
+  });
 
-  // 9. Cập nhật dữ liệu không gian PostGIS (nếu DB hỗ trợ extension PostGIS)
+  // 10. Cập nhật dữ liệu không gian PostGIS (LineString đa điểm thực tế & Polygon vùng đón/trả)
   try {
-    console.log('🗺️ Cập nhật PostGIS geography cho các tuyến đường...');
-    // Tạo LineString đơn giản từ Origin đến Destination cho 5 chuyến
-    await prisma.$executeRawUnsafe(`
-      UPDATE trips
-      SET route_line = ST_SetSRID(ST_MakeLine(
-        ST_MakePoint(origin_lng, origin_lat),
-        ST_MakePoint(destination_lng, destination_lat)
-      ), 4326)::geography
-      WHERE route_line IS NULL;
-    `);
+    console.log('🗺️ Cập nhật PostGIS geography đa điểm cho 6 tuyến đường...');
+    const tripTrajectories: Array<{ id: number; points: Array<{ lat: number; lng: number }> }> = [
+      { id: trip1.id, points: TRAJECTORY_QN_DN },
+      { id: trip2.id, points: TRAJECTORY_DN_QN },
+      { id: trip3.id, points: TRAJECTORY_HCM_DL },
+      { id: trip4.id, points: TRAJECTORY_DL_HCM },
+      { id: trip5.id, points: TRAJECTORY_HCM_VT },
+      { id: trip6.id, points: TRAJECTORY_QN_DN },
+    ];
 
-    // Tạo Polygon vùng đón và vùng trả xấp xỉ (~10km buffer)
-    await prisma.$executeRawUnsafe(`
-      UPDATE trips
-      SET 
-        pickup_zone = ST_Buffer(ST_SetSRID(ST_MakePoint(origin_lng, origin_lat), 4326)::geography, 10000)::geography,
-        dropoff_zone = ST_Buffer(ST_SetSRID(ST_MakePoint(destination_lng, destination_lat), 4326)::geography, 10000)::geography
-      WHERE pickup_zone IS NULL OR dropoff_zone IS NULL;
-    `);
-    console.log('✅ Đã cập nhật xong dữ liệu PostGIS geography!');
+    for (const item of tripTrajectories) {
+      const geoJson = toLineStringGeoJson(item.points);
+      await prisma.$executeRawUnsafe(
+        `
+        UPDATE trips
+        SET
+          route_line = ST_SetSRID(ST_GeomFromGeoJSON($1), 4326)::geography,
+          pickup_zone = ST_Buffer(ST_SetSRID(ST_MakePoint(origin_lng, origin_lat), 4326)::geography, 12000)::geography,
+          dropoff_zone = ST_Buffer(ST_SetSRID(ST_MakePoint(destination_lng, destination_lat), 4326)::geography, 12000)::geography
+        WHERE trip_id = $2;
+        `,
+        geoJson,
+        item.id,
+      );
+    }
+    console.log('✅ Đã cập nhật xong dữ liệu PostGIS geography chuẩn!');
   } catch (err: any) {
-    console.log(`ℹ️ Bỏ qua PostGIS geography (chưa kết nối DB có PostGIS): ${err.message}`);
+    console.log(`ℹ️ Bỏ qua PostGIS geography: ${err.message}`);
   }
 
   console.log('\n🎉 SEED DỮ LIỆU GĐ1 HOÀN TẤT THÀNH CÔNG!\n');
-  console.log('📋 Danh sách tài khoản demo:');
-  console.log('  Admin:       0900000001 (Admin Hệ Thống)');
-  console.log('  Tài xế 1:    0904444444 (Phạm Minh Đức - Innova 7 chỗ - Tuyến Quảng Ngãi ↔ Đà Nẵng)');
-  console.log('  Tài xế 2:    0905555555 (Võ Thị Hạnh - Transit 10 chỗ - Tuyến TP.HCM ↔ Đà Lạt)');
-  console.log('  Tài xế 3:    0906666666 (Đặng Quốc Tuấn - Vios 4 chỗ - Tuyến TP.HCM ↔ Vũng Tàu)');
-  console.log('  Khách 1:     0901111111 (Nguyễn Văn An)');
-  console.log('  Khách 2:     0902222222 (Trần Thị Bích)');
-  console.log('  Khách 5:     0907111222 (Phạm Văn Hùng - Sơn Tịnh)');
-  console.log('  Khách 6:     0907222333 (Nguyễn Thị Mai - Tư Nghĩa)');
+  console.log('📋 Danh sách tài khoản thực tế trong PostgreSQL:');
+  console.log('  Admin:       0900000001 / password123 (Admin Hệ Thống)');
+  console.log('  Tài xế 1:    0904444444 / password123 (Phạm Minh Đức - Toyota Innova Cross 76A-123.45 - 7 chỗ)');
+  console.log('  Tài xế 2:    0905555555 / password123 (Võ Thị Hạnh - Ford Transit Limousine 51B-678.90 - 10 chỗ)');
+  console.log('  Tài xế 3:    0906666666 / password123 (Đặng Quốc Tuấn - Toyota Vios G 59A-999.88 - 4 chỗ)');
+  console.log('  Hành khách:  0901234567 / password123 (Đặng Thuỳ Trang)');
+  console.log('  Hành khách:  0901111111 / password123 (Nguyễn Văn An)');
+  console.log('  Hành khách:  0907111222 / password123 (Phạm Văn Hùng - Sơn Tịnh)');
+  console.log('  Hành khách:  0907222333 / password123 (Nguyễn Thị Mai - Tư Nghĩa)');
 }
 
 main()

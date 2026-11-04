@@ -33,8 +33,27 @@ export interface UserAccount {
 }
 
 // ─── Auth Response (from login/register API) ───
+export interface DriverVehicleSummary {
+  id: number;
+  driverId: number;
+  brand: string;
+  model: string;
+  licensePlate: string;
+  color?: string | null;
+  vehicleType?: string;
+  seatCapacity: number;
+  manufactureYear?: number | null;
+  isDefault?: boolean;
+  isActive?: boolean;
+}
+
 export interface AuthUser extends User {
   account: UserAccount;
+  driver?: {
+    id: number;
+    acceptanceStrategy?: string;
+    vehicles?: DriverVehicleSummary[];
+  } | null;
 }
 
 export interface AuthTokens {

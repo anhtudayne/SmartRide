@@ -21,10 +21,10 @@ export const api = axios.create({
   },
 });
 
-// ─── Request Interceptor: Gắn JWT token + In log trực quan ───
+// ─── Request Interceptor: Gắn JWT token thật + In log trực quan ───
 api.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    const token = useAuthStore.getState().accessToken || (__DEV__ ? 'dev-token' : '');
+    const token = useAuthStore.getState().accessToken;
     if (token && config.headers) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -111,8 +111,18 @@ api.interceptors.response.use(
           refreshToken,
         });
 
-        const newTokens = response.data.data;
+        let payload = response.data;
+        while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+          payload = payload.data;
+        }
+        const newTokens = {
+          accessToken: payload.accessToken,
+          refreshToken: payload.refreshToken,
+        };
         await useAuthStore.getState().setTokens(newTokens);
+        if (payload.user) {
+          useAuthStore.getState().updateUser(payload.user);
+        }
 
         processQueue(null, newTokens.accessToken);
 

@@ -7,7 +7,7 @@
  * - Danh sách hành khách trên chuyến & nút gọi điện/nhắn tin
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -27,14 +27,14 @@ import {
   Plus,
 } from 'phosphor-react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
-import { getDriverTrips, type DriverTrip } from '@/services/mockDriverService';
+import { getDriverTrips, type DriverTrip } from '@/services/driverService';
 
 type TripTab = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED';
 
@@ -44,14 +44,20 @@ export default function DriverTripsScreen() {
   const [activeTab, setActiveTab] = useState<TripTab>('SCHEDULED');
   const [trips, setTrips] = useState<DriverTrip[]>([]);
 
-  useEffect(() => {
-    loadTrips();
+  const loadTrips = useCallback(async () => {
+    try {
+      const list = await getDriverTrips();
+      setTrips(list);
+    } catch (err) {
+      console.error('[DriverTrips] Error loading trips:', err);
+    }
   }, []);
 
-  const loadTrips = async () => {
-    const list = await getDriverTrips();
-    setTrips(list);
-  };
+  useFocusEffect(
+    useCallback(() => {
+      loadTrips();
+    }, [loadTrips]),
+  );
 
   const filteredTrips = trips.filter((t) => t.status === activeTab);
 

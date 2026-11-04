@@ -29,7 +29,7 @@ export class BookingsController {
   constructor(private readonly bookingsService: BookingsService) {}
 
   @Post()
-  @Roles(Role.PASSENGER)
+  @Roles(Role.PASSENGER, Role.DRIVER)
   @ApiOperation({ summary: 'UC-05: Đặt chỗ trên chuyến' })
   @ApiResponse({ status: 201, description: 'Booking đã được tạo' })
   @ApiResponse({
@@ -51,7 +51,7 @@ export class BookingsController {
   }
 
   @Patch(':id/pickup-point')
-  @Roles(Role.PASSENGER)
+  @Roles(Role.PASSENGER, Role.DRIVER)
   @ApiOperation({ summary: 'UC-03: Cập nhật điểm đón' })
   @ApiResponse({ status: 200, description: 'Điểm đón đã được cập nhật' })
   updatePickupPoint(
@@ -63,7 +63,7 @@ export class BookingsController {
   }
 
   @Post(':id/cancel')
-  @Roles(Role.PASSENGER)
+  @Roles(Role.PASSENGER, Role.DRIVER)
   @ApiOperation({ summary: 'UC-09: Huỷ booking (áp policy hoàn tiền)' })
   @ApiResponse({
     status: 200,

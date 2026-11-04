@@ -78,7 +78,8 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { LocationInput, SelectedLocation } from '@/components/input/LocationInput';
-import { useRouteOptions, useZonePreview, useCreateTrip } from '@/hooks/useTrip';
+import { useRouteOptions, useZonePreview, useCreateTrip, useMyVehicles } from '@/hooks/useTrip';
+import { useAuthStore } from '@/stores/useAuthStore';
 import polyline from '@mapbox/polyline';
 import { SmartMapView, MarkerPoint, MapPolygon, SmartMapViewRefHandle } from '@/components/map/SmartMapView';
 import { Step1LocationGrab } from '@/components/trip/Step1LocationGrab';
@@ -173,6 +174,15 @@ export default function CreateTripScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const [currentStep, setCurrentStep] = useState(0);
+  const user = useAuthStore((s) => s.user);
+  const myVehiclesQuery = useMyVehicles();
+  const driverVehicles = useMemo(() => {
+    if (myVehiclesQuery.data && myVehiclesQuery.data.length > 0) {
+      return myVehiclesQuery.data;
+    }
+    return user?.driver?.vehicles ?? [];
+  }, [myVehiclesQuery.data, user?.driver?.vehicles]);
+  const defaultVehicleId = driverVehicles[0]?.id ?? 1;
 
   const {
     control,
@@ -198,7 +208,7 @@ export default function CreateTripScreen() {
       pickupTimeLimitMin: 15,
       dropoffTimeLimitMin: 15,
       departureTime: '',
-      vehicleId: 1,
+      vehicleId: defaultVehicleId,
       seatsOffered: 4,
       pricePerSeat: 200000,
       optimizationMode: 'BALANCED',
@@ -208,6 +218,17 @@ export default function CreateTripScreen() {
       driverNote: '',
     },
   });
+
+  // Đồng bộ vehicleId thực tế của tài xế từ DB khi danh sách xe tải xong
+  useEffect(() => {
+    if (driverVehicles.length > 0) {
+      const currentVehId = getValues('vehicleId');
+      const exists = driverVehicles.some((v) => v.id === currentVehId);
+      if (!exists) {
+        setValue('vehicleId', driverVehicles[0].id);
+      }
+    }
+  }, [driverVehicles, getValues, setValue]);
 
   // Watched values
   const originLat = watch('originLat');
@@ -579,6 +600,8 @@ export default function CreateTripScreen() {
               <Step4Config
                 control={control}
                 setValue={setValue}
+                vehicleId={watch('vehicleId')}
+                driverVehicles={driverVehicles}
                 seatsOffered={seatsOffered}
                 pricePerSeat={pricePerSeat}
                 optimizationMode={optimizationMode}
@@ -594,6 +617,7 @@ export default function CreateTripScreen() {
             {currentStep === 4 && (
               <Step5Review
                 values={getValues()}
+                driverVehicles={driverVehicles}
                 totalGross={totalGross}
                 platformFee={platformFee}
                 driverNet={driverNet}
@@ -1368,12 +1392,51 @@ const zoneStyles = StyleSheet.create({
 // ════════════════════════════════════════════════════════════════
 
 function Step4Config({
-  control, setValue, seatsOffered, pricePerSeat, optimizationMode,
+  control, setValue, vehicleId, driverVehicles, seatsOffered, pricePerSeat, optimizationMode,
   luggagePolicy, departureDateOptions, selectedDateIdx, setSelectedDateIdx,
   timeSlots, selectedTimeSlot, setSelectedTimeSlot,
 }: any) {
   return (
     <Animated.View entering={FadeInDown.duration(300)}>
+      {/* ── Phương tiện đăng ký (Dữ liệu thật từ DB) ── */}
+      {Array.isArray(driverVehicles) && driverVehicles.length > 0 && (
+        <View style={stepStyles.section}>
+          <View style={stepStyles.sectionHeader}>
+            <Car size={20} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.sectionTitle}>Phương tiện đăng ký</Text>
+          </View>
+          {driverVehicles.map((v: any) => {
+            const isSelected = vehicleId === v.id;
+            return (
+              <Pressable
+                key={v.id}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setValue('vehicleId', v.id);
+                }}
+                style={[
+                  stepStyles.modeCard,
+                  isSelected && { borderColor: BRAND_COLOR, backgroundColor: `${BRAND_COLOR}08` },
+                ]}
+              >
+                <View style={[stepStyles.modeIconWrap, { backgroundColor: `${BRAND_COLOR}15` }]}>
+                  <Car size={20} color={BRAND_COLOR} weight="fill" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[stepStyles.modeLabel, isSelected && { color: BRAND_COLOR }]}>
+                    {v.brand} {v.model} · {v.licensePlate}
+                  </Text>
+                  <Text style={stepStyles.modeDesc}>
+                    {v.seatCapacity} chỗ{v.color ? ` · Màu ${v.color}` : ''}
+                  </Text>
+                </View>
+                {isSelected && <CheckCircle size={20} color={BRAND_COLOR} weight="fill" />}
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+
       {/* ── Ngày khởi hành ── */}
       <View style={stepStyles.section}>
         <View style={stepStyles.sectionHeader}>
@@ -1597,8 +1660,11 @@ function Step4Config({
 // STEP 5: Xem lại + Đăng
 // ════════════════════════════════════════════════════════════════
 
-function Step5Review({ values, totalGross, platformFee, driverNet, routeKm, routeHours, routeMinutes }: any) {
+function Step5Review({ values, driverVehicles, totalGross, platformFee, driverNet, routeKm, routeHours, routeMinutes }: any) {
   const departDate = values.departureTime ? new Date(values.departureTime) : null;
+  const selectedVehicle = Array.isArray(driverVehicles)
+    ? driverVehicles.find((v: any) => v.id === values.vehicleId) ?? driverVehicles[0]
+    : null;
 
   return (
     <Animated.View entering={FadeInDown.duration(300)}>
@@ -1629,6 +1695,11 @@ function Step5Review({ values, totalGross, platformFee, driverNet, routeKm, rout
 
       {/* Details grid */}
       <View style={stepStyles.reviewGrid}>
+        <ReviewItem
+          icon={Car}
+          label="Phương tiện"
+          value={selectedVehicle ? `${selectedVehicle.brand} ${selectedVehicle.model} (${selectedVehicle.licensePlate})` : `Xe #${values.vehicleId}`}
+        />
         <ReviewItem icon={Calendar} label="Ngày giờ" value={departDate ? formatDateTime(departDate) : '—'} />
         <ReviewItem icon={Users} label="Số ghế" value={`${values.seatsOffered} chỗ`} />
         <ReviewItem icon={CurrencyCircleDollar} label="Giá/ghế" value={formatCurrency(values.pricePerSeat) + 'đ'} />

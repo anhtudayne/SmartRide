@@ -11,7 +11,7 @@
  * - Lịch sử biến động số dư chi tiết
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -22,6 +22,7 @@ import {
   Modal,
   TextInput,
 } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -45,7 +46,7 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius, IconSize } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
-import { getDriverWallet, type WalletInfo } from '@/services/mockDriverService';
+import { getDriverWallet, withdrawDriverWallet, type WalletInfo } from '@/services/driverService';
 
 const WEEKLY_DATA = [
   { day: 'T2', amount: 650000, height: 45 },
@@ -67,20 +68,24 @@ export default function DriverWalletScreen() {
   const [withdrawAmount, setWithdrawAmount] = useState('1000000');
   const [isProcessing, setIsProcessing] = useState(false);
 
-  useEffect(() => {
-    loadWallet();
-  }, []);
-
-  const loadWallet = async () => {
+  const loadWallet = useCallback(async () => {
     try {
       const data = await getDriverWallet();
       setWallet(data);
+    } catch (err) {
+      console.error('[DriverWallet] Error loading wallet:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  const handleWithdraw = () => {
+  useFocusEffect(
+    useCallback(() => {
+      loadWallet();
+    }, [loadWallet]),
+  );
+
+  const handleWithdraw = async () => {
     const num = parseInt(withdrawAmount.replace(/\D/g, ''), 10) || 0;
     if (num < 50000) {
       Toast.show({
@@ -103,32 +108,24 @@ export default function DriverWalletScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     setIsProcessing(true);
 
-    setTimeout(() => {
-      setIsProcessing(false);
+    try {
+      await withdrawDriverWallet(num, 'Rút tiền về Vietcombank (*6789)');
+      await loadWallet();
       setShowWithdrawModal(false);
-      if (wallet) {
-        setWallet({
-          ...wallet,
-          availableBalance: wallet.availableBalance - num,
-          totalWithdrawn: wallet.totalWithdrawn + num,
-          recentTransactions: [
-            {
-              id: `tx-${Date.now()}`,
-              title: 'Rút tiền về Vietcombank (*4821)',
-              amount: -num,
-              type: 'WITHDRAW',
-              time: 'Vừa xong',
-            },
-            ...wallet.recentTransactions,
-          ],
-        });
-      }
       Toast.show({
         type: 'success',
         text1: 'Yêu cầu rút tiền thành công! 💸',
         text2: `Đã chuyển ${num.toLocaleString('vi-VN')} đ về tài khoản Vietcombank`,
       });
-    }, 800);
+    } catch (err: any) {
+      Toast.show({
+        type: 'error',
+        text1: 'Rút tiền thất bại',
+        text2: err?.message || 'Không thể thực hiện giao dịch',
+      });
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   const handleTopUpNotice = () => {

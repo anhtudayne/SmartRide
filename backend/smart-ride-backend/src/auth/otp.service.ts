@@ -14,7 +14,10 @@ export class OtpService {
     this.redis = new Redis({
       host: config.get<string>('REDIS_HOST', 'localhost'),
       port: config.get<number>('REDIS_PORT', 6379),
-      password: config.get<string>('REDIS_PASSWORD'),
+      password: config.get<string>('REDIS_PASSWORD') || undefined,
+    });
+    this.redis.on('error', (err) => {
+      this.logger.warn(`Redis connection issue in OtpService: ${err.message}`);
     });
     this.otpExpiryMinutes = config.get<number>('OTP_EXPIRY_MINUTES', 5);
     this.maxAttempts = config.get<number>('OTP_MAX_ATTEMPTS', 5);

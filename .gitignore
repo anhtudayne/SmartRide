@@ -1,4 +1,5 @@
 # Draft documentation files
+THINKING/
 bao_cao_de_tai.md
 giai_dap_thac_mac.md
 thaoluan_1.md
@@ -12,6 +13,7 @@ src/docs/
 node_modules/
 dist/
 build/
+*.tsbuildinfo
 .env
 .env.local
 .DS_Store

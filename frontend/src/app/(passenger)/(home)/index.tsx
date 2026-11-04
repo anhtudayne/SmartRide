@@ -12,11 +12,11 @@
  * 8. Why SmartRide (feature cards)
  */
 
-import React, { useEffect, useCallback } from 'react';
+import React, { useCallback } from 'react';
 import { ScrollView, View, RefreshControl, StyleSheet, Text } from 'react-native';
 import LottieView from 'lottie-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
@@ -55,11 +55,13 @@ export default function HomeScreen() {
   const { unreadCount, fetchUnreadCount } = useNotificationStore();
   const user = useAuthStore((s) => s.user);
 
-  // Fetch data on mount
-  useEffect(() => {
-    fetchHomeData();
-    fetchUnreadCount();
-  }, []);
+  // Fetch data on screen focus
+  useFocusEffect(
+    useCallback(() => {
+      fetchHomeData();
+      fetchUnreadCount();
+    }, []),
+  );
 
   // Pull-to-Refresh
   const onRefresh = useCallback(() => {
@@ -95,7 +97,7 @@ export default function HomeScreen() {
   };
 
   const handleActiveTripPress = () => {
-    // TODO: Navigate to Tracking screen (Stage 4)
+    router.push('/(passenger)/trips' as any);
   };
 
   if (isLoading) {

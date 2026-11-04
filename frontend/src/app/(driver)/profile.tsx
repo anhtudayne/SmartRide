@@ -11,7 +11,7 @@
  * - Hỗ trợ đối tác & Đăng xuất
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -24,7 +24,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import {
   Car,
@@ -55,7 +55,7 @@ import {
   getDriverStats,
   type DriverVehicle,
   type DriverStats,
-} from '@/services/mockDriverService';
+} from '@/services/driverService';
 
 export default function DriverProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -67,15 +67,21 @@ export default function DriverProfileScreen() {
   const [autoAccept, setAutoAccept] = useState(true);
   const [soundAlerts, setSoundAlerts] = useState(true);
 
-  useEffect(() => {
-    loadData();
+  const loadData = useCallback(async () => {
+    try {
+      const [v, s] = await Promise.all([getDriverVehicle(), getDriverStats()]);
+      setVehicle(v);
+      setStats(s);
+    } catch (err) {
+      console.error('[DriverProfile] Error loading data:', err);
+    }
   }, []);
 
-  const loadData = async () => {
-    const [v, s] = await Promise.all([getDriverVehicle(), getDriverStats()]);
-    setVehicle(v);
-    setStats(s);
-  };
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData]),
+  );
 
   const handleSwitchToPassenger = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -208,16 +214,20 @@ export default function DriverProfileScreen() {
             <View style={styles.vehicleMainRow}>
               <View>
                 <Text style={styles.vehicleModelName}>
-                  {vehicle ? `${vehicle.brand} ${vehicle.model}` : 'Toyota Innova Cross'}
+                  {vehicle
+                    ? `${vehicle.brand} ${vehicle.model}`
+                    : user?.driver?.vehicles?.[0]
+                    ? `${user.driver.vehicles[0].brand} ${user.driver.vehicles[0].model}`
+                    : 'Đang tải xe...'}
                 </Text>
                 <Text style={styles.vehicleTypeTag}>
-                  Xe {vehicle?.seatCapacity || 7} chỗ • Năm SX: 2023 • {vehicle?.color || 'Trắng ngọc trai'}
+                  Xe {vehicle?.seatCapacity || user?.driver?.vehicles?.[0]?.seatCapacity || 7} chỗ • Năm SX: {vehicle?.manufactureYear || user?.driver?.vehicles?.[0]?.manufactureYear || 2024} • {vehicle?.color || user?.driver?.vehicles?.[0]?.color || 'Trắng'}
                 </Text>
               </View>
               {/* License Plate Display */}
               <View style={styles.licensePlatePill}>
                 <Text style={styles.licensePlateText}>
-                  {vehicle?.licensePlate || '43A-12345'}
+                  {vehicle?.licensePlate || user?.driver?.vehicles?.[0]?.licensePlate || '---'}
                 </Text>
               </View>
             </View>
@@ -243,7 +253,7 @@ export default function DriverProfileScreen() {
               },
               {
                 title: 'Đăng ký xe (Cà vẹt)',
-                sub: 'Biển số: 43A-12345 • Chính chủ',
+                sub: `Biển số: ${vehicle?.licensePlate || user?.driver?.vehicles?.[0]?.licensePlate || '76A-123.45'} • Chính chủ`,
                 status: 'APPROVED',
               },
               {

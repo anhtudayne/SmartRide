@@ -54,6 +54,9 @@ CREATE TABLE "system_configs" (
     CONSTRAINT "system_configs_pkey" PRIMARY KEY ("key")
 );
 
+-- AlterTable route_details
+ALTER TABLE "route_details" ADD COLUMN IF NOT EXISTS "highway_segment_polyline" TEXT;
+
 -- PostGIS Columns & GiST Indexes for trips
 ALTER TABLE "trips" ADD COLUMN IF NOT EXISTS "route_line" geography(LineString, 4326);
 ALTER TABLE "trips" ADD COLUMN IF NOT EXISTS "pickup_zone" geography(Polygon, 4326);

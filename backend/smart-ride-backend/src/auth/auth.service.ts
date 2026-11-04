@@ -151,7 +151,20 @@ export class AuthService {
 
       const account = await this.prisma.userAccount.findUnique({
         where: { id: payload.accountId },
-        include: { user: true },
+        include: {
+          user: {
+            include: {
+              driver: {
+                include: {
+                  vehicles: {
+                    where: { isActive: true },
+                    orderBy: { isDefault: 'desc' },
+                  },
+                },
+              },
+            },
+          },
+        },
       });
 
       if (!account || account.status !== 'ACTIVE') {
@@ -172,6 +185,21 @@ export class AuthService {
           phone: account.phone,
           fullname: account.user.fullname,
           role: account.role,
+          account: {
+            id: account.id,
+            userId: account.userId,
+            phone: account.phone,
+            email: account.email,
+            role: account.role,
+            status: account.status,
+          },
+          driver: account.user.driver
+            ? {
+                id: account.user.driver.id,
+                acceptanceStrategy: account.user.driver.acceptanceStrategy,
+                vehicles: account.user.driver.vehicles,
+              }
+            : null,
         },
       };
     } catch {
@@ -180,14 +208,14 @@ export class AuthService {
   }
 
   /**
-   * Đăng nhập bằng SĐT/Email và Mật khẩu (Hỗ trợ Dev Quick Login)
+   * Đăng nhập bằng SĐT/Email và Mật khẩu (Dữ liệu thật từ PostgreSQL)
    */
   async login(dto: LoginDto) {
-    const { phoneOrEmail, password, role } = dto;
-    const isDev = process.env.NODE_ENV !== 'production';
+    const phoneOrEmail = dto.phoneOrEmail.trim();
+    const { password, role } = dto;
 
-    // 1. Tìm tài khoản theo SĐT hoặc Email
-    let account = await this.prisma.userAccount.findFirst({
+    // 1. Tìm tài khoản thật trong DB theo SĐT hoặc Email
+    const account = await this.prisma.userAccount.findFirst({
       where: {
         OR: [{ phone: phoneOrEmail }, { email: phoneOrEmail }],
       },
@@ -196,7 +224,10 @@ export class AuthService {
           include: {
             driver: {
               include: {
-                vehicles: true,
+                vehicles: {
+                  where: { isActive: true },
+                  orderBy: { isDefault: 'desc' },
+                },
               },
             },
           },
@@ -204,57 +235,31 @@ export class AuthService {
       },
     });
 
-    // 2. Dev Mode Fallback: Nếu không tìm thấy và là tài khoản mẫu/dev quick fill
-    if (!account && isDev) {
-      if (role === Role.DRIVER || phoneOrEmail === '0987654321' || phoneOrEmail === '0904444444') {
-        account = await this.prisma.userAccount.findFirst({
-          where: { role: Role.DRIVER },
-          include: {
-            user: {
-              include: {
-                driver: {
-                  include: {
-                    vehicles: true,
-                  },
-                },
-              },
-            },
-          },
-        });
-      } else {
-        account = await this.prisma.userAccount.findFirst({
-          where: { role: Role.PASSENGER },
-          include: {
-            user: {
-              include: {
-                driver: {
-                  include: {
-                    vehicles: true,
-                  },
-                },
-              },
-            },
-          },
-        });
-      }
-    }
-
     if (!account) {
       throw new UnauthorizedException('Tài khoản không tồn tại trên hệ thống');
     }
 
-    const currentAccount = account;
-    if (currentAccount.status !== 'ACTIVE') {
+    if (account.status !== 'ACTIVE') {
       throw new UnauthorizedException('Tài khoản đã bị tạm khoá hoặc ngưng hoạt động');
     }
 
-    // 3. Kiểm tra mật khẩu (hỗ trợ dev bypass với mật khẩu 123456 / password123)
-    const isDevBypass = isDev && (password === '123456' || password === 'password123');
-    const isPasswordValid = await bcrypt.compare(password, currentAccount.passwordHash).catch(() => false);
+    // 2. Kiểm tra mật khẩu bằng bcrypt với passwordHash trong DB
+    const isPasswordValid = await bcrypt
+      .compare(password, account.passwordHash)
+      .catch(() => false);
 
-    if (!isPasswordValid && !isDevBypass) {
+    if (!isPasswordValid) {
       throw new UnauthorizedException('Mật khẩu không chính xác');
     }
+
+    // 3. Nếu người dùng chọn đăng nhập ở tab Tài xế nhưng tài khoản trong DB là Hành khách → báo lỗi ngay khi login
+    if (role === Role.DRIVER && account.role !== Role.DRIVER) {
+      throw new UnauthorizedException(
+        'Tài khoản này là Hành khách (PASSENGER), không có quyền Tài xế (DRIVER). Vui lòng đăng nhập bằng tài khoản Tài xế (VD: 0904444444).',
+      );
+    }
+
+    const currentAccount = account;
 
     // 4. Cập nhật thời điểm đăng nhập gần nhất
     await this.prisma.userAccount.update({

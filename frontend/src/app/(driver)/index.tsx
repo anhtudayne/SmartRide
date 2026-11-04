@@ -9,7 +9,7 @@
  * - Lối tắt nhanh
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -19,7 +19,7 @@ import {
   Switch,
   Image,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeInDown, FadeInRight } from 'react-native-reanimated';
@@ -50,7 +50,7 @@ import {
   type DriverStats,
   type DriverVehicle,
   type DriverTrip,
-} from '@/services/mockDriverService';
+} from '@/services/driverService';
 
 export default function DriverDashboardScreen() {
   const insets = useSafeAreaInsets();
@@ -62,20 +62,26 @@ export default function DriverDashboardScreen() {
   const [vehicle, setVehicle] = useState<DriverVehicle | null>(null);
   const [upcomingTrip, setUpcomingTrip] = useState<DriverTrip | null>(null);
 
-  useEffect(() => {
-    loadData();
+  const loadData = useCallback(async () => {
+    try {
+      const [s, v, trips] = await Promise.all([
+        getDriverStats(),
+        getDriverVehicle(),
+        getDriverTrips(),
+      ]);
+      setStats(s);
+      setVehicle(v);
+      setUpcomingTrip(trips.find((t) => t.status === 'SCHEDULED') || null);
+    } catch (err) {
+      console.error('[DriverDashboard] Error loading data:', err);
+    }
   }, []);
 
-  const loadData = async () => {
-    const [s, v, trips] = await Promise.all([
-      getDriverStats(),
-      getDriverVehicle(),
-      getDriverTrips(),
-    ]);
-    setStats(s);
-    setVehicle(v);
-    setUpcomingTrip(trips.find((t) => t.status === 'SCHEDULED') || null);
-  };
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData]),
+  );
 
   const toggleOnline = (value: boolean) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -113,9 +119,13 @@ export default function DriverDashboardScreen() {
               </Text>
             </View>
             <View style={styles.driverNameCol}>
-              <Text style={styles.driverName}>{user?.fullname || 'Trần Văn Tài Xế'}</Text>
+              <Text style={styles.driverName}>{user?.fullname || 'Tài xế SmartRide'}</Text>
               <Text style={styles.vehicleText}>
-                {vehicle ? `${vehicle.model} • ${vehicle.licensePlate}` : '43A-12345'}
+                {vehicle
+                  ? `${vehicle.brand} ${vehicle.model} • ${vehicle.licensePlate}`
+                  : user?.driver?.vehicles?.[0]
+                  ? `${user.driver.vehicles[0].brand} ${user.driver.vehicles[0].model} • ${user.driver.vehicles[0].licensePlate}`
+                  : 'Đang tải xe...'}
               </Text>
             </View>
           </View>

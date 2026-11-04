@@ -36,7 +36,7 @@ import { FontFamily, FontSize, LineHeight } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { Button, Input } from '@/components/common';
 import { registerSchema, type RegisterFormData } from '@/schemas/auth.schema';
-import { mockRegister } from '@/services/mockAuthService';
+import { authService } from '@/services/authService';
 
 export default function RegisterScreen() {
   const router = useRouter();
@@ -62,7 +62,7 @@ export default function RegisterScreen() {
   const onSubmit = useCallback(async (data: RegisterFormData) => {
     setIsLoading(true);
     try {
-      const result = await mockRegister({
+      const result = await authService.register({
         fullname: data.fullname,
         phone: data.phone,
         email: data.email,

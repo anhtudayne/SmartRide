@@ -72,7 +72,7 @@ export class TripPublishController {
   /**
    * POST /api/v1/trips
    *
-   * Tạo chuyến mới (đăng chuyến) — chỉ dành cho tài xế
+   * Tạo chuyến mới (đăng chuyến) — chỉ dành cho tài xế đã xác thực JWT
    */
   @Post()
   @Roles(Role.DRIVER)
@@ -83,9 +83,9 @@ export class TripPublishController {
     @CurrentUser('driverId') authDriverId?: number,
     @Query('driverId') queryDriverId?: string,
   ) {
-    const driverId = authDriverId || (queryDriverId ? parseInt(queryDriverId, 10) : 1);
+    const driverId = authDriverId || (queryDriverId ? parseInt(queryDriverId, 10) : 0);
     this.logger.log(
-      `Create trip: driver=${driverId}, ${dto.originAddress} → ${dto.destinationAddress}`,
+      `Create trip: driver=${driverId}, vehicle=${dto.vehicleId}, ${dto.originAddress} → ${dto.destinationAddress}`,
     );
     return this.tripPublishService.createTrip(driverId, dto);
   }

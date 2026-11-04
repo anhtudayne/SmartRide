@@ -26,22 +26,9 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
   }
 
   handleRequest(err: any, user: any, info: any) {
-    if (user) {
-      return user;
+    if (err || !user) {
+      throw err || new UnauthorizedException('Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.');
     }
-
-    // Trong môi trường development: tự động gán tài xế demo để test thông suốt mọi API
-    if (process.env.NODE_ENV !== 'production') {
-      return {
-        userId: 2,
-        accountId: 2,
-        phone: '0904444444',
-        role: 'DRIVER',
-        fullname: 'Phạm Minh Đức',
-        driverId: 1,
-      };
-    }
-
-    throw err || new UnauthorizedException('Authentication required');
+    return user;
   }
 }

@@ -85,6 +85,13 @@ export class TripsController {
     return this.tripsService.findByDriver(driverId);
   }
 
+  @Get('popular-routes')
+  @ApiOperation({ summary: 'Danh sách tuyến đường phổ biến từ dữ liệu thực tế' })
+  @ApiResponse({ status: 200, description: 'Tuyến đường phổ biến' })
+  getPopularRoutes() {
+    return this.tripsService.getPopularRoutes();
+  }
+
   @Get(':id/for-passenger')
   @ApiOperation({
     summary: 'UC-04: Chi tiết chuyến + matching info cho hành khách',

@@ -100,19 +100,30 @@ export class WhatifFilterService {
       serviceSec: 0,
     };
 
-    // 2. Chuyển đổi các RouteStop hiện có của chuyến sang dạng Stop
-    const existingStops: Stop[] = (trip.routeStops || []).map((rs: any) => ({
-      id: `RS_${rs.id}`,
-      lat: rs.latitude,
-      lng: rs.longitude,
-      type: rs.stopType as StopType,
-      phase: rs.phase as StopPhase,
-      seats: rs.passengerCount ?? (rs.stopType === 'PICKUP' ? 1 : -1),
-      serviceSec: 120, // 2 phút dừng đón/trả
-      bookingId: rs.bookingId ? `B_${rs.bookingId}` : undefined,
-      routePosition: rs.routePosition || undefined,
-      address: rs.address,
-    }));
+    // 2. Chuyển đổi các RouteStop hành khách hiện có của chuyến sang dạng Stop (loại bỏ mốc gốc ORIGIN/DESTINATION)
+    const existingStops: Stop[] = (trip.routeStops || [])
+      .filter(
+        (rs: any) =>
+          rs.stopType !== 'ORIGIN' &&
+          rs.stopType !== 'DESTINATION' &&
+          rs.bookingId !== null &&
+          rs.bookingId !== undefined,
+      )
+      .map((rs: any) => ({
+        id: `RS_${rs.id}`,
+        lat: rs.latitude,
+        lng: rs.longitude,
+        type: rs.stopType as StopType,
+        phase: rs.phase as StopPhase,
+        seats:
+          rs.stopType === 'DROPOFF'
+            ? -Math.abs(rs.passengerCount ?? 1)
+            : Math.abs(rs.passengerCount ?? 1),
+        serviceSec: 120, // 2 phút dừng đón/trả
+        bookingId: rs.bookingId ? `B_${rs.bookingId}` : undefined,
+        routePosition: rs.routePosition || undefined,
+        address: rs.address,
+      }));
 
     // 3. Tính thời gian đi thẳng của hành khách mới: R_new^dir (dùng cho ràng buộc C4)
     const directDistanceM = this.haversineDistance(

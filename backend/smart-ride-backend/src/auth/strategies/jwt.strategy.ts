@@ -25,7 +25,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
-    const account = await this.prisma.userAccount.findUnique({
+    let account = await this.prisma.userAccount.findUnique({
       where: { id: payload.accountId },
       include: {
         user: {
@@ -33,6 +33,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         },
       },
     });
+
+    // Nếu DB vừa re-seed khiến accountId thay đổi, tìm lại theo số điện thoại trong token
+    if ((!account || (payload.phone && account.phone !== payload.phone)) && payload.phone) {
+      account = await this.prisma.userAccount.findUnique({
+        where: { phone: payload.phone },
+        include: {
+          user: {
+            include: { driver: true },
+          },
+        },
+      });
+    }
 
     if (!account || account.status !== 'ACTIVE') {
       throw new UnauthorizedException('Tài khoản không hợp lệ');

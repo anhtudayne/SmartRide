@@ -6,7 +6,7 @@
 
 import { create } from 'zustand';
 import type { PopularRoute, RecentTrip, ActiveTrip, Promotion } from '@/types/notification.types';
-import { mockHomeService } from '@/services/mockHomeService';
+import { homeService } from '@/services/homeService';
 
 interface HomeState {
   // State
@@ -39,10 +39,10 @@ export const useHomeStore = create<HomeState>((set) => ({
     set({ isLoading: true });
     try {
       const [popularRoutes, recentTrips, activeTrip, promotions] = await Promise.all([
-        mockHomeService.getPopularRoutes(),
-        mockHomeService.getRecentTrips(),
-        mockHomeService.getActiveTrip(),
-        mockHomeService.getPromotions(),
+        homeService.getPopularRoutes(),
+        homeService.getRecentTrips(),
+        homeService.getActiveTrip(),
+        homeService.getPromotions(),
       ]);
       set({ popularRoutes, recentTrips, activeTrip, promotions, isLoading: false });
     } catch {
@@ -55,10 +55,10 @@ export const useHomeStore = create<HomeState>((set) => ({
     set({ isRefreshing: true });
     try {
       const [popularRoutes, recentTrips, activeTrip, promotions] = await Promise.all([
-        mockHomeService.getPopularRoutes(),
-        mockHomeService.getRecentTrips(),
-        mockHomeService.getActiveTrip(),
-        mockHomeService.getPromotions(),
+        homeService.getPopularRoutes(),
+        homeService.getRecentTrips(),
+        homeService.getActiveTrip(),
+        homeService.getPromotions(),
       ]);
       set({ popularRoutes, recentTrips, activeTrip, promotions, isRefreshing: false });
     } catch {

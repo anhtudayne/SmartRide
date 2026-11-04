@@ -16,15 +16,27 @@ import {
   CreateTripRequest,
   CreateTripResponse,
 } from '@/services/tripService';
+import type { DriverVehicleSummary } from '@/types/user.types';
 
 // ─── Query Keys ───
 export const tripKeys = {
   all: ['trips'] as const,
+  myVehicles: ['vehicles', 'my'] as const,
   routeOptions: (origin: { lat: number; lng: number }, dest: { lat: number; lng: number }) =>
     ['trips', 'routeOptions', origin.lat, origin.lng, dest.lat, dest.lng] as const,
   zonePreview: (lat: number, lng: number, minutes: number) =>
     ['trips', 'zonePreview', lat, lng, minutes] as const,
 };
+
+// ─── 0. Hook lấy danh sách xe thật của tài xế từ DB ───
+export function useMyVehicles(options?: { enabled?: boolean }) {
+  return useQuery<DriverVehicleSummary[], Error>({
+    queryKey: tripKeys.myVehicles,
+    queryFn: () => tripService.getMyVehicles(),
+    enabled: options?.enabled ?? true,
+    staleTime: 1000 * 60 * 5,
+  });
+}
 
 // ─── 1. Hook lấy tuyến thay thế ───
 export function useRouteOptions(

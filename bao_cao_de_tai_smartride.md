@@ -36,7 +36,7 @@ SmartRide **không phải là một ứng dụng gọi xe** theo mô hình truy�
 - **Hành khách tìm kiếm, chọn lựa, hoặc đăng yêu cầu chuyến đi** để được ghép vào các chuyến xe phù hợp.
 - **Hệ thống Intelligent Matching** tự động phân tích và ghép nối hành khách – tài xế dựa trên nhiều tiêu chí: lộ trình, thời gian, số ghế, độ lệch tuyến, điểm đánh giá...
 - **Route Optimization** tối ưu thứ tự đón/trả khách, xây dựng lộ trình di chuyển chi tiết, giảm thiểu quãng đường vòng.
-- **Return Trip Matching** tìm hành khách cho chiều về, giảm quãng đường xe chạy rỗng (*deadheading*) — *tính năng sẽ phát triển sau khi các tính năng cốt lõi hoàn thành*.
+
 
 > **Một câu mô tả cốt lõi:** SmartRide là nền tảng kết nối nhu cầu di chuyển liên tỉnh/du lịch với các chuyến xe do tài xế chủ động công bố, sử dụng thuật toán ghép nối thông minh và tối ưu hóa lộ trình để ghép nhiều hành khách vào cùng một hành trình — đồng thời tối ưu thời gian chờ, độ lệch tuyến và mức sử dụng ghế.
 

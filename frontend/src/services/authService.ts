@@ -9,8 +9,9 @@
  */
 
 import { api } from './api';
-import { mockLogin } from './mockAuthService';
-import type { AuthUser, AuthTokens, LoginResponse } from '@/types/user.types';
+import type { AuthUser, AuthTokens, LoginResponse, RegisterRequest } from '@/types/user.types';
+
+let pendingRegistration: RegisterRequest | null = null;
 
 export interface LoginParams {
   phoneOrEmail: string;
@@ -20,16 +21,16 @@ export interface LoginParams {
 
 export const authService = {
   /**
-   * Đăng nhập người dùng bằng SĐT/Email và Mật khẩu
+   * Đăng nhập người dùng bằng SĐT/Email và Mật khẩu (Dữ liệu thật từ Backend PostgreSQL)
    */
   async login(
     phoneOrEmail: string,
     password = 'password123',
-    role: 'PASSENGER' | 'DRIVER' = 'PASSENGER',
+    role?: 'PASSENGER' | 'DRIVER',
   ): Promise<LoginResponse> {
     try {
       const res = await api.post<any>('/auth/login', {
-        phoneOrEmail,
+        phoneOrEmail: phoneOrEmail.trim(),
         password,
         role,
       });
@@ -40,7 +41,7 @@ export const authService = {
         payload = payload.data;
       }
 
-      if (payload?.accessToken) {
+      if (payload?.accessToken && payload?.user) {
         const tokens: AuthTokens = {
           accessToken: payload.accessToken,
           refreshToken: payload.refreshToken,
@@ -49,11 +50,14 @@ export const authService = {
         return { user, tokens };
       }
 
-      throw new Error('Không nhận được access token từ máy chủ');
+      throw new Error('Không nhận được dữ liệu xác thực từ máy chủ');
     } catch (err: any) {
-      console.warn('⚠️ Real Auth Login API failed, fallback to mockLogin:', err?.message || err);
-      // Fallback mockLogin nếu offline
-      return await mockLogin(phoneOrEmail, password, role);
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Đăng nhập thất bại. Vui lòng kiểm tra kết nối tới máy chủ.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
     }
   },
 
@@ -97,6 +101,51 @@ export const authService = {
     return {
       accessToken: payload.accessToken,
       refreshToken: payload.refreshToken,
+    };
+  },
+
+  /**
+   * Đăng ký tài khoản mới (gửi OTP xác thực)
+   */
+  async register(data: RegisterRequest): Promise<{ message: string }> {
+    pendingRegistration = data;
+    const res = await this.requestOtp(data.phone);
+    return {
+      message: res.message || `Mã OTP đã được gửi đến số ${data.phone}`,
+    };
+  },
+
+  /**
+   * Xác thực mã OTP khi đăng ký / đăng nhập
+   */
+  async verifyRegistrationOtp(phone: string, otp: string): Promise<LoginResponse> {
+    return this.verifyOtp({
+      phone,
+      code: otp,
+      fullname: pendingRegistration?.fullname || 'Khách hàng SmartRide',
+      role: 'PASSENGER',
+    });
+  },
+
+  /**
+   * Gửi lại mã OTP
+   */
+  async resendOtp(phone: string): Promise<{ message: string }> {
+    const res = await this.requestOtp(phone);
+    return {
+      message: res.message || `Đã gửi lại mã OTP đến ${phone}`,
+    };
+  },
+
+  /**
+   * Quên mật khẩu
+   */
+  async forgotPassword(phoneOrEmail: string): Promise<{ message: string }> {
+    if (/^0\d{9}$/.test(phoneOrEmail.trim())) {
+      await this.requestOtp(phoneOrEmail.trim());
+    }
+    return {
+      message: `Hướng dẫn đặt lại mật khẩu đã được gửi tới ${phoneOrEmail}`,
     };
   },
 };

@@ -24,10 +24,20 @@ export class TripsService {
     // Business rule: tài xế chưa APPROVED không được đăng chuyến
     await this.driversService.ensureApproved(driverId);
 
-    // Validate vehicle belongs to driver
-    const vehicle = await this.prisma.vehicle.findFirst({
+    // Validate vehicle belongs to driver (với fallback xe mặc định của tài xế)
+    let vehicle = await this.prisma.vehicle.findFirst({
       where: { id: dto.vehicleId, driverId, isActive: true },
     });
+
+    if (!vehicle) {
+      vehicle = await this.prisma.vehicle.findFirst({
+        where: { driverId, isActive: true },
+        orderBy: { isDefault: 'desc' },
+      });
+      if (vehicle) {
+        dto.vehicleId = vehicle.id;
+      }
+    }
 
     if (!vehicle) {
       throw new BadRequestException(
@@ -176,17 +186,96 @@ export class TripsService {
   }
 
   /**
-   * Lấy danh sách chuyến của tài xế
+   * Lấy danh sách chuyến của tài xế (bao gồm xe, lộ trình & hành khách đã đặt)
    */
   async findByDriver(driverId: number) {
     return this.prisma.trip.findMany({
       where: { driverId },
       include: {
-        vehicle: { select: { brand: true, model: true, licensePlate: true } },
-        bookings: { select: { id: true, status: true, passengerCount: true } },
+        vehicle: true,
+        routeDetail: true,
+        bookings: {
+          include: {
+            passenger: {
+              select: {
+                id: true,
+                fullname: true,
+                avatarUrl: true,
+                account: { select: { phone: true } },
+              },
+            },
+          },
+          orderBy: { id: 'desc' },
+        },
       },
       orderBy: { departureTime: 'desc' },
     });
+  }
+
+  /**
+   * Lấy các tuyến đường phổ biến từ dữ liệu thực tế trong PostgreSQL
+   */
+  async getPopularRoutes() {
+    const activeTrips = await this.prisma.trip.findMany({
+      where: {
+        status: {
+          in: [
+            TripStatus.OPEN_FOR_BOOKING,
+            TripStatus.PUBLISHED,
+            TripStatus.PARTIALLY_BOOKED,
+          ],
+        },
+      },
+      include: {
+        routeDetail: true,
+      },
+      orderBy: { departureTime: 'asc' },
+      take: 20,
+    });
+
+    const routeMap = new Map<
+      string,
+      {
+        id: string;
+        origin: string;
+        destination: string;
+        priceFrom: number;
+        tripCount: number;
+        duration: string;
+        imageHint: string;
+      }
+    >();
+
+    for (const trip of activeTrips) {
+      const originCity = trip.originAddress.split(',').slice(-1)[0].trim() || trip.originAddress;
+      const destCity = trip.destinationAddress.split(',').slice(-1)[0].trim() || trip.destinationAddress;
+      const key = `${originCity}->${destCity}`;
+      const price = Number(trip.pricePerSeat) || 150000;
+      const durationMin = trip.routeDetail?.totalDurationMin || 150;
+      const hours = Math.max(1, Math.round(durationMin / 60));
+      const existing = routeMap.get(key);
+
+      if (existing) {
+        existing.tripCount += 1;
+        existing.priceFrom = Math.min(existing.priceFrom, price);
+      } else {
+        routeMap.set(key, {
+          id: `route-${trip.id}`,
+          origin: originCity,
+          destination: destCity,
+          priceFrom: price,
+          tripCount: 1,
+          duration: `~${hours}h`,
+          imageHint: destCity.toLowerCase().includes('đà lạt')
+            ? 'mountain'
+            : destCity.toLowerCase().includes('vũng tàu') || destCity.toLowerCase().includes('đà nẵng')
+            ? 'beach'
+            : 'city',
+        });
+      }
+    }
+
+    return Array.from(routeMap.values());
   }
 
   /**

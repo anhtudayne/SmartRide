@@ -39,4 +39,18 @@ export class DriversController {
   getDriverProfile(@CurrentUser('userId') userId: number) {
     return this.driversService.getDriverProfile(userId);
   }
+
+  @Post('wallet/withdraw')
+  @ApiOperation({ summary: 'Rút tiền từ ví tài xế' })
+  @ApiResponse({ status: 201, description: 'Rút tiền thành công' })
+  withdrawWallet(
+    @CurrentUser('userId') userId: number,
+    @Body() body: { amount: number; bankInfo?: string },
+  ) {
+    return this.driversService.withdrawFromWallet(
+      userId,
+      Number(body.amount),
+      body.bankInfo,
+    );
+  }
 }

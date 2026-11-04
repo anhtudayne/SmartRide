@@ -6,7 +6,7 @@
 
 import { create } from 'zustand';
 import type { Notification } from '@/types/notification.types';
-import { mockNotificationService } from '@/services/mockNotificationService';
+import { notificationService } from '@/services/notificationService';
 
 interface NotificationState {
   // State
@@ -33,7 +33,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   fetchNotifications: async () => {
     set({ isLoading: true });
     try {
-      const notifications = await mockNotificationService.getNotifications();
+      const notifications = await notificationService.getNotifications();
       const unreadCount = notifications.filter((n) => !n.isRead).length;
       set({ notifications, unreadCount, isLoading: false });
     } catch {
@@ -43,7 +43,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   /** Mark 1 notification as read */
   markAsRead: async (id: string) => {
-    await mockNotificationService.markAsRead(id);
+    await notificationService.markAsRead(id);
     const notifications = get().notifications.map((n) =>
       n.id === id ? { ...n, isRead: true } : n,
     );
@@ -53,14 +53,14 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   /** Mark all as read */
   markAllRead: async () => {
-    await mockNotificationService.markAllRead();
+    await notificationService.markAllRead();
     const notifications = get().notifications.map((n) => ({ ...n, isRead: true }));
     set({ notifications, unreadCount: 0 });
   },
 
   /** Fetch unread count only (for badge) */
   fetchUnreadCount: async () => {
-    const unreadCount = await mockNotificationService.getUnreadCount();
+    const unreadCount = await notificationService.getUnreadCount();
     set({ unreadCount });
   },
 }));

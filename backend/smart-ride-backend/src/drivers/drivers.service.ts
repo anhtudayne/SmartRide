@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RegisterDriverDto } from './dto/register-driver.dto.js';
-import { Role, VerificationStatus } from '@prisma/client';
+import { Role, VerificationStatus, TransactionType } from '@prisma/client';
 
 @Injectable()
 export class DriversService {
@@ -77,18 +77,34 @@ export class DriversService {
   }
 
   /**
-   * Lấy thông tin tài xế (bao gồm trạng thái xác minh)
+   * Lấy thông tin tài xế (bao gồm trạng thái xác minh, xe, ví & lịch sử giao dịch)
    */
   async getDriverProfile(userId: number) {
     const driver = await this.prisma.driver.findUnique({
       where: { userId },
       include: {
         user: {
-          select: { fullname: true, avatarUrl: true, gender: true },
+          select: {
+            fullname: true,
+            avatarUrl: true,
+            gender: true,
+            createdAt: true,
+            account: { select: { phone: true, email: true } },
+          },
         },
         statistics: true,
-        wallet: true,
-        vehicles: true,
+        wallet: {
+          include: {
+            transactions: {
+              orderBy: { createdAt: 'desc' },
+              take: 30,
+            },
+          },
+        },
+        vehicles: {
+          where: { isActive: true },
+          orderBy: { isDefault: 'desc' },
+        },
         documents: {
           include: { verification: true },
         },
@@ -101,6 +117,53 @@ export class DriversService {
     }
 
     return driver;
+  }
+
+  /**
+   * Rút tiền từ ví tài xế (ghi trực tiếp vào PostgreSQL)
+   */
+  async withdrawFromWallet(userId: number, amount: number, bankInfo?: string) {
+    if (!amount || amount < 50000) {
+      throw new BadRequestException('Số tiền rút tối thiểu là 50.000đ');
+    }
+
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: { wallet: true },
+    });
+
+    if (!driver || !driver.wallet) {
+      throw new NotFoundException('Không tìm thấy ví tài xế');
+    }
+
+    if (Number(driver.wallet.balance) < amount) {
+      throw new BadRequestException('Số dư ví không đủ để thực hiện giao dịch');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const updatedWallet = await tx.driverWallet.update({
+        where: { id: driver.wallet!.id },
+        data: {
+          balance: { decrement: amount },
+        },
+      });
+
+      const transaction = await tx.walletTransaction.create({
+        data: {
+          walletId: driver.wallet!.id,
+          type: TransactionType.PLATFORM_FEE,
+          amount: -amount,
+          balanceAfter: updatedWallet.balance,
+          description: bankInfo || 'Rút tiền về tài khoản ngân hàng liên kết',
+          transactionRef: `WD-${Date.now()}`,
+        },
+      });
+
+      return {
+        wallet: updatedWallet,
+        transaction,
+      };
+    });
   }
 
   /**

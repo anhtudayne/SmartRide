@@ -10,14 +10,14 @@ import {
   UpdatePickupPointDto,
   CancelBookingDto,
 } from './dto/booking.dto.js';
-import { BookingStatus, TripStatus } from '@prisma/client';
+import { BookingStatus, TripStatus, NotificationType, StopType, StopPhase } from '@prisma/client';
 
 @Injectable()
 export class BookingsService {
   constructor(private prisma: PrismaService) {}
 
   /**
-   * UC-05: Đặt chỗ — giữ ghế tạm thời (PENDING), chờ thanh toán
+   * UC-05: Đặt chỗ — xác nhận ngay (Instant Booking / AUTO_ACCEPT) và lưu vào PostgreSQL
    */
   async create(passengerId: number, dto: CreateBookingDto) {
     const trip = await this.prisma.trip.findUnique({
@@ -30,7 +30,10 @@ export class BookingsService {
             },
           },
         },
-        driver: true,
+        driver: {
+          include: { user: true },
+        },
+        vehicle: true,
       },
     });
 
@@ -38,12 +41,13 @@ export class BookingsService {
       throw new NotFoundException('Chuyến đi không tồn tại');
     }
 
-    // Kiểm tra hạn chót nhận đặt chỗ (Cố định 120 phút - T-2h)
+    // Kiểm tra hạn chót nhận đặt chỗ theo cấu hình bookingCutoffMin của chuyến
     const now = new Date();
-    const cutoffTimeMs = 120 * 60 * 1000;
+    const cutoffMin = trip.bookingCutoffMin ?? 60;
+    const cutoffTimeMs = cutoffMin * 60 * 1000;
     if (trip.isFrozen || trip.departureTime.getTime() - now.getTime() < cutoffTimeMs) {
       throw new BadRequestException(
-        'Đã quá thời hạn đặt chỗ (hạn chót nhận khách là 2 giờ trước khi khởi hành)',
+        `Đã quá thời hạn đặt chỗ (hạn chót nhận khách là ${cutoffMin} phút trước khi khởi hành)`,
       );
     }
 
@@ -57,21 +61,22 @@ export class BookingsService {
       );
     }
 
-    // Check available seats
-    const bookedSeats = trip.bookings.reduce(
-      (sum, b) => sum + b.passengerCount,
-      0,
-    );
-    if (bookedSeats + dto.passengerCount > trip.availableSeats) {
+    // Check available seats (availableSeats là số ghế còn trống thực tế của chuyến)
+    if (dto.passengerCount > trip.availableSeats) {
       throw new BadRequestException(
-        `Không đủ ghế trống. Còn ${trip.availableSeats - bookedSeats} ghế`,
+        `Không đủ ghế trống. Còn ${trip.availableSeats} ghế`,
       );
     }
 
-    const totalPrice = Number(trip.pricePerSeat) * dto.passengerCount;
+    const pricePerSeat = Number(trip.pricePerSeat) || 150000;
+    const totalPrice = pricePerSeat * dto.passengerCount;
 
     // Instant Booking: Xác nhận ngay (AUTO_ACCEPT)
     const status = BookingStatus.CONFIRMED;
+    const estPickup = new Date(trip.departureTime.getTime() + 15 * 60 * 1000);
+    const estDropoff =
+      trip.estimatedArrival ??
+      new Date(trip.departureTime.getTime() + 150 * 60 * 1000);
 
     const booking = await this.prisma.booking.create({
       data: {
@@ -85,35 +90,98 @@ export class BookingsService {
         dropoffAddress: dto.dropoffAddress,
         dropoffLat: dto.dropoffLat,
         dropoffLng: dto.dropoffLng,
+        pricePerSeat,
         totalPrice,
+        estimatedPickupTime: estPickup,
+        estimatedDropoffTime: estDropoff,
+        pickupWindowStart: new Date(estPickup.getTime() - 10 * 60 * 1000),
+        pickupWindowEnd: new Date(estPickup.getTime() + 15 * 60 * 1000),
         status,
-        bookedAt: status === BookingStatus.CONFIRMED ? new Date() : null,
+        bookedAt: new Date(),
       },
       include: {
         trip: {
-          select: {
-            originAddress: true,
-            destinationAddress: true,
-            departureTime: true,
-            pricePerSeat: true,
+          include: {
+            vehicle: true,
+            driver: {
+              include: {
+                user: { select: { fullname: true, avatarUrl: true } },
+              },
+            },
           },
+        },
+        passenger: {
+          select: { fullname: true },
         },
       },
     });
 
-    // Update trip status if needed
-    const totalBooked = bookedSeats + dto.passengerCount;
-    if (totalBooked >= trip.availableSeats) {
-      await this.prisma.trip.update({
-        where: { id: dto.tripId },
-        data: { status: TripStatus.FULL },
-      });
-    } else if (totalBooked > 0) {
-      await this.prisma.trip.update({
-        where: { id: dto.tripId },
-        data: { status: TripStatus.PARTIALLY_BOOKED },
-      });
-    }
+    // Thêm điểm dừng đón & trả vào route_stops để lộ trình chuyến đi luôn đồng bộ
+    const stopCount = await this.prisma.routeStop.count({
+      where: { tripId: dto.tripId },
+    });
+    await this.prisma.routeStop.createMany({
+      data: [
+        {
+          tripId: dto.tripId,
+          bookingId: booking.id,
+          stopType: StopType.PICKUP,
+          stopOrder: stopCount + 1,
+          latitude: dto.pickupLat,
+          longitude: dto.pickupLng,
+          address: dto.pickupAddress,
+          phase: StopPhase.PICKUP_ZONE,
+          passengerCount: dto.passengerCount,
+          plannedArrival: estPickup,
+          plannedDeparture: new Date(estPickup.getTime() + 2 * 60 * 1000),
+        },
+        {
+          tripId: dto.tripId,
+          bookingId: booking.id,
+          stopType: StopType.DROPOFF,
+          stopOrder: stopCount + 2,
+          latitude: dto.dropoffLat,
+          longitude: dto.dropoffLng,
+          address: dto.dropoffAddress,
+          phase: StopPhase.DROPOFF_ZONE,
+          passengerCount: dto.passengerCount,
+          plannedArrival: estDropoff,
+        },
+      ],
+    });
+
+    // Giảm số ghế còn trống và cập nhật trạng thái chuyến
+    const remainingSeats = Math.max(0, trip.availableSeats - dto.passengerCount);
+    await this.prisma.trip.update({
+      where: { id: dto.tripId },
+      data: {
+        availableSeats: remainingSeats,
+        status:
+          remainingSeats === 0
+            ? TripStatus.FULL
+            : TripStatus.PARTIALLY_BOOKED,
+      },
+    });
+
+    // Tạo thông báo thật trong PostgreSQL cho Hành khách và Tài xế
+    await this.prisma.notification.createMany({
+      data: [
+        {
+          userId: passengerId,
+          notificationType: NotificationType.BOOKING_CONFIRMED,
+          title: 'Đặt chỗ thành công!',
+          body: `Tài xế ${trip.driver.user.fullname} (${trip.vehicle.brand} ${trip.vehicle.model} • ${trip.vehicle.licensePlate}) sẽ đón bạn tại ${dto.pickupAddress}.`,
+          referenceId: booking.id,
+        },
+        {
+          userId: trip.driver.userId,
+          notificationType: NotificationType.BOOKING_CONFIRMED,
+          title: 'Có hành khách mới đặt chỗ!',
+          body: `${booking.passenger.fullname} vừa đặt ${dto.passengerCount} ghế từ ${dto.pickupAddress} đến ${dto.dropoffAddress}.`,
+          referenceId: booking.id,
+        },
+      ],
+    });
 
     return booking;
   }
@@ -185,11 +253,31 @@ export class BookingsService {
       },
     });
 
-    // Free up seats on the trip
+    // Free up seats on the trip & remove route stops of cancelled booking
+    await this.prisma.routeStop.deleteMany({
+      where: { bookingId },
+    });
+
+    const newAvailableSeats = Math.min(
+      trip.seatsOffered || trip.availableSeats + booking.passengerCount,
+      trip.availableSeats + booking.passengerCount,
+    );
+
+    const remainingActiveBookings = await this.prisma.booking.count({
+      where: {
+        tripId: booking.tripId,
+        status: { in: [BookingStatus.CONFIRMED, BookingStatus.PENDING] },
+      },
+    });
+
     await this.prisma.trip.update({
       where: { id: booking.tripId },
       data: {
-        status: TripStatus.PARTIALLY_BOOKED,
+        availableSeats: newAvailableSeats,
+        status:
+          remainingActiveBookings > 0
+            ? TripStatus.PARTIALLY_BOOKED
+            : TripStatus.OPEN_FOR_BOOKING,
       },
     });
 
@@ -235,14 +323,18 @@ export class BookingsService {
       where: { passengerId },
       include: {
         trip: {
-          select: {
-            originAddress: true,
-            destinationAddress: true,
-            departureTime: true,
-            status: true,
+          include: {
+            vehicle: true,
             driver: {
               include: {
-                user: { select: { fullname: true, avatarUrl: true } },
+                user: {
+                  select: {
+                    fullname: true,
+                    avatarUrl: true,
+                    account: { select: { phone: true } },
+                  },
+                },
+                statistics: true,
               },
             },
           },

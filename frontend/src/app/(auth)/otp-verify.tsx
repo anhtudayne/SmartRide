@@ -45,7 +45,7 @@ import { Colors, BRAND_COLOR, DARK_BG, TEXT_SECONDARY } from '@/constants/colors
 import { FontFamily, FontSize, LineHeight } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Button } from '@/components/common';
-import { mockVerifyOtp, mockResendOtp } from '@/services/mockAuthService';
+import { authService } from '@/services/authService';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { APP_CONFIG } from '@/constants/config';
 
@@ -319,7 +319,7 @@ export default function OtpVerifyScreen() {
       setIsLoading(true);
 
       try {
-        const response = await mockVerifyOtp(phone || '', code);
+        const response = await authService.verifyRegistrationOtp(phone || '', code);
 
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setIsSuccess(true);
@@ -361,7 +361,7 @@ export default function OtpVerifyScreen() {
     if (!canResend) return;
 
     try {
-      await mockResendOtp(phone || '');
+      await authService.resendOtp(phone || '');
       setCountdown(COUNTDOWN_SECONDS);
       setCanResend(false);
       setOtp(Array(OTP_LENGTH).fill(''));

@@ -15,7 +15,10 @@ export class TrackingService {
     this.redis = new Redis({
       host: config.get<string>('REDIS_HOST', 'localhost'),
       port: config.get<number>('REDIS_PORT', 6379),
-      password: config.get<string>('REDIS_PASSWORD'),
+      password: config.get<string>('REDIS_PASSWORD') || undefined,
+    });
+    this.redis.on('error', (err) => {
+      this.logger.warn(`Redis connection issue in TrackingService: ${err.message}`);
     });
   }
 
