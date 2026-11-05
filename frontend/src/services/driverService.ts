@@ -27,6 +27,28 @@ export interface DriverStats {
   joinedDate: string;
 }
 
+export type VerificationStatusType = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export type DocumentTypeEnum =
+  | 'DRIVER_LICENSE'
+  | 'ID_CARD'
+  | 'VEHICLE_REGISTRATION'
+  | 'VEHICLE_INSURANCE'
+  | 'VEHICLE_INSPECTION';
+
+export interface DriverDocumentItem {
+  id: string;
+  driverId?: number;
+  documentType: DocumentTypeEnum;
+  documentNumber: string;
+  imageFrontUrl: string;
+  imageBackUrl: string;
+  expiryDate?: string | null;
+  status: VerificationStatusType;
+  rejectionReason?: string | null;
+  verifiedAt?: string | null;
+}
+
 export interface VehicleInfo {
   id: string;
   brand: string;
@@ -38,10 +60,14 @@ export interface VehicleInfo {
   seats: number;
   seatCapacity: number;
   type: 'SEDAN' | 'SUV' | 'MPV' | 'VAN';
+  vehicleType?: 'CAR_4_SEATS' | 'CAR_7_SEATS' | 'CAR_10_SEATS';
   verified: boolean;
   isActive: boolean;
+  isDefault?: boolean;
   insuranceExpiry: string;
   registrationExpiry: string;
+  verificationStatus: VerificationStatusType;
+  rejectionReason?: string | null;
 }
 
 export type DriverVehicle = VehicleInfo;
@@ -254,6 +280,7 @@ export async function getDriverVehicle(): Promise<VehicleInfo> {
 
   const seats = Number(v.seatCapacity || 7);
   const year = Number(v.manufactureYear || 2024);
+  const verStatus = (v.verification?.status || 'APPROVED') as VerificationStatusType;
 
   return {
     id: String(v.id),
@@ -266,11 +293,100 @@ export async function getDriverVehicle(): Promise<VehicleInfo> {
     seats,
     seatCapacity: seats,
     type: mapVehicleType(v.vehicleType, seats),
-    verified: Boolean(v.isActive ?? true),
+    vehicleType: v.vehicleType || 'CAR_7_SEATS',
+    verified: verStatus === 'APPROVED',
     isActive: Boolean(v.isActive ?? true),
+    isDefault: Boolean(v.isDefault ?? true),
     insuranceExpiry: '2027-12-31',
     registrationExpiry: '2027-06-30',
+    verificationStatus: verStatus,
+    rejectionReason: v.verification?.rejectionReason,
   };
+}
+
+export interface UpdateVehiclePayload {
+  brand?: string;
+  model?: string;
+  licensePlate?: string;
+  color?: string;
+  vehicleType?: 'CAR_4_SEATS' | 'CAR_7_SEATS' | 'CAR_10_SEATS';
+  seatCapacity?: number;
+  manufactureYear?: number;
+  photoFrontUrl?: string;
+  photoBackUrl?: string;
+}
+
+export async function updateDriverVehicle(
+  id: string | number,
+  payload: UpdateVehiclePayload,
+): Promise<VehicleInfo> {
+  const res = await api.patch(`/vehicles/${id}`, payload);
+  const v = res.data?.data ?? res.data;
+  const seats = Number(v.seatCapacity || payload.seatCapacity || 7);
+  const year = Number(v.manufactureYear || payload.manufactureYear || 2024);
+  const verStatus = (v.verification?.status || 'PENDING') as VerificationStatusType;
+
+  return {
+    id: String(v.id),
+    brand: v.brand,
+    model: v.model,
+    year,
+    manufactureYear: year,
+    color: v.color,
+    licensePlate: v.licensePlate,
+    seats,
+    seatCapacity: seats,
+    type: mapVehicleType(v.vehicleType, seats),
+    vehicleType: v.vehicleType,
+    verified: verStatus === 'APPROVED',
+    isActive: Boolean(v.isActive ?? true),
+    isDefault: Boolean(v.isDefault ?? true),
+    insuranceExpiry: '2027-12-31',
+    registrationExpiry: '2027-06-30',
+    verificationStatus: verStatus,
+    rejectionReason: v.verification?.rejectionReason,
+  };
+}
+
+export async function getDriverDocuments(): Promise<DriverDocumentItem[]> {
+  try {
+    const res = await api.get('/drivers/documents');
+    const rawDocs: any[] = Array.isArray(res.data?.data)
+      ? res.data.data
+      : Array.isArray(res.data)
+      ? res.data
+      : [];
+
+    return rawDocs.map((d: any) => ({
+      id: String(d.id),
+      driverId: d.driverId,
+      documentType: d.documentType,
+      documentNumber: d.documentNumber,
+      imageFrontUrl: d.imageFrontUrl,
+      imageBackUrl: d.imageBackUrl,
+      expiryDate: d.expiryDate,
+      status: (d.verification?.status || 'APPROVED') as VerificationStatusType,
+      rejectionReason: d.verification?.rejectionReason,
+      verifiedAt: d.verification?.verifiedAt,
+    }));
+  } catch (err) {
+    console.warn('[driverService] /drivers/documents error, fallback to /drivers/me', err);
+    const profileRes = await api.get('/drivers/me');
+    const driver = profileRes.data?.data ?? profileRes.data;
+    const docs = driver?.documents || [];
+    return docs.map((d: any) => ({
+      id: String(d.id),
+      driverId: d.driverId,
+      documentType: d.documentType,
+      documentNumber: d.documentNumber,
+      imageFrontUrl: d.imageFrontUrl,
+      imageBackUrl: d.imageBackUrl,
+      expiryDate: d.expiryDate,
+      status: (d.verification?.status || 'APPROVED') as VerificationStatusType,
+      rejectionReason: d.verification?.rejectionReason,
+      verifiedAt: d.verification?.verifiedAt,
+    }));
+  }
 }
 
 export async function getDriverTrips(filter?: TripStatus): Promise<DriverTrip[]> {

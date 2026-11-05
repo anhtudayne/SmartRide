@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Delete,
   Body,
   Param,
@@ -15,6 +16,7 @@ import {
 } from '@nestjs/swagger';
 import { VehiclesService } from './vehicles.service.js';
 import { CreateVehicleDto } from './dto/create-vehicle.dto.js';
+import { UpdateVehicleDto } from './dto/update-vehicle.dto.js';
 import { CurrentUser, Roles } from '../common/decorators/index.js';
 import { Role } from '@prisma/client';
 
@@ -50,6 +52,27 @@ export class VehiclesController {
     @CurrentUser('driverId') driverId: number,
   ) {
     return this.vehiclesService.findOne(id, driverId);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Chỉnh sửa thông tin phương tiện' })
+  @ApiResponse({ status: 200, description: 'Cập nhật thành công' })
+  update(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+    @Body() dto: UpdateVehicleDto,
+  ) {
+    return this.vehiclesService.update(id, driverId, dto);
+  }
+
+  @Patch(':id/default')
+  @ApiOperation({ summary: 'Đặt phương tiện làm mặc định' })
+  @ApiResponse({ status: 200, description: 'Đã đặt làm mặc định' })
+  setDefault(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+  ) {
+    return this.vehiclesService.setDefault(id, driverId);
   }
 
   @Delete(':id')

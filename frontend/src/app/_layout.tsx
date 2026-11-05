@@ -57,8 +57,8 @@ function useProtectedRoute() {
     const inAuthGroup = segments[0] === '(auth)';
 
     if (!isAuthenticated && !inAuthGroup) {
-      // Chưa đăng nhập → splash screen
-      router.replace('/(auth)/splash');
+      // Chưa đăng nhập hoặc token hết hạn → chuyển về màn hình Login
+      router.replace('/(auth)/login');
     } else if (isAuthenticated && inAuthGroup) {
       if (role === 'DRIVER') {
         router.replace('/(driver)');

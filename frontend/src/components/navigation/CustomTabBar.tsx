@@ -28,6 +28,7 @@ export interface TabRoute {
   key: string;
   name: string;
   params?: Record<string, any>;
+  state?: any;
 }
 
 export interface CustomTabBarProps {
@@ -61,14 +62,27 @@ export default function CustomTabBar({ state, descriptors, navigation }: CustomT
   const segments = useSegments();
   const pathname = usePathname();
 
-  // Hide tab bar when viewing Trip Detail screen (Requirement R3)
+  // Ẩn thanh Tab Bar khi vào các màn hình con trong (home): search, search-results, trip-detail, booking-confirm
   const isTripDetail = (segments as string[]).includes('trip-detail') || pathname.includes('trip-detail');
+  const isSubScreen =
+    isTripDetail ||
+    (segments as string[]).includes('search') ||
+    (segments as string[]).includes('search-results') ||
+    (segments as string[]).includes('booking-confirm') ||
+    pathname.includes('search') ||
+    pathname.includes('booking-confirm');
+
+  // Kiểm tra route lồng trong tab (home)
+  const currentTabRoute = state.routes[state.index];
+  const nestedState = currentTabRoute?.state;
+  const currentNestedRouteName = nestedState?.routes?.[nestedState.index ?? 0]?.name;
+  const isNestedNotIndex = currentTabRoute?.name === '(home)' && currentNestedRouteName && currentNestedRouteName !== 'index';
 
   // Also check standard React Navigation tabBarStyle: { display: 'none' }
   const currentRoute = state.routes[state.index];
   const isHiddenByOptions = descriptors[currentRoute?.key]?.options?.tabBarStyle?.display === 'none';
 
-  if (isTripDetail || isHiddenByOptions) {
+  if (isSubScreen || isNestedNotIndex || isHiddenByOptions) {
     return null;
   }
 

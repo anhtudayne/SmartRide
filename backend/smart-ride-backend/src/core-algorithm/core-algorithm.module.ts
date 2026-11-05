@@ -6,6 +6,7 @@ import { RoutingModule } from './routing/routing.module.js';
 import { TripPublishModule } from './trip-publish/trip-publish.module.js';
 import { OptimizationModule } from './optimization/optimization.module.js';
 import { TripSearchModule } from './trip-search/trip-search.module.js';
+import { BookingEngineModule } from './booking-engine/booking-engine.module.js';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { TripSearchModule } from './trip-search/trip-search.module.js';
     TripPublishModule,
     OptimizationModule,
     TripSearchModule,
+    BookingEngineModule,
   ],
   exports: [
     SystemConfigModule,
@@ -25,6 +27,7 @@ import { TripSearchModule } from './trip-search/trip-search.module.js';
     TripPublishModule,
     OptimizationModule,
     TripSearchModule,
+    BookingEngineModule,
   ],
 })
 export class CoreAlgorithmModule {}

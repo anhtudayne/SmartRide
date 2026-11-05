@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
 import { BookingsService } from './bookings.service.js';
 import { BookingsController } from './bookings.controller.js';
+import { BookingEngineModule } from '../core-algorithm/booking-engine/booking-engine.module.js';
 
 @Module({
+  imports: [BookingEngineModule],
   controllers: [BookingsController],
   providers: [BookingsService],
   exports: [BookingsService],

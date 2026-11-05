@@ -740,12 +740,12 @@ export default function SearchScreen() {
             <Text style={styles.modalHeaderTitle}>
               {isStepPickup
                 ? 'Bước 1/2: Xác nhận Điểm đón'
-                : 'Bước 2/2: Xác nhận Điểm đến'}
+                : 'Bước 2/2: Xác định Điểm đến'}
             </Text>
             <Text style={styles.modalHeaderSub}>
               {isStepPickup
-                ? 'Kéo bản đồ hoặc chạm để chỉnh thanh ghim vị trí đón'
-                : 'Kéo bản đồ hoặc chạm để chỉnh thanh ghim vị trí trả'}
+                ? 'Kéo bản đồ để đặt thanh ghim màu xanh vào đúng nơi đón'
+                : 'Kéo bản đồ để đặt thanh ghim màu đỏ vào đúng nơi đến'}
             </Text>
           </View>
         </View>
@@ -756,81 +756,22 @@ export default function SearchScreen() {
             ref={confirmMapRef}
             styleURL={VIETMAP_CONFIG.STYLE_URL}
             initialCenter={[
-              pickup.lng || 106.7009,
-              pickup.lat || 10.7769,
+              isStepPickup ? (pickup.lng || 106.7009) : (dropoff.lng || 108.2022),
+              isStepPickup ? (pickup.lat || 10.7769) : (dropoff.lat || 16.0544),
             ]}
             initialZoom={16}
-            markers={confirmMarkers}
-            showCenterPin={!isOverviewMode}
+            markers={[]}
+            showCenterPin={true}
             centerPinColor={isStepPickup ? '#00B37D' : '#EF4444'}
             onCenterChange={handleCenterPinChange}
-            routeCoordinates={
-              pickup.lat !== 0 && dropoff.lat !== 0
-                ? [[pickup.lng, pickup.lat], [dropoff.lng, dropoff.lat]]
-                : []
-            }
+            routeCoordinates={[]}
             routeColor="#00B37D"
             onPressMap={handleMapTapReposition}
           />
-
-          {/* Stepper Controls on Map */}
-          <View style={styles.cameraControlsRow}>
-            <TouchableOpacity
-              style={[
-                styles.cameraBtn,
-                !isOverviewMode && isStepPickup && styles.cameraBtnActive,
-              ]}
-              onPress={() => focusTargetOnMap('pickup')}
-            >
-              <View style={[styles.cameraDot, { backgroundColor: '#00B37D' }]} />
-              <Text
-                style={[
-                  styles.cameraBtnText,
-                  !isOverviewMode && isStepPickup && styles.cameraBtnTextActive,
-                ]}
-              >
-                1. Điểm đón
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.cameraBtn,
-                !isOverviewMode && !isStepPickup && styles.cameraBtnActive,
-              ]}
-              onPress={() => focusTargetOnMap('dropoff')}
-            >
-              <View style={[styles.cameraDot, { backgroundColor: '#EF4444' }]} />
-              <Text
-                style={[
-                  styles.cameraBtnText,
-                  !isOverviewMode && !isStepPickup && styles.cameraBtnTextActive,
-                ]}
-              >
-                2. Điểm đến
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.cameraBtn, isOverviewMode && styles.cameraBtnActive]}
-              onPress={frameRoute}
-            >
-              <Ionicons
-                name="scan-outline"
-                size={14}
-                color={isOverviewMode ? BRAND_COLOR : Colors.neutral[700]}
-              />
-              <Text
-                style={[styles.cameraBtnText, isOverviewMode && styles.cameraBtnTextActive]}
-              >
-                Toàn cảnh
-              </Text>
-            </TouchableOpacity>
-          </View>
         </View>
 
-        {/* Bottom Sequential Confirmation Panel (Cấu trúc View cố định 100% tránh lỗi Fabric recycle view) */}
-        <View style={[styles.confirmBottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+        {/* Bottom Sequential Confirmation Panel */}
+        <View style={[styles.confirmBottomBar, { paddingBottom: Math.max(insets.bottom, 20) }]}>
           <Text style={styles.confirmHintText}>
             {isStepPickup
               ? 'Bước 1/2: Kéo bản đồ để đặt thanh ghim màu xanh vào đúng vị trí đón của bạn'
@@ -838,84 +779,84 @@ export default function SearchScreen() {
           </Text>
 
           <View style={styles.confirmAddressCards}>
-            {/* Pickup Card */}
-            <TouchableOpacity
-              style={[
-                styles.confirmAddressCard,
-                isStepPickup && styles.confirmAddressCardActivePickup,
-              ]}
-              onPress={() => focusTargetOnMap('pickup')}
-              activeOpacity={0.85}
-            >
-              <View style={[styles.confirmCardIconBox, { backgroundColor: '#E6F9F2' }]}>
-                <Ionicons
-                  name={isStepPickup ? 'location' : 'checkmark-circle'}
-                  size={18}
-                  color="#00B37D"
-                />
-              </View>
-              <View style={styles.confirmCardContent}>
-                <View style={styles.confirmCardHeaderRow}>
-                  <Text style={[styles.confirmCardLabel, { color: '#008055' }]}>
-                    {isStepPickup ? 'BƯỚC 1/2: ĐIỂM ĐÓN CỦA BẠN' : 'ĐIỂM ĐÓN (ĐÃ XÁC NHẬN)'}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.confirmCardBadge,
-                      { color: '#008055', backgroundColor: '#E6F9F2' },
-                    ]}
-                  >
-                    {isStepPickup
-                      ? isUpdating
-                        ? 'Đang cập nhật...'
-                        : 'Đang chỉnh ghim'
-                      : 'Chạm để sửa'}
+            {isStepPickup ? (
+              /* Bước 1: CHỈ hiển thị duy nhất card Điểm đón */
+              <View
+                style={[
+                  styles.confirmAddressCard,
+                  styles.confirmAddressCardActivePickup,
+                ]}
+              >
+                <View style={[styles.confirmCardIconBox, { backgroundColor: '#E6F9F2' }]}>
+                  <Ionicons name="location" size={20} color="#00B37D" />
+                </View>
+                <View style={styles.confirmCardContent}>
+                  <View style={styles.confirmCardHeaderRow}>
+                    <Text style={[styles.confirmCardLabel, { color: '#008055' }]}>
+                      VỊ TRÍ ĐIỂM ĐÓN CỦA BẠN
+                    </Text>
+                    <Text
+                      style={[
+                        styles.confirmCardBadge,
+                        { color: '#008055', backgroundColor: '#E6F9F2' },
+                      ]}
+                    >
+                      {isUpdating ? 'Đang cập nhật...' : 'Đang chỉnh ghim'}
+                    </Text>
+                  </View>
+                  <Text style={styles.confirmCardAddress} numberOfLines={2}>
+                    {pickup.address || 'Chưa xác định điểm đón'}
                   </Text>
                 </View>
-                <Text style={styles.confirmCardAddress} numberOfLines={isStepPickup ? 2 : 1}>
-                  {pickup.address || 'Chưa xác định điểm đón'}
-                </Text>
               </View>
-            </TouchableOpacity>
+            ) : (
+              /* Bước 2: Hiển thị tóm tắt điểm đón đã chốt + card Điểm đến */
+              <>
+                <TouchableOpacity
+                  style={styles.confirmedPickupSummary}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    focusTargetOnMap('pickup');
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="checkmark-circle" size={16} color="#00B37D" />
+                  <Text style={styles.confirmedPickupSummaryText} numberOfLines={1}>
+                    Đón tại: <Text style={{ fontFamily: FontFamily.semiBold, color: Colors.neutral[800] }}>{pickup.address}</Text>
+                  </Text>
+                  <Text style={styles.confirmedPickupEditText}>Sửa lại</Text>
+                </TouchableOpacity>
 
-            {/* Dropoff Card */}
-            <TouchableOpacity
-              style={[
-                styles.confirmAddressCard,
-                !isStepPickup && styles.confirmAddressCardActiveDropoff,
-              ]}
-              onPress={() => focusTargetOnMap('dropoff')}
-              activeOpacity={0.85}
-            >
-              <View style={[styles.confirmCardIconBox, { backgroundColor: '#FEE2E2' }]}>
-                <Ionicons name="flag" size={16} color="#EF4444" />
-              </View>
-              <View style={styles.confirmCardContent}>
-                <View style={styles.confirmCardHeaderRow}>
-                  <Text style={[styles.confirmCardLabel, { color: '#EF4444' }]}>
-                    BƯỚC 2/2: ĐIỂM ĐẾN CỦA BẠN
-                  </Text>
-                  <Text
-                    style={[
-                      styles.confirmCardBadge,
-                      {
-                        color: !isStepPickup ? '#DC2626' : Colors.neutral[500],
-                        backgroundColor: !isStepPickup ? '#FEE2E2' : '#F1F5F9',
-                      },
-                    ]}
-                  >
-                    {!isStepPickup
-                      ? isUpdating
-                        ? 'Đang cập nhật...'
-                        : 'Đang chỉnh ghim'
-                      : 'Bước tiếp theo'}
-                  </Text>
+                <View
+                  style={[
+                    styles.confirmAddressCard,
+                    styles.confirmAddressCardActiveDropoff,
+                  ]}
+                >
+                  <View style={[styles.confirmCardIconBox, { backgroundColor: '#FEE2E2' }]}>
+                    <Ionicons name="flag" size={18} color="#EF4444" />
+                  </View>
+                  <View style={styles.confirmCardContent}>
+                    <View style={styles.confirmCardHeaderRow}>
+                      <Text style={[styles.confirmCardLabel, { color: '#EF4444' }]}>
+                        VỊ TRÍ ĐIỂM ĐẾN CỦA BẠN
+                      </Text>
+                      <Text
+                        style={[
+                          styles.confirmCardBadge,
+                          { color: '#DC2626', backgroundColor: '#FEE2E2' },
+                        ]}
+                      >
+                        {isUpdating ? 'Đang cập nhật...' : 'Đang chỉnh ghim'}
+                      </Text>
+                    </View>
+                    <Text style={styles.confirmCardAddress} numberOfLines={2}>
+                      {dropoff.address || 'Chưa xác định điểm đến'}
+                    </Text>
+                  </View>
                 </View>
-                <Text style={styles.confirmCardAddress} numberOfLines={!isStepPickup ? 2 : 1}>
-                  {dropoff.address || 'Chưa xác định điểm đến'}
-                </Text>
-              </View>
-            </TouchableOpacity>
+              </>
+            )}
           </View>
 
           <TouchableOpacity
@@ -937,7 +878,7 @@ export default function SearchScreen() {
               style={styles.confirmSubmitGradient}
             >
               <Text style={styles.confirmSubmitText}>
-                {isStepPickup ? 'Xác nhận Điểm đón • Tiếp tục' : 'Xác nhận tìm chuyến'}
+                {isStepPickup ? 'Xác nhận Điểm đón • Tiếp tục' : 'Xác nhận Điểm đến & Tìm chuyến'}
               </Text>
               <Ionicons
                 name={isStepPickup ? 'arrow-forward' : 'checkmark-circle'}
@@ -1941,6 +1882,30 @@ const styles = StyleSheet.create({
   confirmAddressCards: {
     gap: 8,
     marginBottom: 14,
+  },
+  confirmedPickupSummary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 4,
+    gap: 8,
+  },
+  confirmedPickupSummaryText: {
+    flex: 1,
+    fontSize: 12,
+    fontFamily: FontFamily.regular,
+    color: Colors.neutral[600],
+  },
+  confirmedPickupEditText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+    color: '#008055',
+    textDecorationLine: 'underline',
   },
   confirmAddressCard: {
     flexDirection: 'row',

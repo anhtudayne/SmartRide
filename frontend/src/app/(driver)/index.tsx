@@ -18,6 +18,7 @@ import {
   StyleSheet,
   Switch,
   Image,
+  Alert,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -35,6 +36,7 @@ import {
   NavigationArrow,
   ShieldCheck,
   CaretRight,
+  SignOut,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -55,7 +57,26 @@ import {
 export default function DriverDashboardScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const user = useAuthStore((s) => s.user);
+  const { user, logout } = useAuthStore();
+
+  const handleLogout = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Alert.alert(
+      'Đăng xuất',
+      'Bạn có chắc chắn muốn đăng xuất tài khoản Tài xế?',
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        {
+          text: 'Đăng xuất',
+          style: 'destructive',
+          onPress: async () => {
+            await logout();
+            router.replace('/(auth)/login');
+          },
+        },
+      ],
+    );
+  };
 
   const [isOnline, setIsOnline] = useState(true);
   const [stats, setStats] = useState<DriverStats | null>(null);
@@ -128,6 +149,13 @@ export default function DriverDashboardScreen() {
                   : 'Đang tải xe...'}
               </Text>
             </View>
+            <Pressable
+              onPress={handleLogout}
+              style={styles.driverLogoutBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <SignOut size={20} color="#DC2626" weight="bold" />
+            </Pressable>
           </View>
 
           {/* Online Toggle Switch */}
@@ -344,6 +372,16 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.regular,
     fontSize: FontSize.bodySm,
     color: Colors.neutral[500],
+  },
+  driverLogoutBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   onlinePill: {
     flexDirection: 'row',

@@ -28,4 +28,11 @@ export * from './trip-search/whatif-filter.service.js';
 export * from './trip-search/trip-search.service.js';
 export * from './trip-search/trip-search.controller.js';
 export * from './trip-search/trip-search.module.js';
+export * from './booking-engine/eta-calculator.service.js';
+export * from './booking-engine/booking-engine.service.js';
+export * from './booking-engine/booking-engine.controller.js';
+export * from './booking-engine/booking-engine.module.js';
+export * from './booking-engine/dto/create-booking.dto.js';
+export * from './booking-engine/dto/booking-result.dto.js';
+
 

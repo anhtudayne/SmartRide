@@ -101,6 +101,20 @@ export class TripsController {
     return this.tripsService.findOneForPassenger(id);
   }
 
+  @Get(':id/for-driver')
+  @Roles(Role.DRIVER)
+  @ApiOperation({
+    summary:
+      'Chi tiết chuyến đi cho Tài xế (bao gồm lộ trình 3 pha RouteStop tối ưu & danh sách hành khách)',
+  })
+  @ApiResponse({ status: 200, description: 'Chi tiết chuyến đi 3 pha của tài xế' })
+  findOneForDriver(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+  ) {
+    return this.tripsService.findOneForDriver(id, driverId);
+  }
+
   @Get(':id/dashboard')
   @Roles(Role.DRIVER)
   @ApiOperation({ summary: 'UC-14: Dashboard hiệu suất chuyến' })

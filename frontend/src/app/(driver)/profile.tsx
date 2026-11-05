@@ -1,13 +1,15 @@
 /**
- * SmartRide — Driver Profile Screen (Tài khoản & Phương tiện)
+ * SmartRide — Driver Profile Screen (Tài khoản & Phương tiện & Hồ sơ Giấy tờ động)
  *
  * Màn hình quản lý hồ sơ & cài đặt dành cho Tài xế đối tác:
  * - Khớp nghiệp vụ Class Diagram:
  *   + Driver: rating, totalTrips, acceptance_strategy
- *   + Vehicle: brand, model, license_plate, color, seat_capacity, manufacture_year, is_active
- *   + DriverDocument & VerificationRecord: GPLX B2, Đăng ký xe, Đăng kiểm, Bảo hiểm (Trạng thái APPROVED)
+ *   + Vehicle: brand, model, license_plate, color, seat_capacity, manufacture_year, is_active, verification
+ *   + DriverDocument & VerificationRecord: 100% dữ liệu động từ PostgreSQL
+ * - Cho phép chỉnh sửa thông tin phương tiện (Vehicle Form):
+ *   + Sau khi gửi form, Vehicle lập tức chuyển sang trạng thái "CHỜ DUYỆT" (PENDING)
+ * - Hiển thị động 100% danh sách Giấy tờ lái xe từ DB kèm xem ảnh chụp mặt trước/sau
  * - Chuyển đổi nhanh sang chế độ Hành khách (Passenger Mode)
- * - Cài đặt ứng dụng: Bản đồ điều hướng, nhận thông báo cuốc
  * - Hỗ trợ đối tác & Đăng xuất
  */
 
@@ -21,6 +23,11 @@ import {
   Image,
   Switch,
   Alert,
+  Modal,
+  TextInput,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -30,18 +37,20 @@ import {
   Car,
   ShieldCheck,
   Star,
-  IdentificationBadge,
   FileText,
   ArrowsLeftRight,
   Headset,
   SignOut,
   CaretRight,
-  MapPin,
-  Bell,
   Gear,
   CheckCircle,
   Clock,
   Sparkle,
+  PencilSimpleLine,
+  X,
+  XCircle,
+  WarningCircle,
+  Image as ImageIcon,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -53,9 +62,16 @@ import { useAuthStore } from '@/stores/useAuthStore';
 import {
   getDriverVehicle,
   getDriverStats,
+  getDriverDocuments,
+  updateDriverVehicle,
   type DriverVehicle,
   type DriverStats,
+  type DriverDocumentItem,
+  type DocumentTypeEnum,
 } from '@/services/driverService';
+
+const POPULAR_BRANDS = ['Toyota', 'Hyundai', 'Ford', 'Mitsubishi', 'Kia', 'VinFast', 'Honda'];
+const SEAT_OPTIONS = [4, 7, 10, 16];
 
 export default function DriverProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -64,14 +80,33 @@ export default function DriverProfileScreen() {
 
   const [vehicle, setVehicle] = useState<DriverVehicle | null>(null);
   const [stats, setStats] = useState<DriverStats | null>(null);
+  const [documents, setDocuments] = useState<DriverDocumentItem[]>([]);
   const [autoAccept, setAutoAccept] = useState(true);
   const [soundAlerts, setSoundAlerts] = useState(true);
 
+  // Edit Vehicle Modal State
+  const [isEditVehicleModalVisible, setIsEditVehicleModalVisible] = useState(false);
+  const [editBrand, setEditBrand] = useState('');
+  const [editModel, setEditModel] = useState('');
+  const [editLicensePlate, setEditLicensePlate] = useState('');
+  const [editColor, setEditColor] = useState('');
+  const [editSeatCapacity, setEditSeatCapacity] = useState(7);
+  const [editManufactureYear, setEditManufactureYear] = useState('2024');
+  const [isSavingVehicle, setIsSavingVehicle] = useState(false);
+
+  // Document Detail Preview Modal State
+  const [selectedDoc, setSelectedDoc] = useState<DriverDocumentItem | null>(null);
+
   const loadData = useCallback(async () => {
     try {
-      const [v, s] = await Promise.all([getDriverVehicle(), getDriverStats()]);
+      const [v, s, docs] = await Promise.all([
+        getDriverVehicle(),
+        getDriverStats(),
+        getDriverDocuments(),
+      ]);
       setVehicle(v);
       setStats(s);
+      setDocuments(docs);
     } catch (err) {
       console.error('[DriverProfile] Error loading data:', err);
     }
@@ -82,6 +117,86 @@ export default function DriverProfileScreen() {
       loadData();
     }, [loadData]),
   );
+
+  // Open Edit Vehicle Form & Prefill
+  const handleOpenEditVehicle = () => {
+    if (!vehicle) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setEditBrand(vehicle.brand || '');
+    setEditModel(vehicle.model || '');
+    setEditLicensePlate(vehicle.licensePlate || '');
+    setEditColor(vehicle.color || 'Trắng');
+    setEditSeatCapacity(vehicle.seatCapacity || 7);
+    setEditManufactureYear(String(vehicle.manufactureYear || 2024));
+    setIsEditVehicleModalVisible(true);
+  };
+
+  // Submit Vehicle Edit Form
+  const handleSubmitEditVehicle = async () => {
+    if (!editBrand.trim()) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập hãng xe (ví dụ: Toyota, Hyundai...)');
+      return;
+    }
+    if (!editModel.trim()) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập dòng xe / model (ví dụ: Innova Cross, Xpander...)');
+      return;
+    }
+    if (!editLicensePlate.trim()) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập biển số xe (ví dụ: 76A-123.45)');
+      return;
+    }
+
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+
+    Alert.alert(
+      'Xác nhận gửi thông tin xe',
+      'Sau khi gửi, thông tin xe sẽ chuyển sang trạng thái "Chờ duyệt" để Ban Quản Trị SmartRide kiểm duyệt hồ sơ. Bạn có muốn tiếp tục?',
+      [
+        { text: 'Hủy', style: 'cancel' },
+        {
+          text: 'Gửi kiểm duyệt',
+          style: 'default',
+          onPress: async () => {
+            if (!vehicle) return;
+            try {
+              setIsSavingVehicle(true);
+              const yearNum = parseInt(editManufactureYear, 10) || 2024;
+              let vType: 'CAR_4_SEATS' | 'CAR_7_SEATS' | 'CAR_10_SEATS' = 'CAR_7_SEATS';
+              if (editSeatCapacity <= 4) vType = 'CAR_4_SEATS';
+              else if (editSeatCapacity >= 10) vType = 'CAR_10_SEATS';
+
+              const updated = await updateDriverVehicle(vehicle.id, {
+                brand: editBrand.trim(),
+                model: editModel.trim(),
+                licensePlate: editLicensePlate.trim().toUpperCase(),
+                color: editColor.trim() || 'Trắng',
+                seatCapacity: editSeatCapacity,
+                manufactureYear: yearNum,
+                vehicleType: vType,
+              });
+
+              setVehicle(updated);
+              setIsEditVehicleModalVisible(false);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              Toast.show({
+                type: 'success',
+                text1: 'Đã gửi thông tin xe thành công',
+                text2: 'Phương tiện của bạn đã chuyển sang trạng thái "Chờ duyệt".',
+              });
+            } catch (err: any) {
+              console.error('[DriverProfile] Update vehicle failed:', err);
+              Alert.alert(
+                'Lỗi cập nhật',
+                err.response?.data?.message || err.message || 'Không thể lưu thông tin xe',
+              );
+            } finally {
+              setIsSavingVehicle(false);
+            }
+          },
+        },
+      ],
+    );
+  };
 
   const handleSwitchToPassenger = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -97,7 +212,7 @@ export default function DriverProfileScreen() {
             router.replace('/(passenger)/(home)' as any);
           },
         },
-      ]
+      ],
     );
   };
 
@@ -121,6 +236,41 @@ export default function DriverProfileScreen() {
     ]);
   };
 
+  // Helper format Document Type to Vietnamese label
+  const getDocumentLabel = (type: DocumentTypeEnum): string => {
+    switch (type) {
+      case 'DRIVER_LICENSE':
+        return 'Giấy phép lái xe (GPLX)';
+      case 'VEHICLE_REGISTRATION':
+        return 'Đăng ký xe (Cà vẹt)';
+      case 'VEHICLE_INSURANCE':
+        return 'Bảo hiểm dân sự bắt buộc';
+      case 'VEHICLE_INSPECTION':
+        return 'Giấy chứng nhận đăng kiểm';
+      case 'ID_CARD':
+        return 'Căn cước công dân (CCCD)';
+      default:
+        return 'Hồ sơ pháp lý';
+    }
+  };
+
+  // Helper format Date
+  const formatDateVN = (dateStr?: string | null): string => {
+    if (!dateStr) return 'Không thời hạn';
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return dateStr;
+      const day = d.getDate().toString().padStart(2, '0');
+      const month = (d.getMonth() + 1).toString().padStart(2, '0');
+      const year = d.getFullYear();
+      return `${day}/${month}/${year}`;
+    } catch {
+      return dateStr;
+    }
+  };
+
+  const approvedDocsCount = documents.filter((d) => d.status === 'APPROVED').length;
+
   return (
     <View style={styles.container}>
       {/* ─── Ambient Aura Gradient Header ─── */}
@@ -131,7 +281,7 @@ export default function DriverProfileScreen() {
         <View style={styles.headerContent}>
           <View>
             <Text style={styles.headerTitle}>Hồ sơ tài xế</Text>
-            <Text style={styles.headerSubtitle}>Thông tin đối tác & xe đăng ký</Text>
+            <Text style={styles.headerSubtitle}>Thông tin đối tác, xe & giấy tờ lái xe</Text>
           </View>
           <View style={styles.partnerBadge}>
             <Sparkle size={14} color={BRAND_COLOR} weight="fill" />
@@ -166,16 +316,16 @@ export default function DriverProfileScreen() {
             {/* Info */}
             <View style={styles.profileTextInfo}>
               <View style={styles.nameRow}>
-                <Text style={styles.driverName}>{user?.fullname || 'Nguyễn Văn Tài'}</Text>
+                <Text style={styles.driverName}>{user?.fullname || 'Phạm Minh Đức'}</Text>
               </View>
-              <Text style={styles.driverPhone}>{user?.account?.phone || '0987 654 321'}</Text>
+              <Text style={styles.driverPhone}>{user?.account?.phone || '0904444444'}</Text>
               <View style={styles.ratingBadgeRow}>
                 <View style={styles.ratingPill}>
                   <Star size={13} color="#F59E0B" weight="fill" />
                   <Text style={styles.ratingScore}>{stats?.rating || 4.95}</Text>
                 </View>
-                <Text style={styles.ratingCount}>• 128 đánh giá</Text>
-                <Text style={styles.completionBadge}>• Hoàn thành {stats?.completionRate || 98.5}%</Text>
+                <Text style={styles.ratingCount}>• {stats?.totalReviews || 98} đánh giá</Text>
+                <Text style={styles.completionBadge}>• Hoàn thành {stats?.completionRate || 98}%</Text>
               </View>
             </View>
           </View>
@@ -204,15 +354,39 @@ export default function DriverProfileScreen() {
               <Car size={20} color={BRAND_COLOR} weight="fill" />
               <Text style={styles.sectionTitle}>Phương tiện đã đăng ký</Text>
             </View>
-            <View style={styles.statusChip}>
-              <View style={styles.statusDot} />
-              <Text style={styles.statusChipText}>Đang hoạt động</Text>
-            </View>
+
+            {/* Status Chip */}
+            {vehicle?.verificationStatus === 'PENDING' ? (
+              <View style={styles.statusChipPending}>
+                <Clock size={12} color="#D97706" weight="bold" />
+                <Text style={styles.statusChipTextPending}>Chờ duyệt</Text>
+              </View>
+            ) : vehicle?.verificationStatus === 'REJECTED' ? (
+              <View style={styles.statusChipRejected}>
+                <XCircle size={12} color={Colors.error.main} weight="bold" />
+                <Text style={styles.statusChipTextRejected}>Bị từ chối</Text>
+              </View>
+            ) : (
+              <View style={styles.statusChip}>
+                <View style={styles.statusDot} />
+                <Text style={styles.statusChipText}>Đã duyệt • Đang hoạt động</Text>
+              </View>
+            )}
           </View>
+
+          {/* Pending Notice Banner if Vehicle was updated */}
+          {vehicle?.verificationStatus === 'PENDING' && (
+            <View style={styles.vehiclePendingNotice}>
+              <WarningCircle size={18} color="#D97706" weight="fill" />
+              <Text style={styles.vehiclePendingNoticeText}>
+                Thông tin xe đã được cập nhật và đang chờ Ban Quản Trị SmartRide kiểm duyệt hồ sơ.
+              </Text>
+            </View>
+          )}
 
           <View style={styles.vehicleDetailsBox}>
             <View style={styles.vehicleMainRow}>
-              <View>
+              <View style={{ flex: 1, paddingRight: Spacing.sm }}>
                 <Text style={styles.vehicleModelName}>
                   {vehicle
                     ? `${vehicle.brand} ${vehicle.model}`
@@ -231,55 +405,99 @@ export default function DriverProfileScreen() {
                 </Text>
               </View>
             </View>
+
+            {/* Action Row: Edit Vehicle Button */}
+            <View style={styles.vehicleActionDivider} />
+            <Pressable
+              onPress={handleOpenEditVehicle}
+              style={({ pressed }) => [
+                styles.editVehicleBtn,
+                pressed && { opacity: 0.8, backgroundColor: Colors.primary[100] },
+              ]}
+            >
+              <PencilSimpleLine size={16} color={BRAND_COLOR} weight="bold" />
+              <Text style={styles.editVehicleBtnText}>Chỉnh sửa thông tin xe</Text>
+            </Pressable>
           </View>
         </Animated.View>
 
-        {/* ─── Driver Documents & Verification (Class Diagram: DriverDocument) ─── */}
+        {/* ─── Driver Documents & Verification (Class Diagram: DriverDocument) 100% Dynamic ─── */}
         <Animated.View entering={FadeInDown.duration(400).delay(200)} style={styles.sectionCard}>
           <View style={styles.sectionHeaderRow}>
             <View style={styles.sectionTitleRow}>
               <ShieldCheck size={20} color={BRAND_COLOR} weight="fill" />
               <Text style={styles.sectionTitle}>Hồ sơ & Giấy tờ lái xe</Text>
             </View>
-            <Text style={styles.verifiedAllTag}>4/4 Đã duyệt ✓</Text>
+            <Text style={styles.verifiedAllTag}>
+              {approvedDocsCount}/{documents.length || 4} Đã duyệt ✓
+            </Text>
           </View>
 
           <View style={styles.docList}>
-            {[
-              {
-                title: 'Giấy phép lái xe (GPLX B2)',
-                sub: 'Số: 790182948210 • HSD: 12/2028',
-                status: 'APPROVED',
-              },
-              {
-                title: 'Đăng ký xe (Cà vẹt)',
-                sub: `Biển số: ${vehicle?.licensePlate || user?.driver?.vehicles?.[0]?.licensePlate || '76A-123.45'} • Chính chủ`,
-                status: 'APPROVED',
-              },
-              {
-                title: 'Bảo hiểm dân sự bắt buộc',
-                sub: 'Bảo hiểm PVI • HSD: 09/2027',
-                status: 'APPROVED',
-              },
-              {
-                title: 'Giấy chứng nhận đăng kiểm',
-                sub: 'Kinh doanh vận tải • HSD: 06/2026',
-                status: 'APPROVED',
-              },
-            ].map((doc, idx) => (
-              <View key={idx} style={styles.docRow}>
-                <View style={styles.docIconBox}>
-                  <FileText size={18} color={Colors.neutral[700]} weight="bold" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.docTitle}>{doc.title}</Text>
-                  <Text style={styles.docSub}>{doc.sub}</Text>
-                </View>
-                <View style={styles.docBadge}>
-                  <Text style={styles.docBadgeText}>Đã xác minh</Text>
-                </View>
+            {documents.length > 0 ? (
+              documents.map((doc) => {
+                const isApproved = doc.status === 'APPROVED';
+                const isPending = doc.status === 'PENDING';
+
+                return (
+                  <Pressable
+                    key={doc.id}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSelectedDoc(doc);
+                    }}
+                    style={({ pressed }) => [styles.docRow, pressed && { opacity: 0.75 }]}
+                  >
+                    <View
+                      style={[
+                        styles.docIconBox,
+                        isApproved && { backgroundColor: Colors.primary[50] },
+                        isPending && { backgroundColor: '#FEF3C7' },
+                      ]}
+                    >
+                      <FileText
+                        size={18}
+                        color={isApproved ? BRAND_COLOR : isPending ? '#D97706' : Colors.neutral[700]}
+                        weight="bold"
+                      />
+                    </View>
+
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.docTitle}>{getDocumentLabel(doc.documentType)}</Text>
+                      <Text style={styles.docSub}>
+                        Số: {doc.documentNumber} • {doc.expiryDate ? `HSD: ${formatDateVN(doc.expiryDate)}` : 'Không thời hạn'}
+                      </Text>
+                    </View>
+
+                    {isApproved ? (
+                      <View style={styles.docBadgeApproved}>
+                        <CheckCircle size={12} color={BRAND_COLOR} weight="fill" />
+                        <Text style={styles.docBadgeTextApproved}>Đã duyệt</Text>
+                      </View>
+                    ) : isPending ? (
+                      <View style={styles.docBadgePending}>
+                        <Clock size={12} color="#D97706" weight="fill" />
+                        <Text style={styles.docBadgeTextPending}>Chờ duyệt</Text>
+                      </View>
+                    ) : (
+                      <View style={styles.docBadgeRejected}>
+                        <XCircle size={12} color={Colors.error.main} weight="fill" />
+                        <Text style={styles.docBadgeTextRejected}>Từ chối</Text>
+                      </View>
+                    )}
+
+                    <CaretRight size={14} color={Colors.neutral[400]} />
+                  </Pressable>
+                );
+              })
+            ) : (
+              <View style={{ paddingVertical: 12, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={BRAND_COLOR} />
+                <Text style={{ fontSize: 12, color: Colors.neutral[500], marginTop: 6 }}>
+                  Đang tải hồ sơ giấy tờ từ máy chủ...
+                </Text>
               </View>
-            ))}
+            )}
           </View>
         </Animated.View>
 
@@ -368,6 +586,324 @@ export default function DriverProfileScreen() {
         {/* App Version */}
         <Text style={styles.versionText}>SmartRide Driver v2.4.0 • Build 2026.10</Text>
       </ScrollView>
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ─── MODAL: CHỈNH SỬA THÔNG TIN PHƯƠNG TIỆN (VEHICLE FORM) ─── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      <Modal
+        visible={isEditVehicleModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => !isSavingVehicle && setIsEditVehicleModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalBackdrop}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => !isSavingVehicle && setIsEditVehicleModalVisible(false)}
+            />
+          </View>
+
+          <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            {/* Modal Header */}
+            <View style={styles.modalHeaderRow}>
+              <View>
+                <Text style={styles.modalTitle}>Chỉnh sửa phương tiện</Text>
+                <Text style={styles.modalSubtitle}>Cập nhật thông tin xe & gửi duyệt lại</Text>
+              </View>
+              <Pressable
+                onPress={() => !isSavingVehicle && setIsEditVehicleModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} weight="bold" />
+              </Pressable>
+            </View>
+
+            {/* Warning Box Requirement */}
+            <View style={styles.modalWarningBox}>
+              <WarningCircle size={18} color="#D97706" weight="fill" />
+              <Text style={styles.modalWarningText}>
+                Lưu ý: Sau khi gửi form, phương tiện sẽ chuyển sang trạng thái{' '}
+                <Text style={{ fontFamily: FontFamily.bold, color: '#B45309' }}>"Chờ duyệt"</Text> để
+                Ban Quản Trị SmartRide xác thực biển số và hồ sơ xe.
+              </Text>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.formScrollContent}
+            >
+              {/* Field: Hãng xe */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Hãng xe <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <TextInput
+                  value={editBrand}
+                  onChangeText={setEditBrand}
+                  placeholder="Ví dụ: Toyota, Hyundai, Ford..."
+                  placeholderTextColor={Colors.neutral[400]}
+                  style={styles.formInput}
+                />
+                {/* Popular Brand Pills */}
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow}>
+                  {POPULAR_BRANDS.map((b) => (
+                    <Pressable
+                      key={b}
+                      onPress={() => setEditBrand(b)}
+                      style={[styles.brandPill, editBrand === b && styles.brandPillActive]}
+                    >
+                      <Text
+                        style={[
+                          styles.brandPillText,
+                          editBrand === b && styles.brandPillTextActive,
+                        ]}
+                      >
+                        {b}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+
+              {/* Field: Dòng xe / Model */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Dòng xe / Model <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <TextInput
+                  value={editModel}
+                  onChangeText={setEditModel}
+                  placeholder="Ví dụ: Innova Cross, Xpander, SantaFe..."
+                  placeholderTextColor={Colors.neutral[400]}
+                  style={styles.formInput}
+                />
+              </View>
+
+              {/* Field: Biển số xe */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Biển số xe <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <TextInput
+                  value={editLicensePlate}
+                  onChangeText={(val) => setEditLicensePlate(val.toUpperCase())}
+                  placeholder="Ví dụ: 76A-123.45"
+                  placeholderTextColor={Colors.neutral[400]}
+                  autoCapitalize="characters"
+                  style={[styles.formInput, { letterSpacing: 1, fontFamily: FontFamily.bold }]}
+                />
+              </View>
+
+              {/* Field: Màu sắc xe & Năm sản xuất (2 cột) */}
+              <View style={styles.formRow}>
+                <View style={[styles.formGroup, { flex: 1 }]}>
+                  <Text style={styles.formLabel}>Màu sắc</Text>
+                  <TextInput
+                    value={editColor}
+                    onChangeText={setEditColor}
+                    placeholder="Trắng, Đen, Bạc..."
+                    placeholderTextColor={Colors.neutral[400]}
+                    style={styles.formInput}
+                  />
+                </View>
+
+                <View style={[styles.formGroup, { flex: 1 }]}>
+                  <Text style={styles.formLabel}>Năm sản xuất</Text>
+                  <TextInput
+                    value={editManufactureYear}
+                    onChangeText={setEditManufactureYear}
+                    placeholder="2024"
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    placeholderTextColor={Colors.neutral[400]}
+                    style={styles.formInput}
+                  />
+                </View>
+              </View>
+
+              {/* Field: Số chỗ ngồi */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>Số chỗ ngồi đăng ký</Text>
+                <View style={styles.seatOptionsRow}>
+                  {SEAT_OPTIONS.map((seats) => {
+                    const isSelected = editSeatCapacity === seats;
+                    return (
+                      <Pressable
+                        key={seats}
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                          setEditSeatCapacity(seats);
+                        }}
+                        style={[styles.seatOptionBox, isSelected && styles.seatOptionBoxActive]}
+                      >
+                        <Car
+                          size={18}
+                          color={isSelected ? BRAND_COLOR : Colors.neutral[500]}
+                          weight={isSelected ? 'fill' : 'regular'}
+                        />
+                        <Text
+                          style={[
+                            styles.seatOptionText,
+                            isSelected && styles.seatOptionTextActive,
+                          ]}
+                        >
+                          {seats} chỗ
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            </ScrollView>
+
+            {/* Modal Actions */}
+            <View style={styles.modalActionRow}>
+              <Pressable
+                onPress={() => !isSavingVehicle && setIsEditVehicleModalVisible(false)}
+                disabled={isSavingVehicle}
+                style={styles.modalCancelBtn}
+              >
+                <Text style={styles.modalCancelBtnText}>Hủy bỏ</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleSubmitEditVehicle}
+                disabled={isSavingVehicle}
+                style={[styles.modalSubmitBtn, isSavingVehicle && { opacity: 0.7 }]}
+              >
+                {isSavingVehicle ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalSubmitBtnText}>Lưu & Gửi kiểm duyệt</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ─── MODAL: XEM CHI TIẾT & ẢNH GIẤY TỜ LÁI XE (DOCUMENT PREVIEW) ─── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      <Modal
+        visible={selectedDoc !== null}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => setSelectedDoc(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <Pressable style={styles.modalBackdrop} onPress={() => setSelectedDoc(null)} />
+
+          <View style={[styles.docPreviewSheet, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+            {/* Header */}
+            <View style={styles.modalHeaderRow}>
+              <View style={{ flex: 1, paddingRight: Spacing.sm }}>
+                <Text style={styles.modalTitle}>
+                  {selectedDoc ? getDocumentLabel(selectedDoc.documentType) : ''}
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  Số hiệu: <Text style={{ fontFamily: FontFamily.bold, color: Colors.neutral[900] }}>{selectedDoc?.documentNumber}</Text>
+                </Text>
+              </View>
+              <Pressable onPress={() => setSelectedDoc(null)} style={styles.modalCloseBtn}>
+                <X size={20} color={Colors.neutral[600]} weight="bold" />
+              </Pressable>
+            </View>
+
+            {/* Document Status Tag */}
+            <View style={styles.docDetailStatusRow}>
+              {selectedDoc?.status === 'APPROVED' ? (
+                <View style={styles.docBadgeApprovedLarge}>
+                  <CheckCircle size={16} color={BRAND_COLOR} weight="fill" />
+                  <Text style={styles.docBadgeTextApprovedLarge}>
+                    Đã được Quản trị viên duyệt xác thực
+                  </Text>
+                </View>
+              ) : selectedDoc?.status === 'PENDING' ? (
+                <View style={styles.docBadgePendingLarge}>
+                  <Clock size={16} color="#D97706" weight="fill" />
+                  <Text style={styles.docBadgeTextPendingLarge}>Đang chờ duyệt</Text>
+                </View>
+              ) : (
+                <View style={styles.docBadgeRejectedLarge}>
+                  <XCircle size={16} color={Colors.error.main} weight="fill" />
+                  <Text style={styles.docBadgeTextRejectedLarge}>Bị từ chối phê duyệt</Text>
+                </View>
+              )}
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 16 }}>
+              {/* Photo Front */}
+              <View>
+                <View style={styles.photoHeaderRow}>
+                  <ImageIcon size={16} color={Colors.neutral[700]} weight="bold" />
+                  <Text style={styles.photoHeaderTitle}>Ảnh chụp mặt trước</Text>
+                </View>
+                <View style={styles.docPhotoBox}>
+                  {selectedDoc?.imageFrontUrl ? (
+                    <Image
+                      source={{ uri: selectedDoc.imageFrontUrl }}
+                      style={styles.docImage}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={styles.noPhotoBox}>
+                      <Text style={styles.noPhotoText}>Chưa có ảnh mặt trước</Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+
+              {/* Photo Back */}
+              <View>
+                <View style={styles.photoHeaderRow}>
+                  <ImageIcon size={16} color={Colors.neutral[700]} weight="bold" />
+                  <Text style={styles.photoHeaderTitle}>Ảnh chụp mặt sau</Text>
+                </View>
+                <View style={styles.docPhotoBox}>
+                  {selectedDoc?.imageBackUrl ? (
+                    <Image
+                      source={{ uri: selectedDoc.imageBackUrl }}
+                      style={styles.docImage}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={styles.noPhotoBox}>
+                      <Text style={styles.noPhotoText}>Chưa có ảnh mặt sau</Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+
+              {/* Extra Info */}
+              <View style={styles.docMetaBox}>
+                <View style={styles.docMetaRow}>
+                  <Text style={styles.docMetaLabel}>Hạn sử dụng giấy tờ:</Text>
+                  <Text style={styles.docMetaValue}>
+                    {selectedDoc ? formatDateVN(selectedDoc.expiryDate) : '---'}
+                  </Text>
+                </View>
+                {selectedDoc?.verifiedAt && (
+                  <View style={styles.docMetaRow}>
+                    <Text style={styles.docMetaLabel}>Ngày duyệt:</Text>
+                    <Text style={styles.docMetaValue}>
+                      {formatDateVN(selectedDoc.verifiedAt)}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </ScrollView>
+
+            <Pressable onPress={() => setSelectedDoc(null)} style={styles.docCloseFullBtn}>
+              <Text style={styles.docCloseFullBtnText}>Đóng</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -421,7 +957,7 @@ const styles = StyleSheet.create({
   },
   profileCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg, // 16px natural radius
+    borderRadius: Radius.lg,
     padding: Spacing.base,
     borderWidth: 1,
     borderColor: Colors.neutral[200],
@@ -587,6 +1123,56 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: BRAND_COLOR,
   },
+  statusChipPending: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  statusChipTextPending: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: '#B45309',
+  },
+  statusChipRejected: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  statusChipTextRejected: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: Colors.error.main,
+  },
+  vehiclePendingNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    borderRadius: Radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    marginBottom: Spacing.sm,
+  },
+  vehiclePendingNoticeText: {
+    flex: 1,
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: '#92400E',
+    lineHeight: 16,
+  },
   verifiedAllTag: {
     fontFamily: FontFamily.bold,
     fontSize: FontSize.xs,
@@ -629,14 +1215,37 @@ const styles = StyleSheet.create({
     color: Colors.neutral[900],
     letterSpacing: 1,
   },
+  vehicleActionDivider: {
+    height: 1,
+    backgroundColor: Colors.neutral[200],
+    marginVertical: Spacing.sm,
+  },
+  editVehicleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.primary[50],
+    borderRadius: Radius.sm,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: Colors.primary[200],
+  },
+  editVehicleBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: BRAND_COLOR,
+  },
   docList: {
-    gap: Spacing.sm,
+    gap: Spacing.xs,
   },
   docRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.neutral[100],
   },
   docIconBox: {
     width: 36,
@@ -657,16 +1266,47 @@ const styles = StyleSheet.create({
     color: Colors.neutral[500],
     marginTop: 2,
   },
-  docBadge: {
+  docBadgeApproved: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     backgroundColor: Colors.primary[50],
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: Radius.full,
   },
-  docBadgeText: {
+  docBadgeTextApproved: {
     fontFamily: FontFamily.bold,
     fontSize: 10,
     color: BRAND_COLOR,
+  },
+  docBadgePending: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  docBadgeTextPending: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: '#B45309',
+  },
+  docBadgeRejected: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  docBadgeTextRejected: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: Colors.error.main,
   },
   settingRow: {
     flexDirection: 'row',
@@ -744,5 +1384,311 @@ const styles = StyleSheet.create({
     color: Colors.neutral[400],
     textAlign: 'center',
     marginTop: Spacing.sm,
+  },
+
+  // ── Modal Styles ──
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+  },
+  modalSheetContainer: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '90%',
+    paddingHorizontal: Spacing.xl,
+    paddingTop: Spacing.lg,
+    ...Shadows.lg,
+  },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: Spacing.sm,
+  },
+  modalTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.lg,
+    color: Colors.neutral[900],
+  },
+  modalSubtitle: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalWarningBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    borderRadius: Radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    marginVertical: Spacing.sm,
+  },
+  modalWarningText: {
+    flex: 1,
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: '#92400E',
+    lineHeight: 16,
+  },
+  formScrollContent: {
+    paddingVertical: Spacing.sm,
+    gap: 12,
+  },
+  formGroup: {
+    gap: 4,
+  },
+  formRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  formLabel: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[700],
+  },
+  formInput: {
+    backgroundColor: Colors.neutral[50],
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    borderRadius: Radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[900],
+  },
+  pillRow: {
+    marginTop: 4,
+  },
+  brandPill: {
+    backgroundColor: Colors.neutral[100],
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+    marginRight: 6,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  brandPillActive: {
+    backgroundColor: Colors.primary[50],
+    borderColor: BRAND_COLOR,
+  },
+  brandPillText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: Colors.neutral[700],
+  },
+  brandPillTextActive: {
+    color: BRAND_COLOR,
+    fontFamily: FontFamily.bold,
+  },
+  seatOptionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  seatOptionBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    backgroundColor: Colors.neutral[50],
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    borderRadius: Radius.md,
+    paddingVertical: 10,
+  },
+  seatOptionBoxActive: {
+    backgroundColor: Colors.primary[50],
+    borderColor: BRAND_COLOR,
+  },
+  seatOptionText: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[700],
+  },
+  seatOptionTextActive: {
+    fontFamily: FontFamily.bold,
+    color: BRAND_COLOR,
+  },
+  modalActionRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: Spacing.md,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[700],
+  },
+  modalSubmitBtn: {
+    flex: 2,
+    paddingVertical: 13,
+    borderRadius: Radius.md,
+    backgroundColor: BRAND_COLOR,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSubmitBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: '#FFFFFF',
+  },
+
+  // ── Document Preview Sheet ──
+  docPreviewSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '92%',
+    paddingHorizontal: Spacing.xl,
+    paddingTop: Spacing.lg,
+    ...Shadows.lg,
+  },
+  docDetailStatusRow: {
+    marginVertical: 10,
+  },
+  docBadgeApprovedLarge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Colors.primary[50],
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Colors.primary[200],
+  },
+  docBadgeTextApprovedLarge: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: BRAND_COLOR,
+  },
+  docBadgePendingLarge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  docBadgeTextPendingLarge: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: '#B45309',
+  },
+  docBadgeRejectedLarge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  docBadgeTextRejectedLarge: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: Colors.error.main,
+  },
+  photoHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 6,
+  },
+  photoHeaderTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[800],
+  },
+  docPhotoBox: {
+    width: '100%',
+    height: 180,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.neutral[100],
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+  },
+  docImage: {
+    width: '100%',
+    height: '100%',
+  },
+  noPhotoBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noPhotoText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[400],
+  },
+  docMetaBox: {
+    backgroundColor: Colors.neutral[50],
+    borderRadius: Radius.md,
+    padding: 12,
+    gap: 6,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+  },
+  docMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  docMetaLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[600],
+  },
+  docMetaValue: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[900],
+  },
+  docCloseFullBtn: {
+    backgroundColor: Colors.neutral[100],
+    borderRadius: Radius.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  docCloseFullBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[700],
   },
 });

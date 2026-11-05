@@ -27,6 +27,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Shadows } from '@/constants/shadows';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -73,6 +74,7 @@ export const CustomBottomSheet: React.FC<CustomBottomSheetProps> = ({
   onSnapChange,
   style,
 }) => {
+  const insets = useSafeAreaInsets();
   const [collapsedHeight, expandedHeight] = snapPoints;
   const [isExpanded, setIsExpanded] = useState(initialIndex === 1);
 
@@ -180,7 +182,7 @@ export const CustomBottomSheet: React.FC<CustomBottomSheetProps> = ({
 
       {/* ─── Footer cố định ở đáy ─── */}
       {renderFooter && (
-        <View style={styles.footerContainer}>
+        <View style={[styles.footerContainer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
           {renderFooter()}
         </View>
       )}

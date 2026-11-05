@@ -13,8 +13,14 @@ import CustomTabBar from '@/components/navigation/CustomTabBar';
 export default function PassengerLayout() {
   const segments = useSegments();
   const pathname = usePathname();
-  const isTripDetail =
-    (segments as string[]).includes('trip-detail') || pathname.includes('trip-detail');
+  const isSubScreen =
+    (segments as string[]).includes('trip-detail') ||
+    (segments as string[]).includes('search') ||
+    (segments as string[]).includes('search-results') ||
+    (segments as string[]).includes('booking-confirm') ||
+    pathname.includes('trip-detail') ||
+    pathname.includes('search') ||
+    pathname.includes('booking-confirm');
 
   return (
     <Tabs
@@ -26,7 +32,7 @@ export default function PassengerLayout() {
       <Tabs.Screen
         name="(home)"
         options={{
-          tabBarStyle: isTripDetail ? { display: 'none' } : undefined,
+          tabBarStyle: isSubScreen ? { display: 'none' } : undefined,
         }}
       />
       <Tabs.Screen name="trips" />

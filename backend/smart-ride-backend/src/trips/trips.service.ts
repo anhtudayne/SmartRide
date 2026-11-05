@@ -186,7 +186,7 @@ export class TripsService {
   }
 
   /**
-   * Lấy danh sách chuyến của tài xế (bao gồm xe, lộ trình & hành khách đã đặt)
+   * Lấy danh sách chuyến của tài xế (bao gồm xe, lộ trình 3 pha routeStops & hành khách đã đặt)
    */
   async findByDriver(driverId: number) {
     return this.prisma.trip.findMany({
@@ -194,6 +194,23 @@ export class TripsService {
       include: {
         vehicle: true,
         routeDetail: true,
+        routeStops: {
+          orderBy: { stopOrder: 'asc' },
+          include: {
+            booking: {
+              include: {
+                passenger: {
+                  select: {
+                    id: true,
+                    fullname: true,
+                    avatarUrl: true,
+                    account: { select: { phone: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
         bookings: {
           include: {
             passenger: {
@@ -210,6 +227,59 @@ export class TripsService {
       },
       orderBy: { departureTime: 'desc' },
     });
+  }
+
+  /**
+   * Lấy chi tiết 1 chuyến cho Tài xế (màn hình Chi tiết chuyến đi: lộ trình 3 pha RouteStop, hành khách, thông tin chuyến)
+   */
+  async findOneForDriver(tripId: number, driverId: number) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        vehicle: true,
+        routeDetail: true,
+        routeStops: {
+          orderBy: { stopOrder: 'asc' },
+          include: {
+            booking: {
+              include: {
+                passenger: {
+                  select: {
+                    id: true,
+                    fullname: true,
+                    avatarUrl: true,
+                    account: { select: { phone: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        bookings: {
+          include: {
+            passenger: {
+              select: {
+                id: true,
+                fullname: true,
+                avatarUrl: true,
+                account: { select: { phone: true } },
+              },
+            },
+          },
+          orderBy: { id: 'asc' },
+        },
+      },
+    });
+
+    if (!trip) {
+      throw new NotFoundException('Chuyến đi không tồn tại');
+    }
+
+    if (trip.driverId !== driverId) {
+      throw new ForbiddenException('Bạn không phải chủ chuyến');
+    }
+
+    return trip;
   }
 
   /**

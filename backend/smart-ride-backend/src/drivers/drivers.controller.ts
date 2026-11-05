@@ -7,6 +7,7 @@ import {
 } from '@nestjs/swagger';
 import { DriversService } from './drivers.service.js';
 import { RegisterDriverDto } from './dto/register-driver.dto.js';
+import { CreateDriverDocumentDto } from './dto/create-driver-document.dto.js';
 import { CurrentUser } from '../common/decorators/index.js';
 
 @ApiTags('Drivers')
@@ -38,6 +39,23 @@ export class DriversController {
   @ApiResponse({ status: 404, description: 'Chưa đăng ký tài xế' })
   getDriverProfile(@CurrentUser('userId') userId: number) {
     return this.driversService.getDriverProfile(userId);
+  }
+
+  @Get('documents')
+  @ApiOperation({ summary: 'Danh sách hồ sơ, giấy tờ lái xe' })
+  @ApiResponse({ status: 200, description: 'Danh sách giấy tờ' })
+  getDriverDocuments(@CurrentUser('userId') userId: number) {
+    return this.driversService.getDriverDocuments(userId);
+  }
+
+  @Post('documents')
+  @ApiOperation({ summary: 'Tải lên / Bổ sung giấy tờ lái xe' })
+  @ApiResponse({ status: 201, description: 'Tải lên thành công, chờ duyệt' })
+  addDriverDocument(
+    @CurrentUser('userId') userId: number,
+    @Body() dto: CreateDriverDocumentDto,
+  ) {
+    return this.driversService.addDriverDocument(userId, dto);
   }
 
   @Post('wallet/withdraw')
