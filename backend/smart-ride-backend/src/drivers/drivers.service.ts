@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RegisterDriverDto } from './dto/register-driver.dto.js';
+import { CreateDriverDocumentDto } from './dto/create-driver-document.dto.js';
 import { Role, VerificationStatus, TransactionType } from '@prisma/client';
 
 @Injectable()
@@ -103,6 +104,7 @@ export class DriversService {
         },
         vehicles: {
           where: { isActive: true },
+          include: { verification: true },
           orderBy: { isDefault: 'desc' },
         },
         documents: {
@@ -190,5 +192,64 @@ export class DriversService {
         'Hồ sơ tài xế chưa được Admin duyệt. Vui lòng chờ xác minh.',
       );
     }
+  }
+
+  /**
+   * Lấy danh sách giấy tờ của tài xế kèm trạng thái xác minh
+   */
+  async getDriverDocuments(userId: number) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: {
+        documents: {
+          include: { verification: true },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Chưa đăng ký tài xế');
+    }
+
+    return driver.documents;
+  }
+
+  /**
+   * Thêm giấy tờ tài xế mới
+   */
+  async addDriverDocument(userId: number, dto: CreateDriverDocumentDto) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Chưa đăng ký tài xế');
+    }
+
+    const document = await this.prisma.driverDocument.create({
+      data: {
+        driverId: driver.id,
+        documentType: dto.documentType,
+        documentNumber: dto.documentNumber.trim(),
+        imageFrontUrl: dto.imageFrontUrl,
+        imageBackUrl: dto.imageBackUrl,
+        expiryDate: dto.expiryDate ? new Date(dto.expiryDate) : null,
+      },
+    });
+
+    // Tạo bản ghi chờ duyệt
+    await this.prisma.verificationRecord.create({
+      data: {
+        verificationType: 'DOCUMENT',
+        status: VerificationStatus.PENDING,
+        documentId: document.id,
+      },
+    });
+
+    return this.prisma.driverDocument.findUnique({
+      where: { id: document.id },
+      include: { verification: true },
+    });
   }
 }

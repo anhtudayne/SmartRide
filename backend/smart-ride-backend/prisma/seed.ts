@@ -302,13 +302,36 @@ async function main() {
         },
       },
       documents: {
-        create: {
-          documentType: DocumentType.DRIVER_LICENSE,
-          documentNumber: 'B2-123456789',
-          imageFrontUrl: 'https://storage.smartride.vn/docs/duc-front.jpg',
-          imageBackUrl: 'https://storage.smartride.vn/docs/duc-back.jpg',
-          expiryDate: new Date('2028-12-31'),
-        },
+        create: [
+          {
+            documentType: DocumentType.DRIVER_LICENSE,
+            documentNumber: '790182948210',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2028-12-31'),
+          },
+          {
+            documentType: DocumentType.VEHICLE_REGISTRATION,
+            documentNumber: 'DK-76A-123.45',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1503376780353-7e6692767b70?w=800&auto=format&fit=crop&q=80',
+            expiryDate: null,
+          },
+          {
+            documentType: DocumentType.VEHICLE_INSURANCE,
+            documentNumber: 'PVI-99281726',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2027-09-30'),
+          },
+          {
+            documentType: DocumentType.VEHICLE_INSPECTION,
+            documentNumber: 'KD-8839201',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2026-06-30'),
+          },
+        ],
       },
       operatingRoutes: {
         create: {
@@ -325,15 +348,17 @@ async function main() {
     include: { documents: true },
   });
 
-  await prisma.verificationRecord.create({
-    data: {
-      verificationType: 'DOCUMENT',
-      status: VerificationStatus.APPROVED,
-      documentId: driver1.documents[0].id,
-      adminId: adminUser.admin!.id,
-      verifiedAt: new Date(),
-    },
-  });
+  for (const doc of driver1.documents) {
+    await prisma.verificationRecord.create({
+      data: {
+        verificationType: 'DOCUMENT',
+        status: VerificationStatus.APPROVED,
+        documentId: doc.id,
+        adminId: adminUser.admin!.id,
+        verifiedAt: new Date(),
+      },
+    });
+  }
 
   const vehicle1 = await prisma.vehicle.create({
     data: {
@@ -347,6 +372,16 @@ async function main() {
       manufactureYear: 2024,
       isDefault: true,
       photoFrontUrl: 'https://storage.smartride.vn/vehicles/innova-front.jpg',
+    },
+  });
+
+  await prisma.verificationRecord.create({
+    data: {
+      verificationType: 'VEHICLE',
+      status: VerificationStatus.APPROVED,
+      vehicleId: vehicle1.id,
+      adminId: adminUser.admin!.id,
+      verifiedAt: new Date(),
     },
   });
 
@@ -405,13 +440,36 @@ async function main() {
         },
       },
       documents: {
-        create: {
-          documentType: DocumentType.DRIVER_LICENSE,
-          documentNumber: 'D-987654321',
-          imageFrontUrl: 'https://storage.smartride.vn/docs/hanh-front.jpg',
-          imageBackUrl: 'https://storage.smartride.vn/docs/hanh-back.jpg',
-          expiryDate: new Date('2029-06-30'),
-        },
+        create: [
+          {
+            documentType: DocumentType.DRIVER_LICENSE,
+            documentNumber: 'D-987654321',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2029-06-30'),
+          },
+          {
+            documentType: DocumentType.VEHICLE_REGISTRATION,
+            documentNumber: 'DK-51B-678.90',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1503376780353-7e6692767b70?w=800&auto=format&fit=crop&q=80',
+            expiryDate: null,
+          },
+          {
+            documentType: DocumentType.VEHICLE_INSURANCE,
+            documentNumber: 'BV-77182930',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2028-04-15'),
+          },
+          {
+            documentType: DocumentType.VEHICLE_INSPECTION,
+            documentNumber: 'DK-5510294',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2027-02-28'),
+          },
+        ],
       },
       operatingRoutes: {
         create: {
@@ -428,15 +486,17 @@ async function main() {
     include: { documents: true },
   });
 
-  await prisma.verificationRecord.create({
-    data: {
-      verificationType: 'DOCUMENT',
-      status: VerificationStatus.APPROVED,
-      documentId: driver2.documents[0].id,
-      adminId: adminUser.admin!.id,
-      verifiedAt: new Date(),
-    },
-  });
+  for (const doc of driver2.documents) {
+    await prisma.verificationRecord.create({
+      data: {
+        verificationType: 'DOCUMENT',
+        status: VerificationStatus.APPROVED,
+        documentId: doc.id,
+        adminId: adminUser.admin!.id,
+        verifiedAt: new Date(),
+      },
+    });
+  }
 
   const vehicle2 = await prisma.vehicle.create({
     data: {
@@ -450,6 +510,16 @@ async function main() {
       manufactureYear: 2023,
       isDefault: true,
       photoFrontUrl: 'https://storage.smartride.vn/vehicles/transit-front.jpg',
+    },
+  });
+
+  await prisma.verificationRecord.create({
+    data: {
+      verificationType: 'VEHICLE',
+      status: VerificationStatus.APPROVED,
+      vehicleId: vehicle2.id,
+      adminId: adminUser.admin!.id,
+      verifiedAt: new Date(),
     },
   });
 
@@ -501,13 +571,36 @@ async function main() {
         },
       },
       documents: {
-        create: {
-          documentType: DocumentType.DRIVER_LICENSE,
-          documentNumber: 'B2-555666777',
-          imageFrontUrl: 'https://storage.smartride.vn/docs/tuan-front.jpg',
-          imageBackUrl: 'https://storage.smartride.vn/docs/tuan-back.jpg',
-          expiryDate: new Date('2030-01-15'),
-        },
+        create: [
+          {
+            documentType: DocumentType.DRIVER_LICENSE,
+            documentNumber: 'B2-555666777',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2030-01-15'),
+          },
+          {
+            documentType: DocumentType.VEHICLE_REGISTRATION,
+            documentNumber: 'DK-59A-999.88',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1503376780353-7e6692767b70?w=800&auto=format&fit=crop&q=80',
+            expiryDate: null,
+          },
+          {
+            documentType: DocumentType.VEHICLE_INSURANCE,
+            documentNumber: 'MIC-11223344',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1450133064473-71024230f91b?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2028-11-20'),
+          },
+          {
+            documentType: DocumentType.VEHICLE_INSPECTION,
+            documentNumber: 'KD-9988776',
+            imageFrontUrl: 'https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=800&auto=format&fit=crop&q=80',
+            imageBackUrl: 'https://images.unsplash.com/photo-1486006920555-c77dce18193b?w=800&auto=format&fit=crop&q=80',
+            expiryDate: new Date('2027-05-10'),
+          },
+        ],
       },
       operatingRoutes: {
         create: {
@@ -524,15 +617,17 @@ async function main() {
     include: { documents: true },
   });
 
-  await prisma.verificationRecord.create({
-    data: {
-      verificationType: 'DOCUMENT',
-      status: VerificationStatus.APPROVED,
-      documentId: driver3.documents[0].id,
-      adminId: adminUser.admin!.id,
-      verifiedAt: new Date(),
-    },
-  });
+  for (const doc of driver3.documents) {
+    await prisma.verificationRecord.create({
+      data: {
+        verificationType: 'DOCUMENT',
+        status: VerificationStatus.APPROVED,
+        documentId: doc.id,
+        adminId: adminUser.admin!.id,
+        verifiedAt: new Date(),
+      },
+    });
+  }
 
   const vehicle3 = await prisma.vehicle.create({
     data: {
@@ -546,6 +641,16 @@ async function main() {
       manufactureYear: 2023,
       isDefault: true,
       photoFrontUrl: 'https://storage.smartride.vn/vehicles/vios-front.jpg',
+    },
+  });
+
+  await prisma.verificationRecord.create({
+    data: {
+      verificationType: 'VEHICLE',
+      status: VerificationStatus.APPROVED,
+      vehicleId: vehicle3.id,
+      adminId: adminUser.admin!.id,
+      verifiedAt: new Date(),
     },
   });
 

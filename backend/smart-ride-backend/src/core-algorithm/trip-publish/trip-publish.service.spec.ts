@@ -209,8 +209,8 @@ describe('TripPublishService', () => {
       );
       expect(mockPrisma.routeStop.createMany).toHaveBeenCalledWith({
         data: expect.arrayContaining([
-          expect.objectContaining({ stopType: 'PICKUP', phase: 'PICKUP_ZONE', routePosition: 0 }),
-          expect.objectContaining({ stopType: 'DROPOFF', phase: 'DROPOFF_ZONE', routePosition: 1 }),
+          expect.objectContaining({ stopType: 'ORIGIN', phase: 'PICKUP_ZONE', routePosition: 0 }),
+          expect.objectContaining({ stopType: 'DESTINATION', phase: 'DROPOFF_ZONE', routePosition: 1 }),
         ]),
       });
     });

@@ -38,6 +38,8 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { FadeIn, FadeInDown, FadeOut } from 'react-native-reanimated';
 
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
 import {
   Colors,
   BRAND_COLOR,
@@ -54,7 +56,7 @@ import { CustomBottomSheet } from '@/components/common/CustomBottomSheet';
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 // Snap points cho Bottom Sheet chọn toạ độ & gợi ý lân cận
-const SHEET_COLLAPSED_HEIGHT = 295;
+const SHEET_COLLAPSED_HEIGHT = 315;
 const SHEET_EXPANDED_HEIGHT = Math.min(Math.round(SCREEN_HEIGHT * 0.65), 500);
 
 export interface LocationItem {
@@ -152,11 +154,15 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
   onNext,
   onBack,
 }) => {
+  const insets = useSafeAreaInsets();
+  const sheetCollapsedHeight = useMemo(() => Math.max(340 + insets.bottom, 380), [insets.bottom]);
+  const sheetExpandedHeight = useMemo(() => Math.min(Math.round(SCREEN_HEIGHT * 0.72), 560), []);
+
   // Trạng thái màn hình con: 'search' (Tìm kiếm kiểu Be) hoặc 'map' (Bản đồ 2D xác nhận)
   const [stepMode, setStepMode] = useState<'search' | 'map'>('search');
 
-  // Trạng thái chỉnh sửa trên bản đồ: đang chỉnh 'origin' hay 'dest'
-  const [mapAdjustTarget, setMapAdjustTarget] = useState<'origin' | 'dest'>('dest');
+  // Trạng thái chỉnh sửa trên bản đồ: đang chỉnh 'origin' hay 'dest' (Luôn bắt đầu từ Bước 1: Điểm đón)
+  const [mapAdjustTarget, setMapAdjustTarget] = useState<'origin' | 'dest'>('origin');
 
   const mapRef = useRef<SmartMapViewRefHandle>(null);
 
@@ -407,8 +413,8 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
           onSelectDestination(locationData);
         }
 
-        // Sau khi chọn điểm đến (hoặc cả 2 đã có) -> Chuyển sang màn hình Bản đồ 2D để xác nhận tinh chỉnh
-        setMapAdjustTarget(activeInput);
+        // Sau khi chọn điểm đến (hoặc cả 2 đã có) -> Chuyển sang màn hình Bản đồ 2D để xác nhận tinh chỉnh từ Bước 1
+        setMapAdjustTarget('origin');
         setStepMode('map');
       }
     } catch {
@@ -442,8 +448,8 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
       onSelectDestination(locationData);
     }
 
-    // Chuyển sang màn hình Bản đồ 2D để xác nhận tinh chỉnh
-    setMapAdjustTarget(activeInput);
+    // Chuyển sang màn hình Bản đồ 2D để xác nhận tinh chỉnh từ Bước 1
+    setMapAdjustTarget('origin');
     setStepMode('map');
   };
 
@@ -806,9 +812,36 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
   }
 
   // =========================================================================
-  // MÀN HÌNH 2: BẢN ĐỒ 2D XÁC NHẬN & ĐIỀU CHỈNH ĐIỂM ĐI / ĐIỂM ĐẾN
+  // MÀN HÌNH 2: BẢN ĐỒ 2D XÁC NHẬN & ĐIỀU CHỈNH 2 BƯỚC TUẦN TỰ (1. ĐIỂM ĐÓN -> 2. ĐIỂM ĐẾN)
   // =========================================================================
-  const activeAdjustLoc = mapAdjustTarget === 'origin' ? origin : destination;
+  const isStepPickup = mapAdjustTarget === 'origin';
+  const activeAdjustLoc = isStepPickup ? origin : destination;
+
+  // Xử lý chuyển sang Bước 2: Xác định Điểm đến
+  const handleConfirmPickupAndNext = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (centerLocation?.lat && centerLocation?.lng) {
+      onSelectOrigin({
+        address: centerLocation.address || origin.address || `Toạ độ (${centerLocation.lat.toFixed(4)}, ${centerLocation.lng.toFixed(4)})`,
+        lat: centerLocation.lat,
+        lng: centerLocation.lng,
+        name: centerLocation.address?.split(',')[0] || origin.name || 'Điểm đón',
+      });
+    }
+    setMapAdjustTarget('dest');
+    if (destination.lat && destination.lng) {
+      mapRef.current?.flyTo([destination.lng, destination.lat], 15, 800);
+    }
+  };
+
+  // Xử lý quay lại Bước 1: Sửa lại Điểm đón
+  const handleBackToPickupStep = () => {
+    Haptics.selectionAsync();
+    setMapAdjustTarget('origin');
+    if (origin.lat && origin.lng) {
+      mapRef.current?.flyTo([origin.lng, origin.lat], 15, 800);
+    }
+  };
 
   return (
     <View style={styles.mapScreenContainer}>
@@ -818,15 +851,16 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
           ref={mapRef}
           styleURL={VIETMAP_CONFIG.STYLE_URL}
           initialCenter={
-            activeAdjustLoc.lng && activeAdjustLoc.lat
-              ? [activeAdjustLoc.lng, activeAdjustLoc.lat]
-              : [108.7924, 15.1205]
+            isStepPickup
+              ? (origin.lng && origin.lat ? [origin.lng, origin.lat] : [108.7924, 15.1205])
+              : (destination.lng && destination.lat ? [destination.lng, destination.lat] : [108.2022, 16.0544])
           }
           initialZoom={15}
-          markers={mapMarkers}
+          markers={[]}
           showCenterPin={true}
-          centerPinColor={mapAdjustTarget === 'origin' ? '#10B981' : '#EF4444'}
+          centerPinColor={isStepPickup ? '#00B37D' : '#EF4444'}
           onCenterChange={(loc) => setCenterLocation(loc)}
+          routeCoordinates={[]}
         />
 
         {/* Nút nổi bên phải: Định vị GPS & Toàn cảnh lộ trình */}
@@ -853,93 +887,67 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
         </View>
       </View>
 
-      {/* ─── 2. HEADER NỔI PHÍA TRÊN & SEGMENTED TABS ─── */}
+      {/* ─── 2. HEADER NỔI PHÍA TRÊN ─── */}
       <View style={styles.mapTopFloatingCard}>
         {/* Hàng Header */}
         <View style={styles.mapTopHeader}>
           <TouchableOpacity
             style={styles.mapBackToSearchBtn}
-            onPress={() => setStepMode('search')}
+            onPress={() => {
+              if (!isStepPickup) {
+                handleBackToPickupStep();
+              } else {
+                setStepMode('search');
+              }
+            }}
             activeOpacity={0.75}
           >
             <Ionicons name="arrow-back" size={20} color={TEXT_PRIMARY} />
           </TouchableOpacity>
-          <Text style={styles.mapTopTitle}>Xác nhận vị trí trên bản đồ</Text>
-          <View style={{ width: 36 }} />
-        </View>
-
-        {/* Segmented Tabs: [🟢 Điểm đón] & [🔴 Điểm trả] */}
-        <View style={styles.segmentedTabsRow}>
-          <TouchableOpacity
-            style={[
-              styles.segmentedTab,
-              mapAdjustTarget === 'origin' && styles.segmentedTabActiveOrigin,
-            ]}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              setMapAdjustTarget('origin');
-              if (origin.lat && origin.lng) {
-                mapRef.current?.flyTo([origin.lng, origin.lat], 15, 800);
-              }
-            }}
-            activeOpacity={0.8}
-          >
-            <View style={styles.tabDotOrigin} />
-            <Text
-              style={[
-                styles.segmentedTabText,
-                mapAdjustTarget === 'origin' && styles.segmentedTabTextActive,
-              ]}
-              numberOfLines={1}
-            >
-              Điểm đón: {origin.address ? origin.address.split(',')[0] : 'Chưa chọn'}
+          <View style={{ flex: 1, marginLeft: 10 }}>
+            <Text style={styles.mapTopTitle}>
+              {isStepPickup ? 'Bước 1/2: Xác nhận Điểm đón' : 'Bước 2/2: Xác định Điểm đến'}
             </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.segmentedTab,
-              mapAdjustTarget === 'dest' && styles.segmentedTabActiveDest,
-            ]}
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              setMapAdjustTarget('dest');
-              if (destination.lat && destination.lng) {
-                mapRef.current?.flyTo([destination.lng, destination.lat], 15, 800);
-              }
-            }}
-            activeOpacity={0.8}
-          >
-            <View style={styles.tabDotDest} />
-            <Text
-              style={[
-                styles.segmentedTabText,
-                mapAdjustTarget === 'dest' && styles.segmentedTabTextActive,
-              ]}
-              numberOfLines={1}
-            >
-              Điểm trả: {destination.address ? destination.address.split(',')[0] : 'Chưa chọn'}
+            <Text style={styles.mapTopSub}>
+              {isStepPickup
+                ? 'Kéo bản đồ để đặt thanh ghim màu xanh vào đúng nơi đón'
+                : 'Kéo bản đồ để đặt thanh ghim màu đỏ vào đúng nơi đến'}
             </Text>
-          </TouchableOpacity>
+          </View>
         </View>
       </View>
 
       {/* ─── 3. BOTTOM SHEET XÁC NHẬN VỊ TRÍ & 5 GỢI Ý CUỘN DỌC ─── */}
       <CustomBottomSheet
-        snapPoints={[SHEET_COLLAPSED_HEIGHT, SHEET_EXPANDED_HEIGHT]}
+        snapPoints={[sheetCollapsedHeight, sheetExpandedHeight]}
         initialIndex={0}
         renderHeader={(isExpanded, toggleSnap) => (
           <View style={styles.sheetHeaderWrapper}>
+            {/* Nếu đang ở Bước 2: Hiển thị dòng tóm tắt Điểm đón đã chốt có nút (Sửa lại) */}
+            {!isStepPickup && (
+              <TouchableOpacity
+                style={styles.confirmedOriginSummary}
+                onPress={handleBackToPickupStep}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="checkmark-circle" size={16} color="#00B37D" />
+                <Text style={styles.confirmedOriginSummaryText} numberOfLines={1}>
+                  Đón tại: <Text style={{ fontWeight: '600', color: '#1F2937' }}>{origin.address || 'Đã chọn điểm đón'}</Text>
+                </Text>
+                <Text style={styles.confirmedOriginEditText}>Sửa lại</Text>
+              </TouchableOpacity>
+            )}
+
             {/* Thông tin địa chỉ tâm bản đồ đang trỏ */}
             <View style={styles.pinAddressRow}>
               <Ionicons
                 name="location"
                 size={22}
-                color={mapAdjustTarget === 'origin' ? '#10B981' : '#EF4444'}
+                color={isStepPickup ? '#00B37D' : '#EF4444'}
               />
               <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={styles.pinAddressTarget}>
-                  {mapAdjustTarget === 'origin' ? 'VỊ TRÍ ĐIỂM ĐÓN (XUẤT PHÁT)' : 'VỊ TRÍ ĐIỂM TRẢ (ĐẾN)'}
+                <Text style={[styles.pinAddressTarget, { color: isStepPickup ? '#008055' : '#EF4444' }]}>
+                  {isStepPickup ? 'VỊ TRÍ ĐIỂM ĐÓN CỦA BẠN (XUẤT PHÁT)' : 'VỊ TRÍ ĐIỂM ĐẾN CỦA BẠN (TRẢ KHÁCH)'}
                 </Text>
                 <Text style={styles.pinAddressText} numberOfLines={2}>
                   {centerLocation?.address || activeAdjustLoc.address || 'Đang xác định địa chỉ tâm bản đồ...'}
@@ -954,8 +962,8 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
               </TouchableOpacity>
             </View>
 
-            {/* Thông báo cự ly ước tính & Chuẩn xe ghép */}
-            {distanceKm > 0 && (
+            {/* Thông báo cự ly ước tính & Chuẩn xe ghép (chỉ hiển thị ở Bước 2) */}
+            {!isStepPickup && distanceKm > 0 && (
               <View style={styles.distanceAlertRow}>
                 <Ionicons
                   name={distanceKm >= 20 ? 'checkmark-circle' : 'alert-circle'}
@@ -972,34 +980,40 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
         )}
         renderFooter={() => (
           <View style={styles.mapActionRow}>
-            <TouchableOpacity
-              style={styles.mapSwitchBtn}
-              onPress={() => {
-                const nextTarget = mapAdjustTarget === 'origin' ? 'dest' : 'origin';
-                setMapAdjustTarget(nextTarget);
-                const nextLoc = nextTarget === 'origin' ? origin : destination;
-                if (nextLoc.lat && nextLoc.lng) {
-                  mapRef.current?.flyTo([nextLoc.lng, nextLoc.lat], 15, 800);
-                }
-              }}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.mapSwitchBtnText}>
-                {mapAdjustTarget === 'origin' ? 'Chỉnh điểm đến' : 'Chỉnh điểm đón'}
-              </Text>
-            </TouchableOpacity>
+            {isStepPickup ? (
+              /* Bước 1: Nút Xác nhận Điểm đón • Tiếp tục → */
+              <TouchableOpacity
+                style={styles.confirmPickupFullBtn}
+                onPress={handleConfirmPickupAndNext}
+                activeOpacity={0.88}
+              >
+                <Text style={styles.mapProceedBtnText}>Xác nhận Điểm đón • Tiếp tục</Text>
+                <Ionicons name="arrow-forward" size={18} color="#FFFFFF" style={{ marginLeft: 6 }} />
+              </TouchableOpacity>
+            ) : (
+              /* Bước 2: Nút sửa điểm đón & Nút tiếp tục sang Tuyến đường */
+              <>
+                <TouchableOpacity
+                  style={styles.mapSwitchBtn}
+                  onPress={handleBackToPickupStep}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.mapSwitchBtnText}>← Sửa điểm đón</Text>
+                </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[
-                styles.mapProceedBtn,
-                (!origin.lat || !destination.lat || distanceKm < 20) && styles.mapProceedBtnDisabled,
-              ]}
-              onPress={handleProceedToStep2}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.mapProceedBtnText}>Tiếp tục sang Tuyến đường</Text>
-              <Ionicons name="arrow-forward" size={18} color="#FFFFFF" style={{ marginLeft: 4 }} />
-            </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.mapProceedBtn,
+                    (!origin.lat || !destination.lat || distanceKm < 20) && styles.mapProceedBtnDisabled,
+                  ]}
+                  onPress={handleProceedToStep2}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.mapProceedBtnText}>Tiếp tục sang Tuyến đường</Text>
+                  <Ionicons name="arrow-forward" size={18} color="#FFFFFF" style={{ marginLeft: 4 }} />
+                </TouchableOpacity>
+              </>
+            )}
           </View>
         )}
       >
@@ -1335,6 +1349,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: TEXT_PRIMARY,
   },
+  mapTopSub: {
+    fontSize: 11,
+    color: '#6B7280',
+    marginTop: 1,
+  },
   segmentedTabsRow: {
     flexDirection: 'row',
     backgroundColor: '#F3F4F6',
@@ -1400,6 +1419,29 @@ const styles = StyleSheet.create({
     ...Shadows.lg,
     zIndex: 25,
   },
+  confirmedOriginSummary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    marginBottom: 8,
+    gap: 8,
+  },
+  confirmedOriginSummaryText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#374151',
+  },
+  confirmedOriginEditText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#008055',
+    textDecorationLine: 'underline',
+  },
   pinAddressRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1446,11 +1488,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 12,
   },
   mapSwitchBtn: {
-    paddingHorizontal: 14,
-    height: 48,
-    borderRadius: 12,
+    paddingHorizontal: 16,
+    height: 50,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#D1D5DB',
     backgroundColor: '#FFFFFF',
@@ -1458,17 +1502,27 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   mapSwitchBtnText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     color: '#374151',
+  },
+  confirmPickupFullBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 50,
+    borderRadius: 14,
+    backgroundColor: '#00B37D',
+    ...Shadows.sm,
   },
   mapProceedBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 48,
-    borderRadius: 12,
+    height: 50,
+    borderRadius: 14,
     backgroundColor: BRAND_COLOR,
     ...Shadows.sm,
   },

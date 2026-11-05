@@ -30,6 +30,9 @@ enum Gender {
 enum DocumentType {
   DRIVER_LICENSE
   ID_CARD
+  VEHICLE_REGISTRATION
+  VEHICLE_INSURANCE
+  VEHICLE_INSPECTION
 }
 
 enum TripStatus {

@@ -53,11 +53,15 @@ export default function SplashScreen() {
 
   // Navigate — đọc state mới nhất lúc navigate
   const handleNavigate = useCallback(() => {
-    const { isAuthenticated: authed } = useAuthStore.getState();
+    const { isAuthenticated: authed, role } = useAuthStore.getState();
     const { isOnboarded: onboarded } = useAppStore.getState();
 
     if (authed) {
-      router.replace('/(passenger)/(home)');
+      if (role === 'DRIVER') {
+        router.replace('/(driver)');
+      } else {
+        router.replace('/(passenger)/(home)');
+      }
     } else if (onboarded) {
       router.replace('/(auth)/login');
     } else {
