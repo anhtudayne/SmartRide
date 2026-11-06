@@ -14,6 +14,7 @@ import {
   RegisterDto,
   VerifyRegisterOtpDto,
   ResendRegisterOtpDto,
+  GoogleAuthDto,
 } from './dto/index.js';
 import { Public } from '../common/decorators/index.js';
 
@@ -61,6 +62,16 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Thông tin đăng nhập không hợp lệ' })
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  @Public()
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Đăng nhập / Đăng ký nhanh qua Google OAuth' })
+  @ApiResponse({ status: 200, description: 'Đăng nhập thành công, trả về JWT Tokens' })
+  @ApiResponse({ status: 401, description: 'Token Google không hợp lệ hoặc tài khoản bị cấm' })
+  loginWithGoogle(@Body() dto: GoogleAuthDto) {
+    return this.authService.loginWithGoogle(dto);
   }
 
   @Public()

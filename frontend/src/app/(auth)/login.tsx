@@ -5,7 +5,7 @@
  * với thanh chuyển đổi vai trò (Role Switcher) trực quan, đẹp mắt.
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
   Dimensions,
   KeyboardAvoidingView,
   Platform,
+  NativeModules,
   Pressable,
   ScrollView,
 } from 'react-native';
@@ -33,7 +34,10 @@ import Animated, {
 } from 'react-native-reanimated';
 import Toast from 'react-native-toast-message';
 import { User, SteeringWheel, Lightning } from 'phosphor-react-native';
+import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
+import * as Google from 'expo-auth-session/providers/google';
 import { Colors, BRAND_COLOR, DARK_BG, TEXT_SECONDARY } from '@/constants/colors';
 import { FontFamily, FontSize, LineHeight } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
@@ -42,12 +46,22 @@ import { loginSchema, type LoginFormData } from '@/schemas/auth.schema';
 import { authService } from '@/services/authService';
 import { useAuthStore } from '@/stores/useAuthStore';
 
+WebBrowser.maybeCompleteAuthSession();
+
 export default function LoginScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { setAuth } = useAuthStore();
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [selectedRole, setSelectedRole] = useState<'PASSENGER' | 'DRIVER'>('PASSENGER');
+
+  const [googleRequest, googleResponse, promptGoogleAsync] = Google.useIdTokenAuthRequest({
+    webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+    selectAccount: true,
+  });
 
   // Shake animation for error
   const shakeX = useSharedValue(0);
@@ -140,6 +154,134 @@ export default function LoginScreen() {
     },
     [selectedRole, setAuth, router]
   );
+
+  const handleGoogleSuccess = useCallback(
+    async (token: string) => {
+      setIsGoogleLoading(true);
+      try {
+        const response = await authService.loginWithGoogle(token, selectedRole);
+        const actualRole = response.user.account.role;
+
+        await setAuth(response.user, response.tokens);
+
+        Toast.show({
+          type: 'success',
+          text1: actualRole === 'DRIVER' ? 'Chào mừng Tài xế đối tác!' : 'Đăng nhập Google thành công!',
+          text2: `Xin chào, ${response.user.fullname}`,
+          visibilityTime: 2000,
+        });
+
+        if (actualRole === 'DRIVER') {
+          router.replace('/(driver)');
+        } else {
+          router.replace('/(passenger)/(home)');
+        }
+      } catch (error) {
+        triggerShake();
+        Toast.show({
+          type: 'error',
+          text1: 'Đăng nhập Google thất bại',
+          text2: error instanceof Error ? error.message : 'Có lỗi xảy ra khi xác thực Google',
+        });
+      } finally {
+        setIsGoogleLoading(false);
+      }
+    },
+    [selectedRole, setAuth, router]
+  );
+
+  useEffect(() => {
+    if (googleResponse?.type === 'success') {
+      const token =
+        googleResponse.params?.id_token ||
+        googleResponse.params?.access_token ||
+        (googleResponse as any).authentication?.idToken ||
+        (googleResponse as any).authentication?.accessToken;
+
+      if (token) {
+        handleGoogleSuccess(token);
+      }
+    } else if (googleResponse?.type === 'error') {
+      Toast.show({
+        type: 'error',
+        text1: 'Xác thực Google không thành công',
+        text2: googleResponse.error?.message || 'Vui lòng thử lại',
+      });
+    }
+  }, [googleResponse, handleGoogleSuccess]);
+
+  // Cấu hình Native Google Sign-In nếu native module RNGoogleSignin có trong binary
+  useEffect(() => {
+    if (!NativeModules.RNGoogleSignin) return;
+
+    import('@react-native-google-signin/google-signin')
+      .then(({ GoogleSignin }) => {
+        GoogleSignin.configure({
+          webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+          offlineAccess: true,
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const onGoogleLogin = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+
+    // 1. Nếu app đã được build với native module RNGoogleSignin
+    if (NativeModules.RNGoogleSignin) {
+      try {
+        setIsGoogleLoading(true);
+        const { GoogleSignin, statusCodes } = await import('@react-native-google-signin/google-signin');
+        await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+
+        // Xóa trạng thái đăng nhập Google cũ để luôn hiện hộp thoại chọn tài khoản mỗi lần bấm
+        try {
+          await GoogleSignin.signOut();
+        } catch {
+          // ignore
+        }
+
+        const response = await GoogleSignin.signIn();
+        const idToken = response.data?.idToken || (response as any).idToken;
+
+        if (idToken) {
+          await handleGoogleSuccess(idToken);
+          return;
+        }
+      } catch (nativeErr: any) {
+        if (
+          nativeErr?.code === '12' ||
+          nativeErr?.code === 'SIGN_IN_CANCELLED' ||
+          nativeErr?.message?.includes?.('CANCELLED')
+        ) {
+          return;
+        }
+        if (
+          nativeErr?.code === '10' ||
+          nativeErr?.code === 'IN_PROGRESS' ||
+          nativeErr?.message?.includes?.('IN_PROGRESS')
+        ) {
+          return;
+        }
+        Toast.show({
+          type: 'error',
+          text1: 'Đăng nhập Google thất bại',
+          text2: nativeErr?.message || 'Có lỗi xảy ra khi xác thực Google',
+        });
+        return;
+      } finally {
+        setIsGoogleLoading(false);
+      }
+    }
+
+    // 2. Nếu app trên điện thoại là bản build cũ chưa có RNGoogleSignin:
+    Toast.show({
+      type: 'info',
+      text1: 'Cần cập nhật ứng dụng trên điện thoại',
+      text2: 'Vui lòng chạy lệnh "npx expo run:android" trong terminal để cập nhật bản build mới.',
+      visibilityTime: 4000,
+    });
+  };
 
   return (
     <KeyboardAvoidingView
@@ -323,12 +465,10 @@ export default function LoginScreen() {
             title="Tiếp tục với Google"
             variant="outline"
             size="lg"
-            onPress={() => {
-              Toast.show({
-                type: 'info',
-                text1: 'Tính năng sắp ra mắt',
-              });
-            }}
+            loading={isGoogleLoading}
+            disabled={isLoading || isGoogleLoading}
+            icon={<Ionicons name="logo-google" size={20} color="#EA4335" style={styles.googleIcon} />}
+            onPress={onGoogleLogin}
           />
         </Animated.View>
 
@@ -465,6 +605,9 @@ const styles = StyleSheet.create({
   },
   socialContainer: {
     gap: Spacing.md,
+  },
+  googleIcon: {
+    marginRight: 8,
   },
   registerContainer: {
     flexDirection: 'row',

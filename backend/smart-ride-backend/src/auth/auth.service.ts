@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
+import { OAuth2Client } from 'google-auth-library';
 import * as bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -19,6 +20,7 @@ import {
   RegisterDto,
   VerifyRegisterOtpDto,
   ResendRegisterOtpDto,
+  GoogleAuthDto,
 } from './dto/index.js';
 import { Role, AccountStatus } from '@prisma/client';
 
@@ -32,13 +34,19 @@ interface JwtPayload {
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private googleClient: OAuth2Client;
 
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
     private otpService: OtpService,
     private config: ConfigService,
-  ) {}
+  ) {
+    this.googleClient = new OAuth2Client({
+      clientId: this.config.get<string>('GOOGLE_CLIENT_ID_WEB'),
+      clientSecret: this.config.get<string>('GOOGLE_CLIENT_SECRET'),
+    });
+  }
 
   /**
    * UC 2.4.1: Đăng ký tài khoản mới (Bước 1 -> Bước 6)
@@ -499,6 +507,221 @@ export class AuthService {
           : null,
       },
     };
+  }
+
+  /**
+   * Đăng nhập / Đăng ký nhanh bằng Google OAuth
+   */
+  async loginWithGoogle(dto: GoogleAuthDto) {
+    const rawToken = dto.idToken || dto.token || dto.accessToken;
+    let googlePayload: {
+      email?: string;
+      name?: string;
+      picture?: string;
+      sub?: string;
+      email_verified?: boolean;
+    } | null = null;
+
+    // 1. Nếu client truyền Authorization Code, đổi code lấy tokens
+    if (dto.code && !rawToken) {
+      try {
+        const { tokens } = await this.googleClient.getToken(dto.code);
+        if (tokens.id_token) {
+          const ticket = await this.googleClient.verifyIdToken({
+            idToken: tokens.id_token,
+            audience: this.getGoogleAudiences(),
+          });
+          googlePayload = ticket.getPayload() as any;
+        } else if (tokens.access_token) {
+          googlePayload = await this.fetchGoogleUserInfo(tokens.access_token);
+        }
+      } catch (err) {
+        this.logger.error(`Đổi Google auth code thất bại: ${err}`);
+        throw new BadRequestException('Mã xác thực Google code không hợp lệ');
+      }
+    }
+
+    // 2. Thử xác thực dưới dạng Google ID Token
+    if (!googlePayload && rawToken) {
+      try {
+        const ticket = await this.googleClient.verifyIdToken({
+          idToken: rawToken,
+          audience: this.getGoogleAudiences(),
+        });
+        googlePayload = ticket.getPayload() as any;
+      } catch (err: any) {
+        this.logger.debug(`verifyIdToken không thành công, thử qua userinfo: ${err?.message}`);
+        // Thử xác thực như Google Access Token
+        googlePayload = await this.fetchGoogleUserInfo(rawToken);
+      }
+    }
+
+    if (!googlePayload || !googlePayload.email) {
+      throw new UnauthorizedException(
+        'Không thể xác thực danh tính Google. Token không hợp lệ hoặc đã hết hạn.',
+      );
+    }
+
+    if (googlePayload.email_verified === false) {
+      throw new BadRequestException('Email tài khoản Google chưa được xác minh.');
+    }
+
+    const normalizedEmail = googlePayload.email.toLowerCase().trim();
+
+    // 3. Tìm tài khoản theo email
+    let account = await this.prisma.userAccount.findUnique({
+      where: { email: normalizedEmail },
+      include: {
+        user: {
+          include: {
+            driver: {
+              include: {
+                vehicles: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (account) {
+      // Kiểm tra trạng thái tài khoản
+      if (account.status === AccountStatus.BANNED) {
+        throw new UnauthorizedException('Tài khoản của bạn đã bị cấm khỏi hệ thống.');
+      }
+      if (account.status === AccountStatus.INACTIVE) {
+        throw new UnauthorizedException('Tài khoản của bạn đang bị tạm ngưng hoạt động.');
+      }
+
+      // Nếu đang PENDING_VERIFICATION thì tự động kích hoạt ACTIVE vì Google đã verify email
+      if (account.status === (AccountStatus.PENDING_VERIFICATION as any)) {
+        await this.prisma.userAccount.update({
+          where: { id: account.id },
+          data: { status: AccountStatus.ACTIVE },
+        });
+        account.status = AccountStatus.ACTIVE;
+      }
+
+      // Cập nhật avatar nếu user chưa có avatar
+      if (!account.user.avatarUrl && googlePayload.picture) {
+        await this.prisma.user.update({
+          where: { id: account.userId },
+          data: { avatarUrl: googlePayload.picture },
+        });
+        account.user.avatarUrl = googlePayload.picture;
+      }
+
+      // Cập nhật thời điểm đăng nhập cuối
+      await this.prisma.userAccount.update({
+        where: { id: account.id },
+        data: { lastLoginAt: new Date() },
+      });
+    } else {
+      // 4. Nếu chưa có tài khoản, tạo mới người dùng với vai trò PASSENGER
+      const fullname = googlePayload.name || 'Người dùng Google';
+      const avatarUrl = googlePayload.picture || null;
+      const randomPassword = uuidv4();
+      const passwordHash = await bcrypt.hash(randomPassword, 10);
+      const tempPhone = `google_${googlePayload.sub?.slice(0, 10) || uuidv4().replace(/-/g, '').slice(0, 10)}`;
+
+      const newUser = await this.prisma.user.create({
+        data: {
+          fullname,
+          avatarUrl,
+          account: {
+            create: {
+              email: normalizedEmail,
+              phone: tempPhone,
+              passwordHash,
+              role: Role.PASSENGER,
+              status: AccountStatus.ACTIVE,
+              lastLoginAt: new Date(),
+            },
+          },
+        },
+        include: {
+          account: true,
+          driver: {
+            include: {
+              vehicles: true,
+            },
+          },
+        },
+      });
+
+      account = {
+        ...newUser.account!,
+        user: newUser,
+      };
+      this.logger.log(`Tạo mới tài khoản qua Google: ${normalizedEmail} (ID: ${newUser.id})`);
+    }
+
+    // Kiểm tra nếu đăng nhập yêu cầu vai trò DRIVER nhưng tài khoản không phải DRIVER
+    if (dto.role === Role.DRIVER && account.role !== Role.DRIVER) {
+      throw new UnauthorizedException(
+        'Tài khoản này là Hành khách (PASSENGER), chưa có quyền Tài xế.',
+      );
+    }
+
+    const tokens = await this.generateTokens({
+      sub: account.userId,
+      accountId: account.id,
+      role: account.role,
+      phone: account.phone,
+    });
+
+    return {
+      ...tokens,
+      user: {
+        id: account.userId,
+        fullname: account.user.fullname,
+        dateOfBirth: account.user.dateOfBirth,
+        gender: account.user.gender,
+        avatarUrl: account.user.avatarUrl,
+        account: {
+          id: account.id,
+          userId: account.userId,
+          phone: account.phone,
+          email: account.email,
+          role: account.role,
+          status: account.status,
+        },
+        driver: account.user.driver
+          ? {
+              id: account.user.driver.id,
+              acceptanceStrategy: account.user.driver.acceptanceStrategy,
+              vehicles: account.user.driver.vehicles,
+            }
+          : null,
+      },
+    };
+  }
+
+  private getGoogleAudiences(): string[] {
+    const webId = this.config.get<string>('GOOGLE_CLIENT_ID_WEB');
+    const androidId = this.config.get<string>('GOOGLE_CLIENT_ID_ANDROID');
+    const iosId = this.config.get<string>('GOOGLE_CLIENT_ID_IOS');
+    return [webId, androidId, iosId].filter(Boolean) as string[];
+  }
+
+  private async fetchGoogleUserInfo(accessToken: string): Promise<{
+    email?: string;
+    name?: string;
+    picture?: string;
+    sub?: string;
+    email_verified?: boolean;
+  } | null> {
+    try {
+      const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.ok) {
+        return (await res.json()) as any;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
   }
 
   private async generateTokens(payload: JwtPayload) {
