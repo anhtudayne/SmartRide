@@ -90,6 +90,13 @@
           "icon": "./assets/notification-icon.png",
           "color": "#00B37D"
         }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "SmartRide cần quyền truy cập thư viện để lưu mã QR thanh toán.",
+          "savePhotosPermission": "SmartRide cần quyền lưu ảnh để lưu mã QR thanh toán."
+        }
       ]
     ],
     "experiments": {

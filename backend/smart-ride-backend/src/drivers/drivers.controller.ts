@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, ParseIntPipe } from '@nestjs/common';
 import {
   ApiTags,
   ApiOperation,
@@ -8,6 +8,7 @@ import {
 import { DriversService } from './drivers.service.js';
 import { RegisterDriverDto } from './dto/register-driver.dto.js';
 import { CreateDriverDocumentDto } from './dto/create-driver-document.dto.js';
+import { TopUpWalletDto } from './dto/top-up-wallet.dto.js';
 import { CurrentUser } from '../common/decorators/index.js';
 
 @ApiTags('Drivers')
@@ -70,5 +71,28 @@ export class DriversController {
       Number(body.amount),
       body.bankInfo,
     );
+  }
+
+  @Post('wallet/topup')
+  @ApiOperation({ summary: 'Tạo liên kết nạp tiền ví tài xế qua PayOS (VietQR)' })
+  @ApiResponse({ status: 201, description: 'Tạo link thanh toán thành công' })
+  @ApiResponse({ status: 400, description: 'Số tiền nạp không hợp lệ' })
+  topUpWallet(
+    @CurrentUser('userId') userId: number,
+    @Body() dto: TopUpWalletDto,
+  ) {
+    return this.driversService.topUpWallet(
+      userId,
+      dto.amount,
+      dto.returnUrl,
+      dto.cancelUrl,
+    );
+  }
+
+  @Get('wallet/topup/status/:orderCode')
+  @ApiOperation({ summary: 'Kiểm tra trạng thái nạp tiền ví theo mã đơn PayOS' })
+  @ApiResponse({ status: 200, description: 'Trạng thái nạp tiền' })
+  checkTopUpStatus(@Param('orderCode', ParseIntPipe) orderCode: number) {
+    return this.driversService.checkTopUpStatus(orderCode);
   }
 }

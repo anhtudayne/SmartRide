@@ -5,13 +5,17 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { PayosService } from '../payments/payos.service.js';
 import { RegisterDriverDto } from './dto/register-driver.dto.js';
 import { CreateDriverDocumentDto } from './dto/create-driver-document.dto.js';
 import { Role, VerificationStatus, TransactionType } from '@prisma/client';
 
 @Injectable()
 export class DriversService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private payosService: PayosService,
+  ) {}
 
   /**
    * UC-10: Đăng ký tài xế — tạo Driver profile + submit documents
@@ -166,6 +170,30 @@ export class DriversService {
         transaction,
       };
     });
+  }
+
+  /**
+   * Tạo link nạp tiền PayOS (VietQR) cho ví tài xế
+   */
+  async topUpWallet(
+    userId: number,
+    amount: number,
+    returnUrl?: string,
+    cancelUrl?: string,
+  ) {
+    return this.payosService.createDriverTopUpLink(
+      userId,
+      amount,
+      returnUrl,
+      cancelUrl,
+    );
+  }
+
+  /**
+   * Kiểm tra trạng thái nạp tiền theo orderCode
+   */
+  async checkTopUpStatus(orderCode: number) {
+    return this.payosService.checkTopUpStatus(orderCode);
   }
 
   /**
