@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -12,12 +12,14 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import Toast from 'react-native-toast-message';
+import LottieView from 'lottie-react-native';
 import {
   UserCircle,
   SignOut,
@@ -26,6 +28,7 @@ import {
   ShieldCheck,
   SteeringWheel,
   CaretRight,
+  CaretLeft,
   Sparkle,
   Camera,
   PencilSimple,
@@ -39,6 +42,11 @@ import {
   Car,
   Eye,
   EyeSlash,
+  IdentificationCard,
+  FileText,
+  MapPin,
+  ClockCountdown,
+  Check,
 } from 'phosphor-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
@@ -48,6 +56,153 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
+
+// Dữ liệu các bước hướng dẫn đăng ký tài xế (Onboarding Slides)
+const DRIVER_GUIDE_STEPS = [
+  {
+    step: 1,
+    tag: 'BƯỚC 1 • CHUẨN BỊ GIẤY TỜ',
+    title: 'Chuẩn bị hồ sơ gốc đầy đủ',
+    subtitle: 'Vui lòng chuẩn bị sẵn bản gốc các giấy tờ cần thiết trước khi đến trung tâm:',
+    lottie: require('@/assets/lottie/security_shield.json'),
+    accentColor: '#00B37D',
+    bgColor: '#E8FBF4',
+    items: [
+      {
+        icon: 'IdentificationCard',
+        title: 'CCCD gắn chip (Bản gốc)',
+        desc: 'Căn cước công dân còn hạn sử dụng tối thiểu 6 tháng',
+      },
+      {
+        icon: 'FileText',
+        title: 'Giấy phép lái xe (GPLX)',
+        desc: 'Hạng A1/A2 (cho xe 2 bánh) hoặc B2 trở lên (cho ô tô 4 - 7 chỗ)',
+      },
+      {
+        icon: 'Car',
+        title: 'Đăng ký xe (Cà vẹt xe)',
+        desc: 'Bản gốc chính chủ hoặc hợp đồng công chứng ủy quyền hợp lệ',
+      },
+      {
+        icon: 'ShieldCheck',
+        title: 'Bảo hiểm xe & Đăng kiểm',
+        desc: 'Bảo hiểm TNDS bắt buộc còn hạn (+ Đăng kiểm đối với ô tô)',
+      },
+    ],
+  },
+  {
+    step: 2,
+    tag: 'BƯỚC 2 • ĐẾN TRUNG TÂM TIẾP NHẬN',
+    title: 'Đến trung tâm SmartRide Hub',
+    subtitle: 'Đối chiếu hồ sơ, kiểm định xe và nhận trang bị tài xế tại quầy tiếp nhận:',
+    lottie: require('@/assets/lottie/Map_Route.json'),
+    accentColor: '#2563EB',
+    bgColor: '#EFF6FF',
+    items: [
+      {
+        icon: 'MapPin',
+        title: 'Địa chỉ SmartRide Hub',
+        desc: 'Tòa nhà SmartRide, Lô E2a-7, Đường D1, Khu Công Nghệ Cao, TP. Thủ Đức, TP.HCM',
+      },
+      {
+        icon: 'ClockCountdown',
+        title: 'Giờ làm việc tiếp nhận',
+        desc: 'Thứ 2 – Thứ 7 (Sáng 08:00 – 11:30 | Chiều 13:30 – 17:00)',
+      },
+      {
+        icon: 'Camera',
+        title: 'Chụp ảnh thẻ & Kiểm tra xe',
+        desc: 'Đối chiếu bản gốc, chụp ảnh nhận diện và kiểm tra an toàn phương tiện',
+      },
+      {
+        icon: 'Sparkle',
+        title: 'Cấp đồng phục & Trang bị',
+        desc: 'Cấp 02 nón bảo hiểm chuẩn an toàn và áo khoác nhận diện SmartRide',
+      },
+    ],
+  },
+  {
+    step: 3,
+    tag: 'BƯỚC 3 • THẨM ĐỊNH & KÍCH HOẠT',
+    title: 'Chờ xét duyệt trong 2 – 3 ngày',
+    subtitle: 'Đội ngũ chuyên trách sẽ thẩm định hồ sơ và cấp quyền hoạt động:',
+    lottie: require('@/assets/lottie/car_loading.json'),
+    accentColor: '#D97706',
+    bgColor: '#FEF3C7',
+    items: [
+      {
+        icon: 'ClockCountdown',
+        title: 'Thời gian xét duyệt hồ sơ',
+        desc: 'Khoảng 2 – 3 ngày làm việc để rà soát tính xác thực và an toàn',
+      },
+      {
+        icon: 'EnvelopeSimple',
+        title: 'Nhận kết quả phê duyệt',
+        desc: 'Thông báo kết quả sẽ được gửi qua SMS và Email kèm tài khoản đối tác',
+      },
+      {
+        icon: 'SteeringWheel',
+        title: 'Kích hoạt quyền Tài xế',
+        desc: 'Tài khoản được nâng cấp sang vai trò DRIVER và sẵn sàng nhận cuốc xe',
+      },
+    ],
+  },
+  {
+    step: 4,
+    tag: 'BƯỚC 4 • BẮT ĐẦU NHẬN CHUYẾN',
+    title: 'Lăn bánh & Tăng thu nhập',
+    subtitle: 'Nhiều chính sách đãi ngộ và hỗ trợ hấp dẫn dành cho đối tác mới:',
+    lottie: require('@/assets/lottie/gift_box.json'),
+    accentColor: '#7C3AED',
+    bgColor: '#F5F3FF',
+    items: [
+      {
+        icon: 'Sparkle',
+        title: 'Thưởng chào mừng đến 500.000đ',
+        desc: 'Dành riêng cho đối tác mới hoàn thành các chuyến xe đầu tiên',
+      },
+      {
+        icon: 'ShieldCheck',
+        title: 'Bảo hiểm tai nạn 24/7',
+        desc: 'Bảo vệ toàn diện trong suốt quá trình hoạt động cùng SmartRide',
+      },
+      {
+        icon: 'Phone',
+        title: 'Hotline hỗ trợ đối tác 24/7',
+        desc: 'Tổng đài 1900 6868 luôn sẵn sàng hỗ trợ trên mọi nẻo đường',
+      },
+    ],
+  },
+];
+
+const renderGuideItemIcon = (iconName: string, color: string) => {
+  switch (iconName) {
+    case 'IdentificationCard':
+      return <IdentificationCard size={17} color={color} weight="bold" />;
+    case 'FileText':
+      return <FileText size={17} color={color} weight="bold" />;
+    case 'Car':
+      return <Car size={17} color={color} weight="bold" />;
+    case 'ShieldCheck':
+      return <ShieldCheck size={17} color={color} weight="bold" />;
+    case 'MapPin':
+      return <MapPin size={17} color={color} weight="bold" />;
+    case 'Camera':
+      return <Camera size={17} color={color} weight="bold" />;
+    case 'Sparkle':
+      return <Sparkle size={17} color={color} weight="bold" />;
+    case 'ClockCountdown':
+      return <ClockCountdown size={17} color={color} weight="bold" />;
+    case 'EnvelopeSimple':
+      return <EnvelopeSimple size={17} color={color} weight="bold" />;
+    case 'SteeringWheel':
+      return <SteeringWheel size={17} color={color} weight="bold" />;
+    case 'Phone':
+      return <Phone size={17} color={color} weight="bold" />;
+    default:
+      return <CheckCircle size={17} color={color} weight="bold" />;
+  }
+};
 
 export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -89,6 +244,14 @@ export default function ProfileScreen() {
   const [deletePassword, setDeletePassword] = useState('');
   const [showDeletePassword, setShowDeletePassword] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  // Driver Onboarding Guide Modal State
+  const [isDriverGuideVisible, setIsDriverGuideVisible] = useState(false);
+  const [currentGuideSlide, setCurrentGuideSlide] = useState(0);
+  const guideScrollRef = useRef<ScrollView>(null);
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const guideModalWidth = Math.min(windowWidth - 32, 420);
+  const guideSlideWidth = guideModalWidth - 32;
 
   // Load Profile from API (UC 2.4.7)
   const loadProfile = useCallback(async (isRefresh = false) => {
@@ -485,6 +648,12 @@ export default function ProfileScreen() {
 
   const handleSwitchToDriver = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const isDriver = (profileData?.account?.role || user?.account?.role) === 'DRIVER';
+    if (!isDriver) {
+      setCurrentGuideSlide(0);
+      setIsDriverGuideVisible(true);
+      return;
+    }
     Alert.alert(
       'Chuyển sang Tài xế',
       'Hệ thống sẽ đăng xuất tài khoản hiện tại để bạn đăng nhập vào tài khoản Tài xế đối tác.',
@@ -510,8 +679,9 @@ export default function ProfileScreen() {
 
   const isEmailVerified = profileData?.account?.isEmailVerified ?? true;
   const isPhoneVerified = profileData?.account?.isPhoneVerified ?? true;
+  const isDriver = (profileData?.account?.role || user?.account?.role) === 'DRIVER';
   const roleText =
-    (profileData?.account?.role || user?.account?.role) === 'DRIVER'
+    isDriver
       ? 'Tài xế đối tác'
       : (profileData?.account?.role || user?.account?.role) === 'ADMIN'
       ? 'Quản trị viên'
@@ -624,12 +794,11 @@ export default function ProfileScreen() {
                   <Phone size={18} color="#008055" weight="bold" />
                 </View>
                 <View style={styles.infoContent}>
-                  <Text style={styles.infoLabel}>Số điện thoại</Text>
-                  <View style={styles.valueWithBadge}>
-                    <Text style={styles.infoValue}>{displayPhone}</Text>
+                  <View style={styles.infoLabelRow}>
+                    <Text style={styles.infoLabel}>Số điện thoại</Text>
                     {isPhoneVerified ? (
                       <View style={styles.verifiedBadge}>
-                        <CheckCircle size={14} color="#059669" weight="fill" />
+                        <CheckCircle size={12} color="#059669" weight="fill" />
                         <Text style={styles.verifiedBadgeText}>Đã xác minh</Text>
                       </View>
                     ) : (
@@ -641,24 +810,24 @@ export default function ProfileScreen() {
                       </TouchableOpacity>
                     )}
                   </View>
+                  <Text style={styles.infoValue}>{displayPhone}</Text>
                 </View>
               </View>
 
               <View style={styles.divider} />
 
-              {/* Email có dấu kiểm xác minh ✓ */}
+              {/* Email có dấu kiểm xác minh */}
               <View style={styles.infoRow}>
                 <View style={[styles.iconBox, { backgroundColor: '#EFF6FF' }]}>
                   <EnvelopeSimple size={18} color="#2563EB" weight="bold" />
                 </View>
                 <View style={styles.infoContent}>
-                  <Text style={styles.infoLabel}>Email</Text>
-                  <View style={styles.valueWithBadge}>
-                    <Text style={styles.infoValue}>{displayEmail}</Text>
+                  <View style={styles.infoLabelRow}>
+                    <Text style={styles.infoLabel}>Email</Text>
                     {isEmailVerified ? (
                       <View style={styles.verifiedBadge}>
-                        <CheckCircle size={14} color="#059669" weight="fill" />
-                        <Text style={styles.verifiedBadgeText}>✓ Đã xác minh</Text>
+                        <CheckCircle size={12} color="#059669" weight="fill" />
+                        <Text style={styles.verifiedBadgeText}>Đã xác minh</Text>
                       </View>
                     ) : (
                       <View style={styles.unverifiedBadge}>
@@ -666,6 +835,9 @@ export default function ProfileScreen() {
                       </View>
                     )}
                   </View>
+                  <Text style={styles.infoValue} numberOfLines={1} ellipsizeMode="tail">
+                    {displayEmail}
+                  </Text>
                 </View>
               </View>
 
@@ -810,7 +982,7 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          {/* Nút Chuyển sang Tài xế */}
+          {/* Nút Chuyển sang Tài xế / Đăng ký Tài xế */}
           <View style={styles.section}>
             <TouchableOpacity
               style={styles.switchDriverBtn}
@@ -821,9 +993,13 @@ export default function ProfileScreen() {
                 <View style={styles.switchDriverIconBox}>
                   <SteeringWheel size={22} color="#FFFFFF" weight="bold" />
                 </View>
-                <View>
-                  <Text style={styles.switchDriverTitle}>Chuyển sang Tài xế</Text>
-                  <Text style={styles.switchDriverSub}>Đăng nhập tài khoản đối tác lái xe</Text>
+                <View style={styles.switchDriverTextWrap}>
+                  <Text style={styles.switchDriverTitle}>
+                    {isDriver ? 'Chuyển sang Tài xế' : 'Muốn trở thành tài xế trên SmartRide ?'}
+                  </Text>
+                  <Text style={styles.switchDriverSub}>
+                    {isDriver ? 'Đăng nhập tài khoản đối tác lái xe' : 'Xem hướng dẫn & quy trình đăng ký đối tác'}
+                  </Text>
                 </View>
               </View>
               <CaretRight size={18} color="#008055" weight="bold" />
@@ -1222,6 +1398,191 @@ export default function ProfileScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* MODAL HƯỚNG DẪN ĐĂNG KÝ TÀI XẾ (ONBOARDING SLIDES TRƯỢT NGANG) */}
+      <Modal
+        visible={isDriverGuideVisible}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => setIsDriverGuideVisible(false)}
+      >
+        <View style={styles.guideModalOverlay}>
+          <View style={[styles.guideModalCard, { width: guideModalWidth, maxHeight: windowHeight * 0.88 }]}>
+            {/* Header */}
+            <View style={styles.guideModalHeader}>
+              <View style={styles.guideHeaderTitleBox}>
+                <View style={styles.guideDriverBadge}>
+                  <SteeringWheel size={20} color="#008055" weight="bold" />
+                </View>
+                <View>
+                  <Text style={styles.guideModalTitle}>Trở thành Tài xế SmartRide</Text>
+                  <Text style={styles.guideModalSub}>
+                    Bước {currentGuideSlide + 1} / {DRIVER_GUIDE_STEPS.length}
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={styles.guideCloseBtn}
+                onPress={() => setIsDriverGuideVisible(false)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <X size={18} color={Colors.neutral[600]} weight="bold" />
+              </TouchableOpacity>
+            </View>
+
+            {/* Horizontal Carousel (Slide trượt ngang) */}
+            <ScrollView
+              ref={guideScrollRef}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              onMomentumScrollEnd={(e) => {
+                const idx = Math.round(e.nativeEvent.contentOffset.x / guideSlideWidth);
+                if (idx >= 0 && idx < DRIVER_GUIDE_STEPS.length) {
+                  setCurrentGuideSlide(idx);
+                }
+              }}
+              style={{ width: guideSlideWidth, alignSelf: 'center' }}
+            >
+              {DRIVER_GUIDE_STEPS.map((step, index) => (
+                <View key={index} style={[styles.guideSlide, { width: guideSlideWidth }]}>
+                  <ScrollView
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={styles.guideSlideContent}
+                  >
+                    {/* Illustration with Lottie Animation */}
+                    <View style={[styles.guideIllustrationBox, { backgroundColor: step.bgColor }]}>
+                      <LottieView
+                        source={step.lottie}
+                        autoPlay
+                        loop
+                        style={styles.guideLottie}
+                      />
+                    </View>
+
+                    {/* Step Tag */}
+                    <View style={[styles.guideStepTag, { backgroundColor: step.accentColor + '18' }]}>
+                      <Text style={[styles.guideStepTagText, { color: step.accentColor }]}>
+                        {step.tag}
+                      </Text>
+                    </View>
+
+                    {/* Title & Description */}
+                    <Text style={styles.guideSlideTitle}>{step.title}</Text>
+                    <Text style={styles.guideSlideSubtitle}>{step.subtitle}</Text>
+
+                    {/* Checklist / Details */}
+                    <View style={styles.guideItemsList}>
+                      {step.items.map((item, itemIdx) => (
+                        <View key={itemIdx} style={styles.guideItemRow}>
+                          <View
+                            style={[
+                              styles.guideItemIconBox,
+                              { backgroundColor: step.accentColor + '15' },
+                            ]}
+                          >
+                            {renderGuideItemIcon(item.icon, step.accentColor)}
+                          </View>
+                          <View style={styles.guideItemTextWrap}>
+                            <Text style={styles.guideItemTitle}>{item.title}</Text>
+                            <Text style={styles.guideItemDesc}>{item.desc}</Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  </ScrollView>
+                </View>
+              ))}
+            </ScrollView>
+
+            {/* Footer with Indicator & Action Buttons */}
+            <View style={styles.guideFooter}>
+              {/* Dots */}
+              <View style={styles.guideDotsRow}>
+                {DRIVER_GUIDE_STEPS.map((_, dotIdx) => (
+                  <TouchableOpacity
+                    key={dotIdx}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      guideScrollRef.current?.scrollTo({
+                        x: dotIdx * guideSlideWidth,
+                        animated: true,
+                      });
+                      setCurrentGuideSlide(dotIdx);
+                    }}
+                    style={[
+                      styles.guideDot,
+                      currentGuideSlide === dotIdx && styles.guideDotActive,
+                    ]}
+                  />
+                ))}
+              </View>
+
+              {/* Navigation Buttons */}
+              <View style={styles.guideButtonsRow}>
+                {currentGuideSlide > 0 ? (
+                  <TouchableOpacity
+                    style={styles.guideBackBtn}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      const nextSlide = currentGuideSlide - 1;
+                      guideScrollRef.current?.scrollTo({
+                        x: nextSlide * guideSlideWidth,
+                        animated: true,
+                      });
+                      setCurrentGuideSlide(nextSlide);
+                    }}
+                  >
+                    <CaretLeft size={16} color={Colors.neutral[700]} weight="bold" />
+                    <Text style={styles.guideBackBtnText}>Quay lại</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.guideBackBtn}
+                    onPress={() => setIsDriverGuideVisible(false)}
+                  >
+                    <Text style={styles.guideBackBtnText}>Để sau</Text>
+                  </TouchableOpacity>
+                )}
+
+                {currentGuideSlide < DRIVER_GUIDE_STEPS.length - 1 ? (
+                  <TouchableOpacity
+                    style={styles.guideNextBtn}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      const nextSlide = currentGuideSlide + 1;
+                      guideScrollRef.current?.scrollTo({
+                        x: nextSlide * guideSlideWidth,
+                        animated: true,
+                      });
+                      setCurrentGuideSlide(nextSlide);
+                    }}
+                  >
+                    <Text style={styles.guideNextBtnText}>Tiếp theo</Text>
+                    <CaretRight size={16} color="#FFFFFF" weight="bold" />
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.guideNextBtn, { backgroundColor: '#00B37D' }]}
+                    onPress={() => {
+                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                      setIsDriverGuideVisible(false);
+                      Toast.show({
+                        type: 'info',
+                        text1: 'Đăng ký tài xế SmartRide',
+                        text2: 'Vui lòng đến trung tâm tiếp nhận theo hướng dẫn nhé!',
+                      });
+                    }}
+                  >
+                    <Check size={16} color="#FFFFFF" weight="bold" />
+                    <Text style={styles.guideNextBtnText}>Đã hiểu & Đến trung tâm</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1371,6 +1732,12 @@ const styles = StyleSheet.create({
   infoContent: {
     flex: 1,
   },
+  infoLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+  },
   infoLabel: {
     fontFamily: FontFamily.regular,
     fontSize: 12,
@@ -1380,7 +1747,6 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.semiBold,
     fontSize: 14,
     color: Colors.neutral[800],
-    marginTop: 2,
   },
   valueWithBadge: {
     flexDirection: 'row',
@@ -1393,25 +1759,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#ECFDF5',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    gap: 3,
   },
   verifiedBadgeText: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
+    fontSize: 10.5,
     color: '#059669',
   },
   unverifiedBadge: {
     backgroundColor: '#FEF2F2',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
   },
   unverifiedBadgeText: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
+    fontSize: 10.5,
     color: '#DC2626',
   },
   divider: {
@@ -1449,6 +1815,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
+    flex: 1,
+    marginRight: 8,
+  },
+  switchDriverTextWrap: {
+    flex: 1,
   },
   switchDriverIconBox: {
     width: 40,
@@ -1674,5 +2045,202 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Colors.neutral[800],
     marginTop: 4,
+  },
+  // Driver Guide Modal Styles
+  guideModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: Spacing.md,
+  },
+  guideModalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.xl,
+    padding: Spacing.md,
+    ...Shadows.lg,
+    overflow: 'hidden',
+  },
+  guideModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Spacing.sm,
+    paddingBottom: Spacing.xs,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  guideHeaderTitleBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  guideDriverBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#E8FBF4',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  guideModalTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15.5,
+    color: Colors.neutral[900],
+  },
+  guideModalSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#008055',
+    marginTop: 1,
+  },
+  guideCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  guideSlide: {
+    flex: 1,
+  },
+  guideSlideContent: {
+    paddingVertical: 4,
+    paddingHorizontal: 2,
+  },
+  guideIllustrationBox: {
+    height: 120,
+    borderRadius: Radius.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+    overflow: 'hidden',
+  },
+  guideLottie: {
+    width: 130,
+    height: 110,
+  },
+  guideStepTag: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+    marginBottom: 6,
+  },
+  guideStepTagText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+  },
+  guideSlideTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15.5,
+    color: Colors.neutral[900],
+    marginBottom: 4,
+  },
+  guideSlideSubtitle: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: Colors.neutral[600],
+    lineHeight: 17,
+    marginBottom: 10,
+  },
+  guideItemsList: {
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderRadius: Radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  guideItemRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  guideItemIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  guideItemTextWrap: {
+    flex: 1,
+  },
+  guideItemTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12.5,
+    color: Colors.neutral[800],
+  },
+  guideItemDesc: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11.5,
+    color: Colors.neutral[600],
+    lineHeight: 16,
+    marginTop: 1,
+  },
+  guideFooter: {
+    marginTop: Spacing.sm,
+    paddingTop: Spacing.xs,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 10,
+  },
+  guideDotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
+  guideDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#CBD5E1',
+  },
+  guideDotActive: {
+    width: 22,
+    backgroundColor: '#00B37D',
+  },
+  guideButtonsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  guideBackBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: Radius.md,
+    backgroundColor: '#F1F5F9',
+  },
+  guideBackBtnText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 13,
+    color: Colors.neutral[700],
+  },
+  guideNextBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: Radius.md,
+    backgroundColor: '#008055',
+    ...Shadows.sm,
+  },
+  guideNextBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#FFFFFF',
   },
 });

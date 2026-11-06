@@ -62,6 +62,45 @@ export const authService = {
   },
 
   /**
+   * Đăng nhập / Đăng ký nhanh bằng Google OAuth
+   */
+  async loginWithGoogle(
+    token: string,
+    role?: 'PASSENGER' | 'DRIVER',
+  ): Promise<LoginResponse> {
+    try {
+      const res = await api.post<any>('/auth/google', {
+        token,
+        idToken: token,
+        role,
+      });
+
+      let payload = res.data;
+      while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+        payload = payload.data;
+      }
+
+      if (payload?.accessToken && payload?.user) {
+        const tokens: AuthTokens = {
+          accessToken: payload.accessToken,
+          refreshToken: payload.refreshToken,
+        };
+        const user: AuthUser = payload.user;
+        return { user, tokens };
+      }
+
+      throw new Error('Không nhận được dữ liệu xác thực từ máy chủ');
+    } catch (err: any) {
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Đăng nhập bằng tài khoản Google thất bại.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
+    }
+  },
+
+  /**
    * Yêu cầu gửi mã OTP
    */
   async requestOtp(phone: string): Promise<{ message: string; expiresInMinutes: number }> {

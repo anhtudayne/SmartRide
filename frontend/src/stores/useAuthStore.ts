@@ -9,6 +9,7 @@
  */
 
 import { create } from 'zustand';
+import { NativeModules } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { STORAGE_KEYS, IS_DEV_MODE } from '@/constants/config';
 import type { AuthUser, AuthTokens, Role } from '@/types/user.types';
@@ -62,6 +63,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   /** Đăng xuất: xóa tokens + reset state */
   logout: async () => {
+    // Đăng xuất Google Sign-In nếu có để lần sau luôn hiện bảng chọn tài khoản
+    if (NativeModules.RNGoogleSignin) {
+      try {
+        const { GoogleSignin } = await import('@react-native-google-signin/google-signin');
+        await GoogleSignin.signOut();
+      } catch {
+        // ignore
+      }
+    }
+
     await SecureStore.deleteItemAsync(STORAGE_KEYS.ACCESS_TOKEN);
     await SecureStore.deleteItemAsync(STORAGE_KEYS.REFRESH_TOKEN);
     await SecureStore.deleteItemAsync(STORAGE_KEYS.USER_ID);

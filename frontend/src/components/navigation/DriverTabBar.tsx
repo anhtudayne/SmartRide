@@ -109,7 +109,7 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
             accessibilityLabel={config.label}
           >
             {/* ─── Facebook-Style Capsule Highlight ─── */}
-            <View style={[styles.iconCapsule, isFocused && styles.iconCapsuleActive]}>
+            <View style={[styles.iconCapsule, isFocused && !isProfileTab && styles.iconCapsuleActive]}>
               {isProfileTab ? (
                 <View
                   style={[
@@ -152,12 +152,15 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
     </View>
   );
 
+  // Đảm bảo không bị Android Navigation Bar hoặc iOS Home Indicator che khuất
+  const bottomOffset = Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 12;
+
   return (
     <View
       style={[
         styles.outerContainer,
         {
-          bottom: Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 16,
+          bottom: bottomOffset,
         },
       ]}
     >
@@ -187,7 +190,7 @@ const styles = StyleSheet.create({
   pillContainer: {
     borderRadius: 36,
     overflow: 'hidden',
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    backgroundColor: Platform.OS === 'ios' ? 'rgba(255, 255, 255, 0.96)' : '#FFFFFF',
     borderWidth: 1,
     borderColor: 'rgba(0, 0, 0, 0.06)',
   },

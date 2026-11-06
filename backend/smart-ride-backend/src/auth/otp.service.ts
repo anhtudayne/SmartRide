@@ -16,7 +16,7 @@ export class OtpService {
       port: config.get<number>('REDIS_PORT', 6379),
       password: config.get<string>('REDIS_PASSWORD') || undefined,
     });
-    this.redis.on('error', (err) => {
+    this.redis?.on?.('error', (err) => {
       this.logger.warn(`Redis connection issue in OtpService: ${err.message}`);
     });
     this.otpExpiryMinutes = config.get<number>('OTP_EXPIRY_MINUTES', 10);
