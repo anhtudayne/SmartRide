@@ -105,30 +105,93 @@ export const authService = {
   },
 
   /**
-   * Đăng ký tài khoản mới (gửi OTP xác thực)
+   * Đăng ký tài khoản mới (gửi OTP xác thực về Email) theo UC 2.4.1
    */
-  async register(data: RegisterRequest): Promise<{ message: string }> {
-    pendingRegistration = data;
-    const res = await this.requestOtp(data.phone);
-    return {
-      message: res.message || `Mã OTP đã được gửi đến số ${data.phone}`,
-    };
+  async register(data: RegisterRequest): Promise<{ message: string; email: string }> {
+    try {
+      const res = await api.post<any>('/auth/register', {
+        fullname: data.fullname,
+        phone: data.phone,
+        email: data.email,
+        password: data.password,
+      });
+
+      let payload = res.data;
+      while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+        payload = payload.data;
+      }
+
+      return {
+        message: payload?.message || 'Đăng ký thành công! Vui lòng kiểm tra mã OTP gửi về email.',
+        email: data.email,
+      };
+    } catch (err: any) {
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Đăng ký thất bại. Vui lòng thử lại sau.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
+    }
   },
 
   /**
-   * Xác thực mã OTP khi đăng ký / đăng nhập
+   * Xác thực mã OTP Email khi hoàn tất đăng ký tài khoản (UC 2.4.1)
    */
-  async verifyRegistrationOtp(phone: string, otp: string): Promise<LoginResponse> {
-    return this.verifyOtp({
-      phone,
-      code: otp,
-      fullname: pendingRegistration?.fullname || 'Khách hàng SmartRide',
-      role: 'PASSENGER',
-    });
+  async verifyRegistrationOtp(email: string, code: string): Promise<{ message: string }> {
+    try {
+      const res = await api.post<any>('/auth/register/verify-otp', {
+        email: email.trim().toLowerCase(),
+        code: code.trim(),
+      });
+
+      let payload = res.data;
+      while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+        payload = payload.data;
+      }
+
+      return {
+        message: payload?.message || 'Xác minh tài khoản thành công!',
+      };
+    } catch (err: any) {
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Xác thực OTP thất bại.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
+    }
   },
 
   /**
-   * Gửi lại mã OTP
+   * Gửi lại mã OTP xác thực Email (UC 2.4.1 - Luồng A2/A3/A4)
+   */
+  async resendRegistrationOtp(email: string): Promise<{ message: string }> {
+    try {
+      const res = await api.post<any>('/auth/register/resend-otp', {
+        email: email.trim().toLowerCase(),
+      });
+
+      let payload = res.data;
+      while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+        payload = payload.data;
+      }
+
+      return {
+        message: payload?.message || 'Mã OTP mới đã được gửi tới email của bạn.',
+      };
+    } catch (err: any) {
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Không thể gửi lại mã OTP lúc này.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
+    }
+  },
+
+  /**
+   * Gửi lại mã OTP qua SĐT (dành cho luồng đăng nhập nhanh bằng OTP)
    */
   async resendOtp(phone: string): Promise<{ message: string }> {
     const res = await this.requestOtp(phone);

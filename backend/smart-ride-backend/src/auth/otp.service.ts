@@ -19,7 +19,7 @@ export class OtpService {
     this.redis.on('error', (err) => {
       this.logger.warn(`Redis connection issue in OtpService: ${err.message}`);
     });
-    this.otpExpiryMinutes = config.get<number>('OTP_EXPIRY_MINUTES', 5);
+    this.otpExpiryMinutes = config.get<number>('OTP_EXPIRY_MINUTES', 10);
     this.maxAttempts = config.get<number>('OTP_MAX_ATTEMPTS', 5);
     this.lockMinutes = config.get<number>('OTP_LOCK_MINUTES', 15);
   }
@@ -134,5 +134,126 @@ export class OtpService {
   async getRemainingAttempts(phone: string): Promise<number> {
     const attempts = await this.redis.get(this.attemptsKey(phone));
     return this.maxAttempts - (attempts ? parseInt(attempts, 10) : 0);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // EMAIL OTP LOGIC (Phục vụ đăng ký tài khoản theo đặc tả)
+  // ═══════════════════════════════════════════════════════════════
+
+  private emailOtpKey(email: string): string {
+    return `email_otp:${email.toLowerCase().trim()}`;
+  }
+
+  private emailOtpAttemptsKey(email: string): string {
+    return `email_otp_attempts:${email.toLowerCase().trim()}`;
+  }
+
+  private emailOtpResendKey(email: string): string {
+    return `email_otp_resend_cooldown:${email.toLowerCase().trim()}`;
+  }
+
+  private emailOtpHourlyCountKey(email: string): string {
+    return `email_otp_hourly:${email.toLowerCase().trim()}`;
+  }
+
+  /**
+   * Kiểm tra xem email có đang trong thời gian chờ cooldown 60s hay không
+   */
+  async checkEmailResendCooldown(email: string): Promise<number> {
+    const ttl = await this.redis.ttl(this.emailOtpResendKey(email));
+    return ttl > 0 ? ttl : 0;
+  }
+
+  /**
+   * Kiểm tra giới hạn 5 lần gửi OTP / giờ cho mỗi email
+   */
+  async checkEmailHourlyLimit(email: string): Promise<boolean> {
+    const countStr = await this.redis.get(this.emailOtpHourlyCountKey(email));
+    const count = countStr ? parseInt(countStr, 10) : 0;
+    return count >= 5;
+  }
+
+  /**
+   * Sinh mã OTP 6 số cho Email (hiệu lực 10 phút), thiết lập cooldown 60s và tăng hourly count
+   */
+  async generateEmailOtp(email: string): Promise<string> {
+    const normalizedEmail = email.toLowerCase().trim();
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+
+    // Lưu mã OTP với thời hạn 10 phút
+    await this.redis.setex(
+      this.emailOtpKey(normalizedEmail),
+      10 * 60,
+      code,
+    );
+
+    // Reset bộ đếm số lần nhập sai
+    await this.redis.del(this.emailOtpAttemptsKey(normalizedEmail));
+
+    // Cooldown 60s trước khi được gửi lại
+    await this.redis.setex(this.emailOtpResendKey(normalizedEmail), 60, '1');
+
+    // Tăng số lần gửi trong giờ (hết hạn sau 3600s)
+    const hourlyKey = this.emailOtpHourlyCountKey(normalizedEmail);
+    const current = await this.redis.incr(hourlyKey);
+    if (current === 1) {
+      await this.redis.expire(hourlyKey, 3600);
+    }
+
+    // Log console (Mock dịch vụ gửi email)
+    this.logger.log(`\n========================================================\n📧 [MOCK EMAIL SERVICE] OTP gửi tới: ${normalizedEmail}\n🔢 MÃ OTP: ${code}\n⏳ Hiệu lực: 10 phút\n========================================================\n`);
+
+    return code;
+  }
+
+  /**
+   * Xác thực mã OTP gửi qua Email
+   */
+  async verifyEmailOtp(
+    email: string,
+    code: string,
+  ): Promise<{ success: boolean; reason?: 'INVALID_CODE' | 'EXPIRED' | 'MAX_ATTEMPTS' | 'NOT_FOUND'; remainingAttempts?: number }> {
+    const normalizedEmail = email.toLowerCase().trim();
+
+    // Dev bypass test
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      process.env.NODE_ENV !== 'test' &&
+      code === '123456'
+    ) {
+      this.logger.log(`📧 [DEV OTP BYPASS] Accepted OTP 123456 for ${normalizedEmail}`);
+      await this.redis.del(this.emailOtpKey(normalizedEmail));
+      await this.redis.del(this.emailOtpAttemptsKey(normalizedEmail));
+      return { success: true };
+    }
+
+    const storedCode = await this.redis.get(this.emailOtpKey(normalizedEmail));
+
+    if (!storedCode) {
+      return { success: false, reason: 'EXPIRED' };
+    }
+
+    if (storedCode === code) {
+      await this.redis.del(this.emailOtpKey(normalizedEmail));
+      await this.redis.del(this.emailOtpAttemptsKey(normalizedEmail));
+      return { success: true };
+    }
+
+    // Sai mã -> tăng số lần thử
+    const attemptsKey = this.emailOtpAttemptsKey(normalizedEmail);
+    const attempts = await this.redis.incr(attemptsKey);
+    await this.redis.expire(attemptsKey, 10 * 60);
+
+    const remaining = 5 - attempts;
+
+    if (attempts >= 5) {
+      // Vô hiệu hóa ngay mã OTP này
+      await this.redis.del(this.emailOtpKey(normalizedEmail));
+      await this.redis.del(attemptsKey);
+      this.logger.warn(`📧 Email OTP for ${normalizedEmail} invalidated after 5 failed attempts.`);
+      return { success: false, reason: 'MAX_ATTEMPTS', remainingAttempts: 0 };
+    }
+
+    return { success: false, reason: 'INVALID_CODE', remainingAttempts: remaining };
   }
 }

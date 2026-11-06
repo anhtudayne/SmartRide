@@ -75,10 +75,14 @@ export default function RegisterScreen() {
         text2: result.message,
       });
 
-      // Navigate đến OTP verify với phone number
+      // Navigate đến OTP verify với email và phone
       router.push({
         pathname: '/(auth)/otp-verify',
-        params: { phone: data.phone },
+        params: {
+          email: data.email,
+          phone: data.phone,
+          mode: 'register',
+        },
       });
     } catch (error) {
       Toast.show({

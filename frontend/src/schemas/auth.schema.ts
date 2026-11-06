@@ -9,7 +9,7 @@ import { z } from 'zod/v4';
 
 // ─── Regex patterns ───
 const PHONE_REGEX = /^(0[3|5|7|8|9])+([0-9]{8})$/;
-const PASSWORD_MIN_LENGTH = 6;
+const PASSWORD_MIN_LENGTH = 8;
 
 // ─── Login Schema ───
 export const loginSchema = z.object({
@@ -46,8 +46,8 @@ export const registerSchema = z
       .string()
       .min(PASSWORD_MIN_LENGTH, `Mật khẩu tối thiểu ${PASSWORD_MIN_LENGTH} ký tự`)
       .regex(
-        /^(?=.*[a-zA-Z])(?=.*[0-9])/,
-        'Mật khẩu phải có ít nhất 1 chữ cái và 1 chữ số'
+        /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/,
+        'Mật khẩu phải chứa ít nhất 1 chữ hoa, 1 chữ thường và 1 chữ số'
       ),
     confirmPassword: z.string().min(1, 'Vui lòng xác nhận mật khẩu'),
     acceptTerms: z.boolean().refine((val) => val === true, {

@@ -81,6 +81,7 @@ enum PaymentStatus {
 enum AccountStatus {
   ACTIVE
   INACTIVE
+  PENDING_VERIFICATION
   BANNED
 }
 
