@@ -34,8 +34,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       },
     });
 
-    // Nếu DB vừa re-seed khiến accountId thay đổi, tìm lại theo số điện thoại trong token
-    if ((!account || (payload.phone && account.phone !== payload.phone)) && payload.phone) {
+    // Nếu DB vừa re-seed khiến accountId không tìm thấy theo id, tìm lại theo số điện thoại trong token
+    if (!account && payload.phone) {
       account = await this.prisma.userAccount.findUnique({
         where: { phone: payload.phone },
         include: {

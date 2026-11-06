@@ -2,14 +2,32 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { VerifyDriverDto } from './dto/verify-driver.dto.js';
-import { VerificationStatus } from '@prisma/client';
+import { OnboardDriverDto } from './dto/onboard-driver.dto.js';
+import {
+  VerificationStatus,
+  VerificationType,
+  AccountStatus,
+  DocumentType,
+  Role,
+  VehicleType,
+  RequestAcceptanceStrategy,
+  TripStatus,
+} from '@prisma/client';
+import { CloudinaryService } from '../common/cloudinary/cloudinary.service.js';
 
 @Injectable()
 export class AdminService {
-  constructor(private prisma: PrismaService) {}
+  private readonly logger = new Logger(AdminService.name);
+
+  constructor(
+    private prisma: PrismaService,
+    private cloudinaryService: CloudinaryService,
+  ) {}
 
   /**
    * UC-10 (Admin): Duyệt / từ chối hồ sơ tài xế
@@ -21,6 +39,15 @@ export class AdminService {
   ) {
     const record = await this.prisma.verificationRecord.findUnique({
       where: { id: verificationId },
+      include: {
+        document: {
+          include: {
+            driver: {
+              include: { user: { include: { account: true } } },
+            },
+          },
+        },
+      },
     });
 
     if (!record) {
@@ -45,7 +72,7 @@ export class AdminService {
       where: { userId: adminUserId },
     });
 
-    return this.prisma.verificationRecord.update({
+    const updated = await this.prisma.verificationRecord.update({
       where: { id: verificationId },
       data: {
         status: dto.status,
@@ -54,6 +81,8 @@ export class AdminService {
         verifiedAt: new Date(),
       },
     });
+
+    return updated;
   }
 
   /**
@@ -68,32 +97,66 @@ export class AdminService {
             driver: {
               include: {
                 user: {
-                  select: { fullname: true, avatarUrl: true },
+                  select: {
+                    fullname: true,
+                    avatarUrl: true,
+                    account: {
+                      select: { phone: true, email: true },
+                    },
+                  },
                 },
               },
             },
           },
         },
-        vehicle: true,
+        vehicle: {
+          include: {
+            driver: {
+              include: {
+                user: {
+                  select: {
+                    fullname: true,
+                    avatarUrl: true,
+                    account: {
+                      select: { phone: true, email: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
       orderBy: { createdAt: 'asc' },
     });
   }
 
   /**
-   * Danh sách tất cả users (phân trang)
+   * Danh sách tất cả users (phân trang, hỗ trợ tìm kiếm)
    */
-  async getAllUsers(page = 1, limit = 20) {
+  async getAllUsers(page = 1, limit = 20, search?: string) {
     const skip = (page - 1) * limit;
+
+    const where: any = {};
+    if (search && search.trim()) {
+      const q = search.trim();
+      where.OR = [
+        { fullname: { contains: q, mode: 'insensitive' } },
+        { account: { phone: { contains: q, mode: 'insensitive' } } },
+        { account: { email: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
     const [users, total] = await Promise.all([
       this.prisma.user.findMany({
+        where,
         skip,
         take: limit,
         include: {
           account: {
             select: {
               phone: true,
+              email: true,
               role: true,
               status: true,
               lastLoginAt: true,
@@ -102,7 +165,7 @@ export class AdminService {
         },
         orderBy: { createdAt: 'desc' },
       }),
-      this.prisma.user.count(),
+      this.prisma.user.count({ where }),
     ]);
 
     return {
@@ -110,6 +173,543 @@ export class AdminService {
       total,
       page,
       totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  /**
+   * Danh sách tài xế đối tác (cho Admin Web, hỗ trợ tìm kiếm)
+   */
+  async getAllDrivers(page = 1, limit = 20, search?: string) {
+    const skip = (page - 1) * limit;
+
+    const where: any = {
+      user: {
+        account: {
+          role: Role.DRIVER,
+        },
+      },
+    };
+
+    if (search && search.trim()) {
+      const q = search.trim();
+      where.AND = [
+        {
+          OR: [
+            { user: { fullname: { contains: q, mode: 'insensitive' } } },
+            { user: { account: { phone: { contains: q, mode: 'insensitive' } } } },
+            { user: { account: { email: { contains: q, mode: 'insensitive' } } } },
+            { vehicles: { some: { licensePlate: { contains: q, mode: 'insensitive' } } } },
+          ],
+        },
+      ];
+    }
+
+    const [drivers, total] = await Promise.all([
+      this.prisma.driver.findMany({
+        where,
+        skip,
+        take: limit,
+        include: {
+          user: {
+            include: {
+              account: {
+                select: {
+                  id: true,
+                  phone: true,
+                  email: true,
+                  status: true,
+                  lastLoginAt: true,
+                },
+              },
+            },
+          },
+          wallet: true,
+          documents: {
+            include: { verification: true },
+          },
+          vehicles: true,
+        },
+        orderBy: { id: 'desc' },
+      }),
+      this.prisma.driver.count({ where }),
+    ]);
+
+    // Format theo chuẩn admin-web mong muốn
+    const formatted = drivers.map((d: any) => ({
+      userId: d.userId,
+      accountId: d.user?.account?.id,
+      fullname: d.user?.fullname || '',
+      phone: d.user?.account?.phone || '',
+      email: d.user?.account?.email || '',
+      status: d.user?.account?.status || AccountStatus.ACTIVE,
+      lastLoginAt: d.user?.account?.lastLoginAt || null,
+      driver: {
+        id: d.id,
+        wallet: d.wallet
+          ? {
+              id: d.wallet.id,
+              balance: Number(d.wallet.balance),
+            }
+          : null,
+        documents: d.documents,
+        vehicles: d.vehicles,
+      },
+    }));
+
+    return {
+      data: formatted,
+      total,
+      page,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  /**
+   * Cập nhật trạng thái tài xế (Khóa / Mở khóa)
+   */
+  async updateDriverStatus(userId: number, status: AccountStatus) {
+    const account = await this.prisma.userAccount.findUnique({
+      where: { userId },
+    });
+
+    if (!account) {
+      throw new NotFoundException('Không tìm thấy tài khoản người dùng');
+    }
+
+    return this.prisma.userAccount.update({
+      where: { id: account.id },
+      data: { status },
+    });
+  }
+
+  /**
+   * Loại bỏ tư cách tài xế (Chuyển về PASSENGER và vô hiệu hoá phương tiện)
+   */
+  async revokeDriverRole(userId: number) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        account: true,
+        driver: {
+          include: {
+            trips: {
+              where: {
+                status: {
+                  in: [
+                    TripStatus.PUBLISHED,
+                    TripStatus.OPEN_FOR_BOOKING,
+                    TripStatus.PARTIALLY_BOOKED,
+                    TripStatus.FULL,
+                    TripStatus.IN_PROGRESS,
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!user || !user.account) {
+      throw new NotFoundException('Không tìm thấy tài khoản người dùng');
+    }
+
+    if (user.account.role !== Role.DRIVER) {
+      throw new BadRequestException('Người dùng này hiện không có vai trò tài xế');
+    }
+
+    if (user.driver?.trips && user.driver.trips.length > 0) {
+      throw new BadRequestException(
+        'Tài xế đang có chuyến đi đã công bố hoặc đang diễn ra, không thể loại bỏ tư cách tài xế lúc này!',
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      // 1. Chuyển vai trò tài khoản về PASSENGER
+      await tx.userAccount.update({
+        where: { id: user.account!.id },
+        data: { role: Role.PASSENGER },
+      });
+
+      // 2. Vô hiệu hóa phương tiện của tài xế
+      if (user.driver) {
+        await tx.vehicle.updateMany({
+          where: { driverId: user.driver.id },
+          data: { isActive: false, isDefault: false },
+        });
+
+        // 3. Vô hiệu hóa các tuyến hoạt động nếu có
+        await tx.operatingRoute.updateMany({
+          where: { driverId: user.driver.id },
+          data: { isActive: false },
+        });
+      }
+    });
+
+    this.logger.log(`Admin đã loại bỏ tư cách tài xế của người dùng ID ${userId} (${user.fullname})`);
+
+    return {
+      success: true,
+      message: `Đã loại bỏ tư cách tài xế của ${user.fullname}. Tài khoản đã trở về Hành khách thường.`,
+    };
+  }
+
+  /**
+   * Nạp tiền ví demo cho tài xế từ Admin Web
+   */
+  async transferToDriverWallet(userId: number, amount: number, note: string) {
+    if (!amount || amount <= 0) {
+      throw new BadRequestException('Số tiền nạp phải lớn hơn 0');
+    }
+
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: { wallet: true },
+    });
+
+    if (!driver || !driver.wallet) {
+      throw new NotFoundException('Không tìm thấy ví tài xế');
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const updatedWallet = await tx.driverWallet.update({
+        where: { id: driver.wallet!.id },
+        data: {
+          balance: {
+            increment: amount,
+          },
+        },
+      });
+
+      await tx.walletTransaction.create({
+        data: {
+          walletId: driver.wallet!.id,
+          amount,
+          balanceAfter: updatedWallet.balance,
+          type: 'TOP_UP',
+          description: note || '[Demo] Admin nạp tiền vào ví đối tác',
+          transactionRef: `ADM-${Date.now()}`,
+        },
+      });
+
+      return updatedWallet;
+    });
+
+    return {
+      message: `Đã nạp ${amount.toLocaleString('vi-VN')} đ vào ví tài xế thành công!`,
+      newBalance: Number(result.balance),
+    };
+  }
+
+  /**
+   * Lấy danh sách giấy tờ của một tài xế cụ thể (cho Admin Web)
+   */
+  async getDriverDocuments(driverId: number) {
+    return this.prisma.driverDocument.findMany({
+      where: { driverId },
+      include: { verification: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /**
+   * Admin tiếp nhận & nộp giấy tờ trực tiếp cho tài xế từ trang Admin Web
+   * (Tự động duyệt APPROVED vì tài xế mang giấy tờ gốc đến văn phòng nộp)
+   */
+  async saveDriverDocumentByAdmin(
+    driverId: number,
+    adminUserId: number,
+    dto: {
+      documentType: DocumentType;
+      documentNumber: string;
+      imageFrontUrl: string;
+      imageBackUrl: string;
+      expiryDate?: string;
+    },
+  ) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { id: driverId },
+      include: { user: { include: { account: true } } },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Không tìm thấy đối tác tài xế');
+    }
+
+    // 1. Lưu hoặc cập nhật giấy tờ
+    let document = await this.prisma.driverDocument.findFirst({
+      where: {
+        driverId,
+        documentType: dto.documentType,
+      },
+    });
+
+    if (document) {
+      document = await this.prisma.driverDocument.update({
+        where: { id: document.id },
+        data: {
+          documentNumber: dto.documentNumber,
+          imageFrontUrl: dto.imageFrontUrl,
+          imageBackUrl: dto.imageBackUrl,
+          expiryDate: dto.expiryDate ? new Date(dto.expiryDate) : null,
+        },
+      });
+    } else {
+      document = await this.prisma.driverDocument.create({
+        data: {
+          driverId,
+          documentType: dto.documentType,
+          documentNumber: dto.documentNumber,
+          imageFrontUrl: dto.imageFrontUrl,
+          imageBackUrl: dto.imageBackUrl,
+          expiryDate: dto.expiryDate ? new Date(dto.expiryDate) : null,
+        },
+      });
+    }
+
+    // 2. Tự động xác thực APPROVED bởi Admin
+    const admin = await this.prisma.admin.findUnique({
+      where: { userId: adminUserId },
+    });
+
+    await this.prisma.verificationRecord.upsert({
+      where: { documentId: document.id },
+      create: {
+        documentId: document.id,
+        verificationType: 'DOCUMENT',
+        status: VerificationStatus.APPROVED,
+        adminId: admin?.id,
+        verifiedAt: new Date(),
+      },
+      update: {
+        status: VerificationStatus.APPROVED,
+        adminId: admin?.id,
+        verifiedAt: new Date(),
+        rejectionReason: null,
+      },
+    });
+
+    // 3. Nếu tài khoản tài xế chưa ACTIVE, kích hoạt tài khoản
+    if (driver.user.account && driver.user.account.status !== AccountStatus.ACTIVE) {
+      await this.prisma.userAccount.update({
+        where: { id: driver.user.account.id },
+        data: { status: AccountStatus.ACTIVE },
+      });
+    }
+
+    this.logger.log(
+      `Admin ID ${adminUserId} đã nộp & xác thực giấy tờ ${dto.documentType} cho tài xế ID ${driverId}`,
+    );
+
+    return {
+      message: 'Nộp và xác thực giấy tờ tài xế thành công!',
+      document,
+    };
+  }
+
+  /**
+   * Onboard tài xế trực tiếp tại quầy / trung tâm bởi Admin:
+   * Chuyển user thường thành DRIVER hoặc tạo mới,
+   * Tạo hồ sơ xe (APPROVED), lưu giấy tờ (APPROVED), kích hoạt ví & tài khoản.
+   */
+  async onboardDriver(adminUserId: number, dto: OnboardDriverDto) {
+    const admin = await this.prisma.admin.findUnique({
+      where: { userId: adminUserId },
+    });
+
+    let user: any = null;
+
+    if (dto.userId) {
+      user = await this.prisma.user.findUnique({
+        where: { id: dto.userId },
+        include: { account: true, driver: true },
+      });
+      if (!user) {
+        throw new NotFoundException(`Không tìm thấy người dùng ID ${dto.userId}`);
+      }
+    } else {
+      if (!dto.phone) {
+        throw new BadRequestException('Vui lòng chọn người dùng hoặc nhập số điện thoại');
+      }
+
+      // Kiểm tra xem số điện thoại hoặc email đã tồn tại chưa
+      const existingAccount = await this.prisma.userAccount.findFirst({
+        where: {
+          OR: [
+            { phone: dto.phone },
+            ...(dto.email ? [{ email: dto.email }] : []),
+          ],
+        },
+        include: { user: { include: { driver: true } } },
+      });
+
+      if (existingAccount) {
+        user = existingAccount.user;
+      } else {
+        // Tạo người dùng mới với mật khẩu mặc định
+        const defaultPassword = 'password123';
+        const passwordHash = await bcrypt.hash(defaultPassword, 10);
+        user = await this.prisma.user.create({
+          data: {
+            fullname: dto.fullname || `Tài xế ${dto.phone}`,
+            account: {
+              create: {
+                phone: dto.phone,
+                email: dto.email || `${dto.phone}@smartride.vn`,
+                passwordHash,
+                role: Role.DRIVER,
+                status: AccountStatus.ACTIVE,
+              },
+            },
+          },
+          include: { account: true, driver: true },
+        });
+      }
+    }
+
+    // Đảm bảo vai trò tài xế & tài khoản ACTIVE
+    if (user.account) {
+      await this.prisma.userAccount.update({
+        where: { id: user.account.id },
+        data: {
+          role: Role.DRIVER,
+          status: AccountStatus.ACTIVE,
+        },
+      });
+    }
+
+    // Đảm bảo Driver profile & Wallet & Stats tồn tại
+    let driver = user.driver;
+    if (!driver) {
+      driver = await this.prisma.driver.create({
+        data: {
+          userId: user.id,
+          acceptanceStrategy: RequestAcceptanceStrategy.AUTO_ACCEPT,
+          statistics: {
+            create: {
+              totalTrips: 0,
+              totalEarnings: 0,
+              totalPassengers: 0,
+              totalDistanceKm: 0,
+              totalReviews: 0,
+              completionRate: 100,
+              cancellationCount: 0,
+            },
+          },
+          wallet: {
+            create: {
+              balance: 0,
+              minimumBalance: 50000,
+            },
+          },
+        },
+      });
+    }
+
+    // Xác định vehicleType
+    let vehicleType: VehicleType = dto.vehicleType || VehicleType.CAR_4_SEATS;
+    if (!dto.vehicleType) {
+      const seats = Number(dto.seatCapacity) || 4;
+      vehicleType =
+        seats >= 10
+          ? VehicleType.CAR_10_SEATS
+          : seats >= 7
+          ? VehicleType.CAR_7_SEATS
+          : VehicleType.CAR_4_SEATS;
+    }
+
+    const cleanPlate = dto.licensePlate.trim().toUpperCase();
+
+    // Kiểm tra biển số xe
+    let vehicle = await this.prisma.vehicle.findUnique({
+      where: { licensePlate: cleanPlate },
+    });
+
+    if (vehicle && vehicle.driverId !== driver.id) {
+      throw new BadRequestException(`Biển số xe ${cleanPlate} đã được đăng ký bởi tài xế khác`);
+    }
+
+    if (!vehicle) {
+      const existingCount = await this.prisma.vehicle.count({
+        where: { driverId: driver.id },
+      });
+
+      vehicle = await this.prisma.vehicle.create({
+        data: {
+          driverId: driver.id,
+          brand: dto.brand,
+          model: dto.model,
+          licensePlate: cleanPlate,
+          color: dto.color || 'Trắng',
+          seatCapacity: Number(dto.seatCapacity),
+          manufactureYear: Number(dto.manufactureYear || new Date().getFullYear()),
+          vehicleType,
+          photoFrontUrl: dto.imageFrontUrl || null,
+          photoBackUrl: dto.imageBackUrl || null,
+          isDefault: existingCount === 0,
+          isActive: true,
+        },
+      });
+
+      // Tạo verification record cho phương tiện
+      await this.prisma.verificationRecord.create({
+        data: {
+          vehicleId: vehicle.id,
+          verificationType: VerificationType.VEHICLE,
+          status: VerificationStatus.APPROVED,
+          adminId: admin?.id,
+          verifiedAt: new Date(),
+        },
+      });
+    }
+
+    // Xử lý nộp giấy tờ nếu có
+    if (dto.documentType && (dto.documentNumber || dto.imageFrontUrl)) {
+      const document = await this.prisma.driverDocument.create({
+        data: {
+          driverId: driver.id,
+          documentType: dto.documentType,
+          documentNumber: dto.documentNumber || 'N/A',
+          imageFrontUrl: dto.imageFrontUrl || '',
+          imageBackUrl: dto.imageBackUrl || '',
+          expiryDate: dto.expiryDate ? new Date(dto.expiryDate) : null,
+        },
+      });
+
+      await this.prisma.verificationRecord.create({
+        data: {
+          documentId: document.id,
+          verificationType: VerificationType.DOCUMENT,
+          status: VerificationStatus.APPROVED,
+          adminId: admin?.id,
+          verifiedAt: new Date(),
+        },
+      });
+    }
+
+    this.logger.log(
+      `Admin ID ${adminUserId} đã tiếp nhận & phê duyệt tài xế ID ${driver.id} (User: ${user.fullname})`,
+    );
+
+    return {
+      success: true,
+      message: 'Tiếp nhận hồ sơ & đăng ký tài xế thành công!',
+      driverId: driver.id,
+      userId: user.id,
+      vehicleId: vehicle.id,
+    };
+  }
+
+  /**
+   * Upload ảnh giấy tờ lên Cloudinary
+   */
+  async uploadAdminImage(file: Express.Multer.File) {
+    if (!file) {
+      throw new BadRequestException('Vui lòng chọn tệp ảnh');
+    }
+    const result = await this.cloudinaryService.uploadImage(file, 'smartride/documents');
+    return {
+      url: result.secure_url,
     };
   }
 }

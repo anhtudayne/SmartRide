@@ -13,7 +13,7 @@
  * - Hỗ trợ đối tác & Đăng xuất
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter, useFocusEffect } from 'expo-router';
 import Animated, { FadeInDown } from 'react-native-reanimated';
+import * as ImagePicker from 'expo-image-picker';
 import {
   Car,
   ShieldCheck,
@@ -47,10 +48,19 @@ import {
   Clock,
   Sparkle,
   PencilSimpleLine,
+  PencilSimple,
   X,
   XCircle,
   WarningCircle,
   Image as ImageIcon,
+  Camera,
+  LockKey,
+  Trash,
+  Eye,
+  EyeSlash,
+  Phone,
+  EnvelopeSimple,
+  UserCircle,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -59,6 +69,7 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { userService, type UserProfileResponse } from '@/services/userService';
 import {
   getDriverVehicle,
   getDriverStats,
@@ -76,13 +87,46 @@ const SEAT_OPTIONS = [4, 7, 10, 16];
 export default function DriverProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { user, logout } = useAuthStore();
+  const { user, logout, updateUser } = useAuthStore();
 
   const [vehicle, setVehicle] = useState<DriverVehicle | null>(null);
   const [stats, setStats] = useState<DriverStats | null>(null);
   const [documents, setDocuments] = useState<DriverDocumentItem[]>([]);
   const [autoAccept, setAutoAccept] = useState(true);
   const [soundAlerts, setSoundAlerts] = useState(true);
+
+  // Avatar uploading state
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+
+  // Edit Profile Modal State
+  const [isEditProfileModalVisible, setIsEditProfileModalVisible] = useState(false);
+  const [editFullname, setEditFullname] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  // Email OTP Modal State (UC 2.4.8 Luồng A1)
+  const [isOtpModalVisible, setIsOtpModalVisible] = useState(false);
+  const [pendingNewEmail, setPendingNewEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [otpCountdown, setOtpCountdown] = useState(60);
+
+  // Change Password Modal State (UC 2.4.6)
+  const [isChangePasswordModalVisible, setIsChangePasswordModalVisible] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+
+  // Delete Account Modal State
+  const [isDeleteModalVisible, setIsDeleteModalVisible] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   // Edit Vehicle Modal State
   const [isEditVehicleModalVisible, setIsEditVehicleModalVisible] = useState(false);
@@ -99,14 +143,27 @@ export default function DriverProfileScreen() {
 
   const loadData = useCallback(async () => {
     try {
-      const [v, s, docs] = await Promise.all([
+      const [v, s, docs, profile] = await Promise.all([
         getDriverVehicle(),
         getDriverStats(),
         getDriverDocuments(),
+        userService.getProfile().catch(() => null),
       ]);
       setVehicle(v);
       setStats(s);
       setDocuments(docs);
+
+      if (profile) {
+        const currentUser = useAuthStore.getState().user;
+        useAuthStore.getState().updateUser({
+          ...(profile.fullname ? { fullname: profile.fullname } : {}),
+          ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+          account: {
+            ...currentUser?.account,
+            ...(profile.account || {}),
+          } as any,
+        });
+      }
     } catch (err) {
       console.error('[DriverProfile] Error loading data:', err);
     }
@@ -117,6 +174,306 @@ export default function DriverProfileScreen() {
       loadData();
     }, [loadData]),
   );
+
+  // Countdown timer cho OTP đổi Email
+  useEffect(() => {
+    let timer: any;
+    if (isOtpModalVisible && otpCountdown > 0) {
+      timer = setInterval(() => {
+        setOtpCountdown((prev) => prev - 1);
+      }, 1000);
+    }
+    return () => clearInterval(timer);
+  }, [isOtpModalVisible, otpCountdown]);
+
+  // Upload Avatar lên Cloudinary (UC 2.4.8)
+  const handlePickAndUploadAvatar = async () => {
+    try {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Quyền truy cập', 'Vui lòng cấp quyền truy cập thư viện ảnh để đổi ảnh đại diện.');
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
+
+      if (result.canceled || !result.assets || result.assets.length === 0) {
+        return;
+      }
+
+      const asset = result.assets[0];
+      if (asset.fileSize && asset.fileSize > 5 * 1024 * 1024) {
+        Alert.alert('Lỗi kích thước ảnh', 'Kích thước ảnh không được vượt quá 5MB.');
+        return;
+      }
+
+      setIsUploadingAvatar(true);
+      const uploadRes = await userService.uploadAvatar(asset.uri);
+      updateUser({ avatarUrl: uploadRes.avatarUrl });
+
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Toast.show({
+        type: 'success',
+        text1: 'Thành công',
+        text2: 'Ảnh đại diện tài xế đã được cập nhật!',
+      });
+      loadData();
+    } catch (error: any) {
+      console.error('[DriverProfile] Upload avatar error:', error);
+      Alert.alert('Lỗi tải ảnh', error.response?.data?.message || 'Không thể tải ảnh đại diện lên máy chủ.');
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
+
+  // Mở modal Chỉnh sửa thông tin tài khoản
+  const handleOpenEditProfile = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setEditFullname(user?.fullname || '');
+    setEditPhone(user?.account?.phone || '');
+    setEditEmail(user?.account?.email || '');
+    setIsEditProfileModalVisible(true);
+  };
+
+  // Lưu chỉnh sửa hồ sơ tài xế (UC 2.4.8)
+  const handleSaveProfile = async () => {
+    const trimmedName = editFullname.trim();
+    const trimmedPhone = editPhone.trim();
+    const trimmedEmail = editEmail.trim();
+
+    if (!trimmedName) {
+      Alert.alert('Lỗi nhập liệu', 'Vui lòng nhập họ và tên.');
+      return;
+    }
+
+    if (!trimmedPhone || !/^(0|\+84)[3|5|7|8|9][0-9]{8}$/.test(trimmedPhone)) {
+      Alert.alert('Lỗi nhập liệu', 'Số điện thoại không hợp lệ (10 số, bắt đầu bằng 03, 05, 07, 08, 09).');
+      return;
+    }
+
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      Alert.alert('Lỗi nhập liệu', 'Định dạng email không hợp lệ.');
+      return;
+    }
+
+    try {
+      setIsSavingProfile(true);
+      const res = await userService.updateProfile({
+        fullname: trimmedName,
+        phone: trimmedPhone,
+        email: trimmedEmail,
+      });
+
+      if (res.emailChangePending) {
+        setIsEditProfileModalVisible(false);
+        setPendingNewEmail(trimmedEmail);
+        setOtpCode('');
+        setOtpCountdown(60);
+        setIsOtpModalVisible(true);
+        Toast.show({
+          type: 'info',
+          text1: 'Xác thực email mới',
+          text2: `Mã OTP đã được gửi đến ${trimmedEmail}`,
+        });
+      } else {
+        setIsEditProfileModalVisible(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        Toast.show({
+          type: 'success',
+          text1: 'Thành công',
+          text2: 'Thông tin hồ sơ đã được cập nhật!',
+        });
+        loadData();
+      }
+    } catch (err: any) {
+      console.error('[DriverProfile] Save profile error:', err);
+      const msg = err.response?.data?.message || 'Không thể cập nhật hồ sơ. Vui lòng thử lại!';
+      Alert.alert('Lỗi cập nhật', msg);
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  // Xác thực OTP đổi Email (UC 2.4.8 Luồng A1)
+  const handleVerifyOtp = async () => {
+    if (!otpCode || otpCode.trim().length !== 6) {
+      Alert.alert('Lỗi OTP', 'Vui lòng nhập đúng mã OTP gồm 6 chữ số.');
+      return;
+    }
+
+    try {
+      setIsVerifyingOtp(true);
+      await userService.verifyChangeEmailOtp(pendingNewEmail, otpCode.trim());
+      setIsOtpModalVisible(false);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Toast.show({
+        type: 'success',
+        text1: 'Đổi email thành công',
+        text2: `Email đã được cập nhật thành ${pendingNewEmail}`,
+      });
+      loadData();
+    } catch (err: any) {
+      console.error('[DriverProfile] Verify OTP error:', err);
+      const msg = err.response?.data?.message || 'Mã OTP không hợp lệ hoặc đã hết hạn.';
+      Alert.alert('Xác thực thất bại', msg);
+    } finally {
+      setIsVerifyingOtp(false);
+    }
+  };
+
+  // Gửi lại mã OTP
+  const handleResendOtp = async () => {
+    if (otpCountdown > 0) return;
+    try {
+      await userService.updateProfile({ email: pendingNewEmail });
+      setOtpCountdown(60);
+      Toast.show({
+        type: 'info',
+        text1: 'Đã gửi lại OTP',
+        text2: `Vui lòng kiểm tra hộp thư đến của ${pendingNewEmail}`,
+      });
+    } catch (err: any) {
+      Alert.alert('Lỗi gửi OTP', err.response?.data?.message || 'Không thể gửi lại mã OTP.');
+    }
+  };
+
+  // Mở modal Đổi mật khẩu (UC 2.4.6)
+  const handleChangePassword = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowCurrentPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setIsChangePasswordModalVisible(true);
+  };
+
+  // Xác nhận đổi mật khẩu (UC 2.4.6)
+  const handleSubmitChangePassword = async () => {
+    if (!currentPassword) {
+      Alert.alert('Lỗi nhập liệu', 'Vui lòng nhập mật khẩu hiện tại.');
+      return;
+    }
+    if (!newPassword) {
+      Alert.alert('Lỗi nhập liệu', 'Vui lòng nhập mật khẩu mới.');
+      return;
+    }
+    const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
+    if (!passwordRegex.test(newPassword)) {
+      Alert.alert(
+        'Mật khẩu mới không hợp lệ',
+        'Mật khẩu mới phải có tối thiểu 8 ký tự, bao gồm ít nhất một chữ hoa, một chữ thường và một chữ số.',
+      );
+      return;
+    }
+    if (newPassword === currentPassword) {
+      Alert.alert('Lỗi nhập liệu', 'Mật khẩu mới không được trùng với mật khẩu hiện tại.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      Alert.alert('Lỗi nhập liệu', 'Xác nhận mật khẩu mới không khớp.');
+      return;
+    }
+
+    try {
+      setIsChangingPassword(true);
+      await userService.changePassword({
+        currentPassword,
+        newPassword,
+        confirmPassword,
+      });
+
+      setIsChangePasswordModalVisible(false);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Toast.show({
+        type: 'success',
+        text1: 'Đổi mật khẩu thành công',
+        text2: 'Mật khẩu tài xế đã được cập nhật an toàn!',
+      });
+    } catch (err: any) {
+      console.error('[DriverProfile] Change password error:', err);
+      const status = err?.response?.status;
+      const message = err?.response?.data?.message || 'Không thể đổi mật khẩu. Vui lòng thử lại!';
+
+      if (status === 401) {
+        setIsChangePasswordModalVisible(false);
+        Alert.alert(
+          'Tài khoản bị khoá tạm thời',
+          'Bạn đã nhập sai mật khẩu hiện tại quá 5 lần. Vui lòng đăng nhập lại.',
+          [
+            {
+              text: 'Đăng nhập lại',
+              onPress: async () => {
+                await logout();
+                router.replace('/(auth)/login' as any);
+              },
+            },
+          ],
+        );
+        return;
+      }
+
+      Alert.alert('Đổi mật khẩu thất bại', message);
+    } finally {
+      setIsChangingPassword(false);
+    }
+  };
+
+  // Mở modal Xoá tài khoản
+  const handleDeleteAccount = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setDeletePassword('');
+    setShowDeletePassword(false);
+    setIsDeleteModalVisible(true);
+  };
+
+  // Xác nhận xoá tài khoản sau khi nhập mật khẩu
+  const handleSubmitDeleteAccount = async () => {
+    if (!deletePassword) {
+      Alert.alert('Lỗi nhập liệu', 'Vui lòng nhập mật khẩu để xác nhận xoá tài khoản.');
+      return;
+    }
+
+    Alert.alert(
+      'Cảnh báo lần cuối',
+      'Bạn có chắc chắn muốn xoá tài khoản? Tài khoản và quyền đối tác tài xế của bạn sẽ bị vô hiệu hoá vĩnh viễn và bạn sẽ được đăng xuất ngay lập tức.',
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        {
+          text: 'Xoá vĩnh viễn',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setIsDeletingAccount(true);
+              await userService.deleteAccount({ password: deletePassword });
+              setIsDeleteModalVisible(false);
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              Toast.show({
+                type: 'success',
+                text1: 'Đã xoá tài khoản',
+                text2: 'Tài khoản tài xế đã được vô hiệu hoá thành công.',
+              });
+              await logout();
+              router.replace('/(auth)/login' as any);
+            } catch (err: any) {
+              console.error('[DriverProfile] Delete account error:', err);
+              const msg = err?.response?.data?.message || 'Không thể xoá tài khoản. Vui lòng kiểm tra lại mật khẩu!';
+              Alert.alert('Xoá tài khoản thất bại', msg);
+            } finally {
+              setIsDeletingAccount(false);
+            }
+          },
+        },
+      ],
+    );
+  };
 
   // Open Edit Vehicle Form & Prefill
   const handleOpenEditVehicle = () => {
@@ -297,38 +654,124 @@ export default function DriverProfileScreen() {
         {/* ─── Driver Profile Card ─── */}
         <Animated.View entering={FadeInDown.duration(400).delay(50)} style={styles.profileCard}>
           <View style={styles.profileHeaderRow}>
-            {/* Avatar */}
+            {/* Avatar with Camera Button */}
             <View style={styles.avatarWrapper}>
-              {user?.avatarUrl ? (
-                <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
-              ) : (
-                <View style={styles.avatarPlaceholder}>
-                  <Text style={styles.avatarInitial}>
-                    {(user?.fullname || 'TX').charAt(0).toUpperCase()}
-                  </Text>
+              <Pressable
+                onPress={handlePickAndUploadAvatar}
+                disabled={isUploadingAvatar}
+                style={({ pressed }) => [
+                  styles.avatarPressable,
+                  pressed && { opacity: 0.8 },
+                ]}
+              >
+                {isUploadingAvatar ? (
+                  <View style={[styles.avatar, styles.avatarLoading]}>
+                    <ActivityIndicator size="small" color={BRAND_COLOR} />
+                  </View>
+                ) : user?.avatarUrl ? (
+                  <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
+                ) : (
+                  <View style={styles.avatarPlaceholder}>
+                    <Text style={styles.avatarInitial}>
+                      {(user?.fullname || 'TX').charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.cameraBadge}>
+                  <Camera size={13} color="#FFFFFF" weight="fill" />
                 </View>
-              )}
-              <View style={styles.verifiedCheckBadge}>
-                <CheckCircle size={16} color={BRAND_COLOR} weight="fill" />
-              </View>
+              </Pressable>
             </View>
 
             {/* Info */}
             <View style={styles.profileTextInfo}>
               <View style={styles.nameRow}>
-                <Text style={styles.driverName}>{user?.fullname || 'Phạm Minh Đức'}</Text>
+                <Text style={styles.driverName}>{user?.fullname || 'Tài xế SmartRide'}</Text>
               </View>
-              <Text style={styles.driverPhone}>{user?.account?.phone || '0904444444'}</Text>
+              <View style={styles.metaRowInfo}>
+                <Phone size={13} color={Colors.neutral[500]} weight="bold" />
+                <Text style={styles.driverPhone}>{user?.account?.phone || '0904444444'}</Text>
+                <View style={styles.verifiedMiniTag}>
+                  <CheckCircle size={10} color={BRAND_COLOR} weight="fill" />
+                  <Text style={styles.verifiedMiniTagText}>Đã xác minh</Text>
+                </View>
+              </View>
+              {user?.account?.email ? (
+                <View style={styles.metaRowInfo}>
+                  <EnvelopeSimple size={13} color={Colors.neutral[500]} weight="bold" />
+                  <Text style={styles.driverEmail} numberOfLines={1}>
+                    {user.account.email}
+                  </Text>
+                  <View style={styles.verifiedMiniTag}>
+                    <CheckCircle size={10} color={BRAND_COLOR} weight="fill" />
+                    <Text style={styles.verifiedMiniTagText}>Đã xác minh</Text>
+                  </View>
+                </View>
+              ) : null}
               <View style={styles.ratingBadgeRow}>
                 <View style={styles.ratingPill}>
                   <Star size={13} color="#F59E0B" weight="fill" />
-                  <Text style={styles.ratingScore}>{stats?.rating || 4.95}</Text>
+                  <Text style={styles.ratingScore}>{stats?.rating || 5.0}</Text>
                 </View>
-                <Text style={styles.ratingCount}>• {stats?.totalReviews || 98} đánh giá</Text>
-                <Text style={styles.completionBadge}>• Hoàn thành {stats?.completionRate || 98}%</Text>
+                <Text style={styles.ratingCount}>• {stats?.totalReviews || 0} đánh giá</Text>
+                <Text style={styles.completionBadge}>• Hoàn thành {stats?.completionRate || 100}%</Text>
               </View>
             </View>
           </View>
+        </Animated.View>
+
+        {/* ─── Cài đặt & Thao tác tài khoản (UC 2.4.6, UC 2.4.8, Xoá TK) ─── */}
+        <Animated.View entering={FadeInDown.duration(400).delay(80)} style={styles.sectionCard}>
+          <Text style={styles.cardHeaderTitle}>CÀI ĐẶT & THAO TÁC</Text>
+
+          {/* Chỉnh sửa hồ sơ */}
+          <Pressable
+            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+            onPress={handleOpenEditProfile}
+          >
+            <View style={[styles.actionIconBox, { backgroundColor: '#E0F2FE' }]}>
+              <PencilSimple size={18} color="#0284C7" weight="bold" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Chỉnh sửa hồ sơ</Text>
+              <Text style={styles.actionDesc}>Cập nhật họ tên, số điện thoại, email</Text>
+            </View>
+            <CaretRight size={16} color={Colors.neutral[400]} />
+          </Pressable>
+
+          <View style={styles.actionDivider} />
+
+          {/* Đổi mật khẩu */}
+          <Pressable
+            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+            onPress={handleChangePassword}
+          >
+            <View style={[styles.actionIconBox, { backgroundColor: '#FEF3C7' }]}>
+              <LockKey size={18} color="#D97706" weight="bold" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionTitle}>Đổi mật khẩu</Text>
+              <Text style={styles.actionDesc}>Bảo mật tài khoản với mật khẩu mới</Text>
+            </View>
+            <CaretRight size={16} color={Colors.neutral[400]} />
+          </Pressable>
+
+          <View style={styles.actionDivider} />
+
+          {/* Xoá tài khoản */}
+          <Pressable
+            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+            onPress={handleDeleteAccount}
+          >
+            <View style={[styles.actionIconBox, { backgroundColor: '#FEE2E2' }]}>
+              <Trash size={18} color={Colors.error.main} weight="bold" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.actionTitle, { color: Colors.error.main }]}>Xoá tài khoản</Text>
+              <Text style={styles.actionDesc}>Vô hiệu hoá tài khoản tài xế vĩnh viễn</Text>
+            </View>
+            <CaretRight size={16} color={Colors.neutral[400]} />
+          </Pressable>
         </Animated.View>
 
         {/* ─── Switch Mode Button (Passenger / Driver) ─── */}
@@ -369,7 +812,7 @@ export default function DriverProfileScreen() {
             ) : (
               <View style={styles.statusChip}>
                 <View style={styles.statusDot} />
-                <Text style={styles.statusChipText}>Đã duyệt • Đang hoạt động</Text>
+                <Text style={styles.statusChipText}>Đã duyệt</Text>
               </View>
             )}
           </View>
@@ -433,6 +876,14 @@ export default function DriverProfileScreen() {
             </Text>
           </View>
 
+          {/* Admin Intake Notice */}
+          <View style={styles.adminIntakeNoticeBox}>
+            <ShieldCheck size={18} color={BRAND_COLOR} weight="fill" />
+            <Text style={styles.adminIntakeNoticeText}>
+              Giấy tờ pháp lý lái xe được tiếp nhận và xác thực trực tiếp tại trung tâm SmartRide bởi Quản trị viên. Ứng dụng hiển thị bản số hoá đã được lưu trữ.
+            </Text>
+          </View>
+
           <View style={styles.docList}>
             {documents.length > 0 ? (
               documents.map((doc) => {
@@ -462,9 +913,11 @@ export default function DriverProfileScreen() {
                       />
                     </View>
 
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.docTitle}>{getDocumentLabel(doc.documentType)}</Text>
-                      <Text style={styles.docSub}>
+                    <View style={{ flex: 1, paddingRight: 6 }}>
+                      <Text style={styles.docTitle} numberOfLines={1}>
+                        {getDocumentLabel(doc.documentType)}
+                      </Text>
+                      <Text style={styles.docSub} numberOfLines={1}>
                         Số: {doc.documentNumber} • {doc.expiryDate ? `HSD: ${formatDateVN(doc.expiryDate)}` : 'Không thời hạn'}
                       </Text>
                     </View>
@@ -904,6 +1357,451 @@ export default function DriverProfileScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ─── MODAL: CHỈNH SỬA HỒ SƠ TÀI XẾ (UC 2.4.8) ─── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      <Modal
+        visible={isEditProfileModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => !isSavingProfile && setIsEditProfileModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalBackdrop}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => !isSavingProfile && setIsEditProfileModalVisible(false)}
+            />
+          </View>
+
+          <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHeaderRow}>
+              <View>
+                <Text style={styles.modalTitle}>Chỉnh sửa hồ sơ tài xế</Text>
+                <Text style={styles.modalSubtitle}>Cập nhật thông tin cá nhân của bạn</Text>
+              </View>
+              <Pressable
+                onPress={() => !isSavingProfile && setIsEditProfileModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} weight="bold" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.formScrollContent}
+            >
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Họ và tên <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <TextInput
+                  value={editFullname}
+                  onChangeText={setEditFullname}
+                  placeholder="Nhập họ và tên"
+                  placeholderTextColor={Colors.neutral[400]}
+                  style={styles.formInput}
+                />
+              </View>
+
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Số điện thoại <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <TextInput
+                  value={editPhone}
+                  onChangeText={setEditPhone}
+                  keyboardType="phone-pad"
+                  placeholder="0912345678"
+                  placeholderTextColor={Colors.neutral[400]}
+                  style={styles.formInput}
+                />
+              </View>
+
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Địa chỉ Email <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <TextInput
+                  value={editEmail}
+                  onChangeText={setEditEmail}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  placeholder="name@example.com"
+                  placeholderTextColor={Colors.neutral[400]}
+                  style={styles.formInput}
+                />
+                <Text style={styles.inputHelp}>
+                  * Nếu đổi email, hệ thống sẽ gửi mã OTP xác nhận tới email mới.
+                </Text>
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalActionRow}>
+              <Pressable
+                onPress={() => !isSavingProfile && setIsEditProfileModalVisible(false)}
+                disabled={isSavingProfile}
+                style={styles.modalCancelBtn}
+              >
+                <Text style={styles.modalCancelBtnText}>Hủy bỏ</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleSaveProfile}
+                disabled={isSavingProfile}
+                style={[styles.modalSubmitBtn, isSavingProfile && { opacity: 0.7 }]}
+              >
+                {isSavingProfile ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalSubmitBtnText}>Lưu thay đổi</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ─── MODAL: XÁC THỰC OTP ĐỔI EMAIL (UC 2.4.8 LUỒNG A1) ─── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      <Modal
+        visible={isOtpModalVisible}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => !isVerifyingOtp && setIsOtpModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalBackdrop}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => !isVerifyingOtp && setIsOtpModalVisible(false)}
+            />
+          </View>
+
+          <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHeaderRow}>
+              <View>
+                <Text style={styles.modalTitle}>Xác thực email mới</Text>
+                <Text style={styles.modalSubtitle}>Nhập mã xác thực để kích hoạt email</Text>
+              </View>
+              <Pressable
+                onPress={() => !isVerifyingOtp && setIsOtpModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} weight="bold" />
+              </Pressable>
+            </View>
+
+            <View style={{ paddingVertical: 12 }}>
+              <Text style={styles.otpDescription}>
+                Mã xác thực 6 chữ số đã được gửi tới email:
+              </Text>
+              <Text style={styles.otpEmailHighlight}>{pendingNewEmail}</Text>
+
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>Mã xác thực OTP</Text>
+                <TextInput
+                  value={otpCode}
+                  onChangeText={setOtpCode}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  placeholder="000000"
+                  placeholderTextColor={Colors.neutral[400]}
+                  textAlign="center"
+                  style={[styles.formInput, styles.otpInput]}
+                />
+              </View>
+
+              <Pressable
+                onPress={handleResendOtp}
+                disabled={otpCountdown > 0}
+                style={[styles.resendBtn, otpCountdown > 0 && { opacity: 0.6 }]}
+              >
+                <Text style={styles.resendBtnText}>
+                  {otpCountdown > 0
+                    ? `Gửi lại mã sau ${otpCountdown}s`
+                    : 'Gửi lại mã xác thực'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.modalActionRow}>
+              <Pressable
+                onPress={() => !isVerifyingOtp && setIsOtpModalVisible(false)}
+                disabled={isVerifyingOtp}
+                style={styles.modalCancelBtn}
+              >
+                <Text style={styles.modalCancelBtnText}>Đóng</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleVerifyOtp}
+                disabled={isVerifyingOtp}
+                style={[styles.modalSubmitBtn, isVerifyingOtp && { opacity: 0.7 }]}
+              >
+                {isVerifyingOtp ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalSubmitBtnText}>Xác nhận OTP</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ─── MODAL: ĐỔI MẬT KHẨU (UC 2.4.6) ─── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      <Modal
+        visible={isChangePasswordModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => !isChangingPassword && setIsChangePasswordModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalBackdrop}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => !isChangingPassword && setIsChangePasswordModalVisible(false)}
+            />
+          </View>
+
+          <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHeaderRow}>
+              <View>
+                <Text style={styles.modalTitle}>Đổi mật khẩu</Text>
+                <Text style={styles.modalSubtitle}>Bảo mật tài khoản tài xế</Text>
+              </View>
+              <Pressable
+                onPress={() => !isChangingPassword && setIsChangePasswordModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} weight="bold" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.formScrollContent}
+            >
+              {/* Mật khẩu hiện tại */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Mật khẩu hiện tại <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <View style={styles.passwordInputContainer}>
+                  <TextInput
+                    style={styles.passwordInputField}
+                    value={currentPassword}
+                    onChangeText={setCurrentPassword}
+                    secureTextEntry={!showCurrentPassword}
+                    placeholder="Nhập mật khẩu hiện tại"
+                    placeholderTextColor={Colors.neutral[400]}
+                  />
+                  <Pressable
+                    style={styles.eyeBtn}
+                    onPress={() => setShowCurrentPassword(!showCurrentPassword)}
+                  >
+                    {showCurrentPassword ? (
+                      <EyeSlash size={18} color={Colors.neutral[500]} />
+                    ) : (
+                      <Eye size={18} color={Colors.neutral[500]} />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Mật khẩu mới */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Mật khẩu mới <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <View style={styles.passwordInputContainer}>
+                  <TextInput
+                    style={styles.passwordInputField}
+                    value={newPassword}
+                    onChangeText={setNewPassword}
+                    secureTextEntry={!showNewPassword}
+                    placeholder="Tối thiểu 8 ký tự"
+                    placeholderTextColor={Colors.neutral[400]}
+                  />
+                  <Pressable
+                    style={styles.eyeBtn}
+                    onPress={() => setShowNewPassword(!showNewPassword)}
+                  >
+                    {showNewPassword ? (
+                      <EyeSlash size={18} color={Colors.neutral[500]} />
+                    ) : (
+                      <Eye size={18} color={Colors.neutral[500]} />
+                    )}
+                  </Pressable>
+                </View>
+                <Text style={styles.inputHelp}>
+                  * Gồm tối thiểu 8 ký tự, có chữ hoa, chữ thường và chữ số.
+                </Text>
+              </View>
+
+              {/* Xác nhận mật khẩu mới */}
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Xác nhận mật khẩu mới <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <View style={styles.passwordInputContainer}>
+                  <TextInput
+                    style={styles.passwordInputField}
+                    value={confirmPassword}
+                    onChangeText={setConfirmPassword}
+                    secureTextEntry={!showConfirmPassword}
+                    placeholder="Nhập lại mật khẩu mới"
+                    placeholderTextColor={Colors.neutral[400]}
+                  />
+                  <Pressable
+                    style={styles.eyeBtn}
+                    onPress={() => setShowConfirmPassword(!showConfirmPassword)}
+                  >
+                    {showConfirmPassword ? (
+                      <EyeSlash size={18} color={Colors.neutral[500]} />
+                    ) : (
+                      <Eye size={18} color={Colors.neutral[500]} />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalActionRow}>
+              <Pressable
+                onPress={() => !isChangingPassword && setIsChangePasswordModalVisible(false)}
+                disabled={isChangingPassword}
+                style={styles.modalCancelBtn}
+              >
+                <Text style={styles.modalCancelBtnText}>Hủy bỏ</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleSubmitChangePassword}
+                disabled={isChangingPassword}
+                style={[styles.modalSubmitBtn, isChangingPassword && { opacity: 0.7 }]}
+              >
+                {isChangingPassword ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalSubmitBtnText}>Lưu mật khẩu</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      {/* ─── MODAL: XOÁ TÀI KHOẢN (YÊU CẦU MẬT KHẨU) ─── */}
+      {/* ═══════════════════════════════════════════════════════════════════ */}
+      <Modal
+        visible={isDeleteModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => !isDeletingAccount && setIsDeleteModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalBackdrop}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => !isDeletingAccount && setIsDeleteModalVisible(false)}
+            />
+          </View>
+
+          <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHeaderRow}>
+              <View style={styles.deleteModalHeader}>
+                <View style={styles.deleteIconBox}>
+                  <Trash size={18} color={Colors.error.main} weight="bold" />
+                </View>
+                <Text style={[styles.modalTitle, { color: Colors.error.main }]}>Xoá tài khoản</Text>
+              </View>
+              <Pressable
+                onPress={() => !isDeletingAccount && setIsDeleteModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} weight="bold" />
+              </Pressable>
+            </View>
+
+            <View style={{ paddingVertical: 12 }}>
+              <Text style={styles.deleteWarningText}>
+                Hành động này <Text style={{ fontFamily: FontFamily.bold, color: Colors.error.main }}>không thể hoàn tác</Text>. Quyền đối tác tài xế và toàn bộ thông tin tài khoản của bạn sẽ bị vô hiệu hoá vĩnh viễn.
+              </Text>
+              <Text style={styles.deleteConfirmPrompt}>
+                Vui lòng nhập mật khẩu tài khoản để tiếp tục xác nhận xoá:
+              </Text>
+
+              <View style={styles.formGroup}>
+                <Text style={styles.formLabel}>
+                  Mật khẩu tài khoản <Text style={{ color: Colors.error.main }}>*</Text>
+                </Text>
+                <View style={styles.passwordInputContainer}>
+                  <TextInput
+                    style={styles.passwordInputField}
+                    value={deletePassword}
+                    onChangeText={setDeletePassword}
+                    secureTextEntry={!showDeletePassword}
+                    placeholder="Nhập mật khẩu để xác nhận"
+                    placeholderTextColor={Colors.neutral[400]}
+                  />
+                  <Pressable
+                    style={styles.eyeBtn}
+                    onPress={() => setShowDeletePassword(!showDeletePassword)}
+                  >
+                    {showDeletePassword ? (
+                      <EyeSlash size={18} color={Colors.neutral[500]} />
+                    ) : (
+                      <Eye size={18} color={Colors.neutral[500]} />
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+
+            <View style={styles.modalActionRow}>
+              <Pressable
+                onPress={() => !isDeletingAccount && setIsDeleteModalVisible(false)}
+                disabled={isDeletingAccount}
+                style={styles.modalCancelBtn}
+              >
+                <Text style={styles.modalCancelBtnText}>Huỷ</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleSubmitDeleteAccount}
+                disabled={isDeletingAccount}
+                style={[styles.modalSubmitBtn, { backgroundColor: Colors.error.main }, isDeletingAccount && { opacity: 0.7 }]}
+              >
+                {isDeletingAccount ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalSubmitBtnText}>Xác nhận xoá</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -1092,25 +1990,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: Spacing.md,
+    gap: 8,
   },
   sectionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    flexShrink: 1,
   },
   sectionTitle: {
     fontFamily: FontFamily.bold,
     fontSize: FontSize.base,
     color: Colors.neutral[900],
+    flexShrink: 1,
   },
   statusChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     backgroundColor: Colors.primary[50],
-    paddingHorizontal: Spacing.sm,
+    paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: Radius.full,
+    flexShrink: 0,
   },
   statusDot: {
     width: 6,
@@ -1128,11 +2031,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: '#FEF3C7',
-    paddingHorizontal: Spacing.sm,
+    paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: Radius.full,
     borderWidth: 1,
     borderColor: '#FDE68A',
+    flexShrink: 0,
   },
   statusChipTextPending: {
     fontFamily: FontFamily.bold,
@@ -1144,11 +2048,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     backgroundColor: '#FEE2E2',
-    paddingHorizontal: Spacing.sm,
+    paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: Radius.full,
     borderWidth: 1,
     borderColor: '#FECACA',
+    flexShrink: 0,
   },
   statusChipTextRejected: {
     fontFamily: FontFamily.bold,
@@ -1177,6 +2082,7 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: FontSize.xs,
     color: BRAND_COLOR,
+    flexShrink: 0,
   },
   vehicleDetailsBox: {
     backgroundColor: Colors.neutral[50],
@@ -1274,6 +2180,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: Radius.full,
+    flexShrink: 0,
   },
   docBadgeTextApproved: {
     fontFamily: FontFamily.bold,
@@ -1288,6 +2195,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: Radius.full,
+    flexShrink: 0,
   },
   docBadgeTextPending: {
     fontFamily: FontFamily.bold,
@@ -1302,6 +2210,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: Radius.full,
+    flexShrink: 0,
   },
   docBadgeTextRejected: {
     fontFamily: FontFamily.bold,
@@ -1690,5 +2599,192 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.semiBold,
     fontSize: FontSize.sm,
     color: Colors.neutral[700],
+  },
+
+  // ── Extra Profile & Account Actions Styles ──
+  avatarPressable: {
+    position: 'relative',
+  },
+  avatarLoading: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Colors.primary[50],
+  },
+  cameraBadge: {
+    position: 'absolute',
+    bottom: -2,
+    right: -2,
+    backgroundColor: BRAND_COLOR,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+  },
+  metaRowInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 3,
+  },
+  driverEmail: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[600],
+    flexShrink: 1,
+  },
+  verifiedMiniTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: Colors.primary[50],
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: Radius.xs,
+    flexShrink: 0,
+  },
+  verifiedMiniTagText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+    color: BRAND_COLOR,
+  },
+  cardHeaderTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[500],
+    letterSpacing: 0.5,
+    marginBottom: Spacing.sm,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    paddingVertical: 10,
+  },
+  actionRowPressed: {
+    opacity: 0.7,
+  },
+  actionIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[800],
+  },
+  actionDesc: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  actionDivider: {
+    height: 1,
+    backgroundColor: Colors.neutral[100],
+    marginVertical: 2,
+  },
+  adminIntakeNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: Colors.primary[50],
+    borderRadius: Radius.md,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: Colors.primary[200],
+    marginBottom: Spacing.sm,
+  },
+  adminIntakeNoticeText: {
+    flex: 1,
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: Colors.primary[800],
+    lineHeight: 16,
+  },
+  inputHelp: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: Colors.neutral[500],
+    marginTop: 4,
+    fontStyle: 'italic',
+  },
+  otpDescription: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[600],
+    marginBottom: 4,
+  },
+  otpEmailHighlight: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: BRAND_COLOR,
+    marginBottom: 12,
+  },
+  otpInput: {
+    letterSpacing: 6,
+    fontSize: FontSize.lg,
+    fontFamily: FontFamily.bold,
+  },
+  resendBtn: {
+    alignSelf: 'center',
+    paddingVertical: 8,
+    marginTop: 4,
+  },
+  resendBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: BRAND_COLOR,
+  },
+  passwordInputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.neutral[50],
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    borderRadius: Radius.md,
+  },
+  passwordInputField: {
+    flex: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[900],
+  },
+  eyeBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  deleteModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  deleteIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#FEE2E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteWarningText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[700],
+    lineHeight: 18,
+    marginBottom: 8,
+  },
+  deleteConfirmPrompt: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[800],
+    marginBottom: 12,
   },
 });
