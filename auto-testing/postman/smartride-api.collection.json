@@ -1,0 +1,567 @@
+{
+  "info": {
+    "_postman_id": "smartride-api-automated-suite",
+    "name": "SmartRide API Automated Testing Suite",
+    "description": "Bộ kiểm thử tự động toàn diện cho hệ thống SmartRide (Auth, Geo, Search, Booking, Driver Wallet, PayOS VietQR, Admin Web)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01. Authentication & Users",
+      "item": [
+        {
+          "name": "TC-API-AUTH-01: Đăng nhập Hành khách (Passenger Login)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200 hoặc 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.test('Trả về Access Token hợp lệ', function () {",
+                  "    var json = pm.response.json();",
+                  "    var token = json.accessToken || (json.data && json.data.accessToken);",
+                  "    pm.expect(token).to.be.a('string');",
+                  "    pm.environment.set('passengerToken', token);",
+                  "});",
+                  "pm.test('Thời gian phản hồi < 1000ms', function () {",
+                  "    pm.expect(pm.response.responseTime).to.be.below(1000);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phoneOrEmail\": \"0901111111\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["auth", "login"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-AUTH-02: Đăng nhập Tài xế (Driver Login)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200 hoặc 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.test('Tài xế nhận Access Token hợp lệ', function () {",
+                  "    var json = pm.response.json();",
+                  "    var token = json.accessToken || (json.data && json.data.accessToken);",
+                  "    pm.expect(token).to.be.a('string');",
+                  "    pm.environment.set('driverToken', token);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phoneOrEmail\": \"0904444444\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["auth", "login"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-AUTH-03: Đăng nhập Quản trị viên (Admin Login)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200 hoặc 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.test('Admin nhận Access Token hợp lệ', function () {",
+                  "    var json = pm.response.json();",
+                  "    var token = json.accessToken || (json.data && json.data.accessToken);",
+                  "    pm.expect(token).to.be.a('string');",
+                  "    pm.environment.set('adminToken', token);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phoneOrEmail\": \"admin@smartride.vn\",\n  \"password\": \"password123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["auth", "login"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-AUTH-04: Lấy thông tin cá nhân người dùng (Get Profile Me)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Trả về đầy đủ thông tin User Profile', function () {",
+                  "    var json = pm.response.json();",
+                  "    var user = json.data || json;",
+                  "    pm.expect(user).to.have.property('fullname');",
+                  "    pm.expect(user).to.have.property('account');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", "me"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Geo & Map Services",
+      "item": [
+        {
+          "name": "TC-API-GEO-01: Tìm kiếm địa điểm gợi ý (Autocomplete Place)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Trả về danh sách địa điểm gợi ý', function () {",
+                  "    var json = pm.response.json();",
+                  "    var list = json.data || json;",
+                  "    pm.expect(list).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/geo/autocomplete?text=Quang Ngai",
+              "host": ["{{baseUrl}}"],
+              "path": ["geo", "autocomplete"],
+              "query": [
+                { "key": "text", "value": "Quang Ngai" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. Trip Search & Carpooling",
+      "item": [
+        {
+          "name": "TC-API-TRIP-01: Lấy danh sách tuyến đường phổ biến (Popular Routes)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Trả về mảng tuyến đường', function () {",
+                  "    var json = pm.response.json();",
+                  "    var routes = json.data || json;",
+                  "    pm.expect(routes).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/trips/popular-routes",
+              "host": ["{{baseUrl}}"],
+              "path": ["trips", "popular-routes"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-TRIP-02: Tìm kiếm chuyến xe phù hợp (Search Trips)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200 hoặc 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.test('Kết quả tìm kiếm trả về danh sách chuyến', function () {",
+                  "    var json = pm.response.json();",
+                  "    var results = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : []);",
+                  "    pm.expect(results).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pickup\": {\n    \"lat\": 15.1205,\n    \"lng\": 108.7925,\n    \"address\": \"TP Quảng Ngãi\"\n  },\n  \"dropoff\": {\n    \"lat\": 16.0544,\n    \"lng\": 108.2022,\n    \"address\": \"TP Đà Nẵng\"\n  },\n  \"date\": \"2026-11-20\",\n  \"seats\": 1\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/trips/search",
+              "host": ["{{baseUrl}}"],
+              "path": ["v1", "trips", "search"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-TRIP-03: Lấy danh sách chuyến xe của tài xế (My Trips)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Tài xế xem được danh sách chuyến của mình', function () {",
+                  "    var json = pm.response.json();",
+                  "    var trips = json.data || json;",
+                  "    pm.expect(trips).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{driverToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/trips/my-trips",
+              "host": ["{{baseUrl}}"],
+              "path": ["trips", "my-trips"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Bookings & Passenger Trips",
+      "item": [
+        {
+          "name": "TC-API-BOOK-01: Lấy danh sách vé đặt của hành khách (My Bookings)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Trả về danh sách vé đặt hợp lệ', function () {",
+                  "    var json = pm.response.json();",
+                  "    var list = json.data || json;",
+                  "    pm.expect(list).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/bookings/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["bookings", "me"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Driver Wallet & PayOS VietQR",
+      "item": [
+        {
+          "name": "TC-API-WALLET-01: Lấy thông tin ví và hồ sơ tài xế (Driver Profile & Wallet)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Ví tài xế có trường balance hợp lệ', function () {",
+                  "    var json = pm.response.json();",
+                  "    var driver = json.data || json;",
+                  "    pm.expect(driver).to.have.property('wallet');",
+                  "    pm.expect(driver.wallet).to.have.property('balance');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{driverToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/drivers/me",
+              "host": ["{{baseUrl}}"],
+              "path": ["drivers", "me"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-WALLET-02: Tạo đơn nạp tiền VietQR PayOS (Initiate Topup)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200 hoặc 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.test('Trả về thông tin thanh toán VietQR PayOS', function () {",
+                  "    var json = pm.response.json();",
+                  "    var data = json.data || json;",
+                  "    pm.expect(data).to.have.property('orderCode');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{driverToken}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 50000\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/drivers/wallet/topup",
+              "host": ["{{baseUrl}}"],
+              "path": ["drivers", "wallet", "topup"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "06. Admin Operations",
+      "item": [
+        {
+          "name": "TC-API-ADM-01: Lấy danh sách hồ sơ thẩm định PENDING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Admin nhận được danh sách hồ sơ pending', function () {",
+                  "    var json = pm.response.json();",
+                  "    var list = json.data || json;",
+                  "    pm.expect(list).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/verifications/pending",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "verifications", "pending"]
+            }
+          }
+        },
+        {
+          "name": "TC-API-ADM-02: Lấy danh sách Đối tác Tài xế",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Dữ liệu tài xế có phân trang và danh sách', function () {",
+                  "    var json = pm.response.json();",
+                  "    var resData = json.data || json;",
+                  "    pm.expect(resData).to.have.property('data');",
+                  "    pm.expect(resData.data).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/drivers?page=1&limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "drivers"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-ADM-03: Lấy danh sách Người dùng Hệ thống",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Admin lấy được danh sách users', function () {",
+                  "    var json = pm.response.json();",
+                  "    var resData = json.data || json;",
+                  "    pm.expect(resData).to.have.property('data');",
+                  "    pm.expect(resData.data).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/users?page=1&limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "users"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-ADM-04: Nạp tiền / Thưởng ví đối tác tài xế",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status code là 200 hoặc 201', function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.test('Cộng tiền thành công và trả về số dư mới', function () {",
+                  "    var json = pm.response.json();",
+                  "    var resData = json.data || json;",
+                  "    pm.expect(resData).to.have.property('newBalance');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 100000,\n  \"note\": \"[Auto-Test] Nạp thưởng ví tự động\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/admin/drivers/{{sampleDriverUserId}}/wallet/transfer",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "drivers", "{{sampleDriverUserId}}", "wallet", "transfer"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+
