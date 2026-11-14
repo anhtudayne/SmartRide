@@ -1011,3 +1011,36 @@ export async function withdrawDriverWallet(amount: number, bankInfo?: string) {
   const res = await api.post('/drivers/wallet/withdraw', { amount, bankInfo });
   return res.data?.data ?? res.data;
 }
+
+export interface TopUpLinkResponse {
+  orderCode: number;
+  amount: number;
+  description: string;
+  accountNumber: string;
+  accountName: string;
+  bin: string;
+  checkoutUrl: string;
+  qrCode: string;
+  qrImageUrl?: string;
+  paymentLinkId: string;
+  status: string;
+}
+
+export interface TopUpStatusResponse {
+  status: 'PENDING' | 'PAID' | 'CANCELLED' | 'EXPIRED' | string;
+  isProcessed: boolean;
+  orderCode: number;
+  amount: number;
+  walletBalance?: number;
+  transaction?: any;
+}
+
+export async function createDriverTopUpLink(amount: number): Promise<TopUpLinkResponse> {
+  const res = await api.post('/drivers/wallet/topup', { amount });
+  return res.data?.data ?? res.data;
+}
+
+export async function checkDriverTopUpStatus(orderCode: number): Promise<TopUpStatusResponse> {
+  const res = await api.get(`/drivers/wallet/topup/status/${orderCode}`);
+  return res.data?.data ?? res.data;
+}

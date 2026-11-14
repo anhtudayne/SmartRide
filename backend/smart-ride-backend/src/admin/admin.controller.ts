@@ -2,21 +2,27 @@ import {
   Controller,
   Get,
   Patch,
+  Post,
   Body,
   Param,
   Query,
   ParseIntPipe,
+  UseInterceptors,
+  UploadedFile,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiTags,
   ApiOperation,
   ApiResponse,
   ApiBearerAuth,
+  ApiConsumes,
 } from '@nestjs/swagger';
 import { AdminService } from './admin.service.js';
 import { VerifyDriverDto } from './dto/verify-driver.dto.js';
+import { OnboardDriverDto } from './dto/onboard-driver.dto.js';
 import { CurrentUser, Roles } from '../common/decorators/index.js';
-import { Role } from '@prisma/client';
+import { Role, AccountStatus, DocumentType } from '@prisma/client';
 
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
@@ -45,12 +51,95 @@ export class AdminController {
   }
 
   @Get('users')
-  @ApiOperation({ summary: 'Danh sách người dùng (phân trang)' })
+  @ApiOperation({ summary: 'Danh sách người dùng (phân trang, tìm kiếm)' })
   @ApiResponse({ status: 200, description: 'Danh sách users' })
   getUsers(
     @Query('page') page?: number,
     @Query('limit') limit?: number,
+    @Query('search') search?: string,
   ) {
-    return this.adminService.getAllUsers(page, limit);
+    return this.adminService.getAllUsers(page ? Number(page) : 1, limit ? Number(limit) : 20, search);
+  }
+
+  @Get('drivers')
+  @ApiOperation({ summary: 'Danh sách tài xế đối tác (phân trang, tìm kiếm)' })
+  @ApiResponse({ status: 200, description: 'Danh sách đối tác tài xế' })
+  getDrivers(
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
+    @Query('search') search?: string,
+  ) {
+    return this.adminService.getAllDrivers(page ? Number(page) : 1, limit ? Number(limit) : 20, search);
+  }
+
+  @Patch('drivers/:userId/revoke')
+  @ApiOperation({ summary: 'Loại bỏ tư cách tài xế (chuyển về hành khách thường)' })
+  @ApiResponse({ status: 200, description: 'Đã loại bỏ tư cách tài xế thành công' })
+  revokeDriver(@Param('userId', ParseIntPipe) userId: number) {
+    return this.adminService.revokeDriverRole(userId);
+  }
+
+  @Patch('drivers/:userId/status')
+  @ApiOperation({ summary: 'Khoá / Mở khoá tài khoản tài xế' })
+  @ApiResponse({ status: 200, description: 'Đã cập nhật trạng thái' })
+  updateDriverStatus(
+    @Param('userId', ParseIntPipe) userId: number,
+    @Body() body: { status: AccountStatus },
+  ) {
+    return this.adminService.updateDriverStatus(userId, body.status);
+  }
+
+  @Post('drivers/:userId/wallet/transfer')
+  @ApiOperation({ summary: 'Nạp tiền ví demo cho tài xế từ Admin Web' })
+  @ApiResponse({ status: 200, description: 'Đã nạp tiền ví thành công' })
+  transferWallet(
+    @Param('userId', ParseIntPipe) userId: number,
+    @Body() body: { amount: number; note: string },
+  ) {
+    return this.adminService.transferToDriverWallet(userId, Number(body.amount), body.note);
+  }
+
+  @Get('drivers/:driverId/documents')
+  @ApiOperation({ summary: 'Lấy danh sách giấy tờ của một tài xế' })
+  @ApiResponse({ status: 200, description: 'Danh sách giấy tờ' })
+  getDriverDocuments(@Param('driverId', ParseIntPipe) driverId: number) {
+    return this.adminService.getDriverDocuments(driverId);
+  }
+
+  @Post('drivers/:driverId/documents')
+  @ApiOperation({ summary: 'Admin tiếp nhận & nộp giấy tờ trực tiếp cho tài xế' })
+  @ApiResponse({ status: 201, description: 'Nộp & xác thực giấy tờ thành công' })
+  saveDriverDocument(
+    @Param('driverId', ParseIntPipe) driverId: number,
+    @CurrentUser('userId') adminUserId: number,
+    @Body()
+    body: {
+      documentType: DocumentType;
+      documentNumber: string;
+      imageFrontUrl: string;
+      imageBackUrl: string;
+      expiryDate?: string;
+    },
+  ) {
+    return this.adminService.saveDriverDocumentByAdmin(driverId, adminUserId, body);
+  }
+
+  @Post('drivers/onboard')
+  @ApiOperation({ summary: 'Admin tiếp nhận hồ sơ trực tiếp & nâng cấp/đăng ký tài xế' })
+  @ApiResponse({ status: 201, description: 'Đăng ký và duyệt hồ sơ thành công' })
+  onboardDriver(
+    @CurrentUser('userId') adminUserId: number,
+    @Body() dto: OnboardDriverDto,
+  ) {
+    return this.adminService.onboardDriver(adminUserId, dto);
+  }
+
+  @Post('upload')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Admin tải ảnh giấy tờ lên Cloudinary' })
+  @ApiResponse({ status: 200, description: 'Link ảnh Cloudinary' })
+  uploadImage(@UploadedFile() file: Express.Multer.File) {
+    return this.adminService.uploadAdminImage(file);
   }
 }

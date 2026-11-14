@@ -221,7 +221,9 @@ const successAnimStyles = StyleSheet.create({
 export default function OtpVerifyScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { phone } = useLocalSearchParams<{ phone: string }>();
+  const { phone, email, mode } = useLocalSearchParams<{ phone?: string; email?: string; mode?: string }>();
+  const isRegisterMode = mode === 'register' || Boolean(email);
+  const targetRecipient = email || phone || 'Email của bạn';
   const { setAuth } = useAuthStore();
 
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(''));
@@ -319,17 +321,40 @@ export default function OtpVerifyScreen() {
       setIsLoading(true);
 
       try {
-        const response = await authService.verifyRegistrationOtp(phone || '', code);
+        if (isRegisterMode && email) {
+          // Xác thực OTP theo UC 2.4.1 (Đăng ký tài khoản)
+          const response = await authService.verifyRegistrationOtp(email, code);
 
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        setIsSuccess(true);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          setIsSuccess(true);
 
-        // Chờ animation success xong → navigate
-        setTimeout(async () => {
-          await setAuth(response.user, response.tokens);
-          router.replace('/(passenger)/(home)');
-        }, 2200);
-      } catch (error) {
+          Toast.show({
+            type: 'success',
+            text1: 'Xác minh thành công!',
+            text2: response.message,
+          });
+
+          // Chuyển hướng sang màn hình Đăng nhập theo bước 10 của Use Case 2.4.1
+          setTimeout(() => {
+            router.replace('/(auth)/login');
+          }, 2000);
+        } else {
+          // Đăng nhập nhanh bằng SĐT (Phone Login)
+          const response = await authService.verifyOtp({
+            phone: phone || '',
+            code,
+            role: 'PASSENGER',
+          });
+
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          setIsSuccess(true);
+
+          setTimeout(async () => {
+            await setAuth(response.user, response.tokens);
+            router.replace('/(passenger)/(home)');
+          }, 2000);
+        }
+      } catch (error: any) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
 
         // Shake + clear OTP
@@ -346,14 +371,14 @@ export default function OtpVerifyScreen() {
 
         Toast.show({
           type: 'error',
-          text1: 'Mã OTP không đúng',
-          text2: 'Vui lòng nhập lại (Gợi ý: 123456)',
+          text1: 'Xác thực không thành công',
+          text2: error?.message || 'Mã OTP không đúng hoặc đã hết hạn',
         });
       } finally {
         setIsLoading(false);
       }
     },
-    [phone]
+    [isRegisterMode, email, phone]
   );
 
   // Resend OTP
@@ -361,21 +386,34 @@ export default function OtpVerifyScreen() {
     if (!canResend) return;
 
     try {
-      await authService.resendOtp(phone || '');
+      if (isRegisterMode && email) {
+        const res = await authService.resendRegistrationOtp(email);
+        Toast.show({
+          type: 'success',
+          text1: 'Đã gửi lại mã OTP',
+          text2: res.message,
+        });
+      } else {
+        await authService.resendOtp(phone || '');
+        Toast.show({
+          type: 'success',
+          text1: 'Đã gửi lại mã OTP',
+          text2: `Mã mới đã gửi đến ${phone}`,
+        });
+      }
+
       setCountdown(COUNTDOWN_SECONDS);
       setCanResend(false);
       setOtp(Array(OTP_LENGTH).fill(''));
       inputRefs.current[0]?.focus();
-
+    } catch (error: any) {
       Toast.show({
-        type: 'success',
-        text1: 'Đã gửi lại mã OTP',
-        text2: `Mã mới đã gửi đến ${phone}`,
+        type: 'error',
+        text1: 'Không thể gửi lại OTP',
+        text2: error?.message || 'Vui lòng thử lại sau',
       });
-    } catch (error) {
-      Toast.show({ type: 'error', text1: 'Lỗi gửi OTP' });
     }
-  }, [canResend, phone]);
+  }, [canResend, isRegisterMode, email, phone]);
 
   // Format countdown
   const formatTime = (seconds: number) => {
@@ -439,7 +477,7 @@ export default function OtpVerifyScreen() {
         <Text style={styles.title}>Nhập mã xác thực</Text>
         <Text style={styles.subtitle}>
           Mã OTP 6 chữ số đã gửi đến{'\n'}
-          <Text style={styles.phoneHighlight}>{phone || '0912345678'}</Text>
+          <Text style={styles.phoneHighlight}>{targetRecipient}</Text>
         </Text>
       </Animated.View>
 

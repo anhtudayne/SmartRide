@@ -9,12 +9,12 @@
  */
 
 import { useEffect, useCallback, useState } from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, Platform } from 'react-native';
 import { Slot, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Toast from 'react-native-toast-message';
 import {
@@ -113,14 +113,28 @@ export default function RootLayout() {
     <GestureHandlerRootView style={styles.container}>
       <SafeAreaProvider>
         <QueryClientProvider client={queryClient}>
-          <View style={styles.container}>
-            <StatusBar style="dark" />
-            <Slot />
-            <Toast />
-          </View>
+          <RootLayoutContent />
         </QueryClientProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
+  );
+}
+
+function RootLayoutContent() {
+  const insets = useSafeAreaInsets();
+
+  return (
+    <View style={styles.container}>
+      <StatusBar style="dark" />
+      <View style={styles.mainContent}>
+        <Slot />
+      </View>
+      {/* Vùng đệm thanh điều hướng Android: Ngăn không cho màn hình ứng dụng tràn xuống dưới 3 phím điều hướng hệ thống (giống Facebook) */}
+      {Platform.OS === 'android' && insets.bottom > 0 && (
+        <View style={[styles.androidBottomBar, { height: insets.bottom }]} />
+      )}
+      <Toast />
+    </View>
   );
 }
 
@@ -128,5 +142,14 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: Colors.neutral[0],
+  },
+  mainContent: {
+    flex: 1,
+  },
+  androidBottomBar: {
+    width: '100%',
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#E2E8F0',
   },
 });
