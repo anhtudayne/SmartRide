@@ -86,7 +86,7 @@ export interface EtaCalculationResult {
  *     promisedPickupTime = null
  * - Sau Freeze (isFrozen = true):
  *     etaQuality = 'COMMITTED'
- *     Time Window cam kết chặt: [ETA - 5p, ETA + 5p]
+ *     Time Window cam kết: [ETA - 10p, ETA + 10p]
  *     promisedPickupTime = ETA
  */
 @Injectable()
@@ -96,7 +96,7 @@ export class EtaCalculatorService {
   private readonly DEFAULT_SERVICE_SEC = 120; // 2 phút dừng đón/trả
   private readonly DEFAULT_EPSILON_MINUS_MIN = 10; // -10 phút
   private readonly DEFAULT_EPSILON_PLUS_MIN = 15; // +15 phút
-  private readonly FROZEN_WINDOW_BUFFER_MIN = 5; // ±5 phút sau khi Freeze
+  private readonly FROZEN_WINDOW_BUFFER_MIN = 10; // ±10 phút sau khi Freeze
 
   constructor(
     @Optional()
@@ -364,6 +364,9 @@ export class EtaCalculatorService {
   /**
    * Ước lượng thời gian di chuyển (giây) giữa 2 toạ độ dựa trên khoảng cách Haversine
    * Dùng làm fallback khi không có ma trận hoặc kết quả Route API cho chặng cụ thể
+   * Mô hình phân đoạn (piecewise):
+   * - Nội đô (<= 15 km): 35 km/h (9.72 m/s), hệ số detour 1.3
+   * - Cao tốc / liên tỉnh (> 15 km): 80 km/h (22.22 m/s), hệ số detour 1.15
    */
   public estimateLegDurationSec(from: { lat: number; lng: number }, to: { lat: number; lng: number }): number {
     const lat1 = (from.lat * Math.PI) / 180;
@@ -383,9 +386,15 @@ export class EtaCalculatorService {
 
     if (distanceMeters < 10) return 0;
 
-    // Vận tốc trung bình ~ 40 km/h (11.1 m/s) nhân hệ số uốn lượn đường bộ 1.3
-    const roadDistance = distanceMeters * 1.3;
-    return Math.max(60, Math.round(roadDistance / 11.1));
+    if (distanceMeters <= 15000) {
+      // Vận tốc nội đô: 35 km/h = 9.72 m/s, detour 1.3
+      const roadDistance = distanceMeters * 1.3;
+      return Math.max(60, Math.round(roadDistance / 9.72));
+    } else {
+      // Vận tốc cao tốc / liên tỉnh: 80 km/h = 22.22 m/s, detour 1.15
+      const roadDistance = distanceMeters * 1.15;
+      return Math.max(300, Math.round(roadDistance / 22.22));
+    }
   }
 
   private async getConfigNumber(key: string, defaultValue: number): Promise<number> {

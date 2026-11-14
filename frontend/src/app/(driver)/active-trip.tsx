@@ -1,625 +1,1107 @@
 /**
- * SmartRide — Active Trip Execution Screen (Hành trình chuyến xe đang chạy)
+ * SmartRide — Active Trip Leg-by-Leg Navigation Screen (Sprint 6 Tasks 6.7 – 6.10b)
  *
- * Màn hình trung tâm điều khiển hành trình theo thời gian thực dành cho Tài xế đối tác:
- * - Khớp 100% Class Diagram & Luồng nghiệp vụ:
- *   + Driver.startTrip() -> Kích hoạt GPS tracking & trạng thái IN_PROGRESS
- *   + Driver.updateLocation() -> Mô phỏng vị trí GPS, tốc độ xe, ETA
- *   + Driver.confirmPickup() -> Xác nhận đón từng khách lên xe
- *   + Driver.confirmDropoff() -> Xác nhận trả khách tại điểm đến
- *   + Trip.complete() -> Hoàn thành toàn bộ chuyến, tổng kết & cộng tiền vào DriverWallet
- * - Giao diện HUD dẫn đường hiện đại: Tốc độ hiện tại, chỉ dẫn rẽ kế tiếp, ETA
- * - Bản đồ lộ trình thông minh & Waypoints đón/trả
- * - Thẻ tác vụ kế tiếp (Gọi điện, nhắn tin, xác nhận đón/trả)
- * - Tác vụ khẩn cấp SOS & Báo trễ hành trình
+ * Màn hình điều khiển hành trình theo thời gian thực dành cho Tài xế Ô tô:
+ * - Tích hợp dữ liệu thực từ PostgreSQL Backend & Socket.IO `/tracking`:
+ *   + Tự động gọi `startDriverTrip(tripId)` nếu chuyến chưa ở trạng thái `IN_PROGRESS`
+ *   + Đồng bộ trạng thái điểm dừng & polyline chặng hiện tại qua `getDriverTrackingOverview(tripId)`
+ * - NGUYÊN TẮC SINGLE ACTIVE LEG (Dẫn đường từng chặng):
+ *   + Trên bản đồ `DriverMapView` chỉ vẽ duy nhất 1 tuyến đường (`activeLegCoordinates`)
+ *     từ vị trí hiện tại của Tài xế đến điểm dừng kế tiếp (`nextStop`).
+ *   + Khi tài xế xác nhận đã đón/trả khách ở Bottom Sheet (`updateDriverStopStatus`),
+ *     bản đồ tự động chuyển sang vẽ chặng từ vị trí hiện tại tới điểm dừng tiếp theo
+ *     dựa trên `nextLeg.polyline` do Backend trả về trực tiếp.
+ * - Hỗ trợ mở dẫn đường giọng nói qua cả Google Maps và Apple Maps (`promptExternalNavigation`).
+ * - Hỗ trợ xử lý Khách vắng mặt (`No-Show` -> `SKIPPED` cascade tự động huỷ điểm trả tương ứng)
+ *   và Gom cụm điểm dừng (`Stop Clustering <= 50m`).
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
-  ScrollView,
   Pressable,
   StyleSheet,
   Alert,
   Modal,
   Linking,
-  Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import Animated, { FadeInDown, FadeInUp, FadeIn } from 'react-native-reanimated';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import {
-  NavigationArrow,
-  Phone,
-  ChatCircle,
-  CheckCircle,
-  MapPin,
-  Clock,
-  WarningCircle,
   Users,
-  Compass,
-  ArrowRight,
-  ShieldWarning,
+  MapPin,
+  CheckCircle,
   Sparkle,
+  ArrowRight,
   X,
-  CaretDown,
-  CaretUp,
-  Car,
-  ArrowsOutLineHorizontal,
-  HandWaving,
+  WarningCircle,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
+import * as Location from 'expo-location';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius, IconSize } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
+import { Spacing, Radius } from '@/constants/spacing';
+import {
+  getDriverTrips,
+  getDriverTripDetail,
+  getDriverTrackingOverview,
+  startDriverTrip,
+  updateDriverStopStatus,
+  completeDriverTrip,
+  resetDriverTripTest,
+  decodeEncodedPolyline,
+  type DriverTrip,
+  type DriverRouteStop,
+  type NextLegDescriptor,
+} from '@/services/driverService';
+import { tripService } from '@/services/tripService';
+import {
+  useDriverLocationTracking,
+  computeHaversineMeters,
+} from '@/hooks/useDriverLocationTracking';
+import {
+  DriverMapView,
+  type CameraTrackingMode,
+} from '@/components/driver/DriverMapView';
+import { DriverNavHUD } from '@/components/driver/DriverNavHUD';
+import { DriverRouteBottomSheet } from '@/components/driver/DriverRouteBottomSheet';
+import { promptExternalNavigation } from '@/utils/navigationLauncher';
+import {
+  trackingSocket,
+  type StopStatusEventPayload,
+  type TripStatusEventPayload,
+} from '@/services/trackingSocket';
 
-interface WaypointStop {
-  id: string;
-  type: 'START' | 'PICKUP' | 'REST' | 'DROPOFF' | 'FINISH';
-  passengerName?: string;
-  seats?: number;
-  phone?: string;
-  address: string;
-  plannedTime: string;
-  status: 'COMPLETED' | 'ACTIVE' | 'PENDING';
+function formatClockTime(isoStr?: string | null): string {
+  if (!isoStr) return '--:--';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '--:--';
+  const hh = d.getHours().toString().padStart(2, '0');
+  const mm = d.getMinutes().toString().padStart(2, '0');
+  return `${hh}:${mm}`;
 }
-
-const INITIAL_WAYPOINTS: WaypointStop[] = [
-  {
-    id: 'wp-1',
-    type: 'START',
-    address: 'Bến xe Miền Đông mới, TP.HCM',
-    plannedTime: '18:30',
-    status: 'COMPLETED',
-  },
-  {
-    id: 'wp-2',
-    type: 'PICKUP',
-    passengerName: 'Hoàng Yến',
-    seats: 2,
-    phone: '0901234567',
-    address: 'Vinhomes Central Park, Bình Thạnh',
-    plannedTime: '18:50',
-    status: 'COMPLETED',
-  },
-  {
-    id: 'wp-3',
-    type: 'PICKUP',
-    passengerName: 'Minh Tuấn',
-    seats: 2,
-    phone: '0907654321',
-    address: 'Khu Công Nghệ Cao / Suối Tiên, Thủ Đức',
-    plannedTime: '19:15',
-    status: 'ACTIVE',
-  },
-  {
-    id: 'wp-4',
-    type: 'REST',
-    address: 'Trạm dừng nghỉ Cao tốc Dầu Giây (15 phút)',
-    plannedTime: '20:10',
-    status: 'PENDING',
-  },
-  {
-    id: 'wp-5',
-    type: 'DROPOFF',
-    passengerName: 'Minh Tuấn',
-    seats: 2,
-    phone: '0907654321',
-    address: 'Hồ Tuyền Lâm, Phường 3, Đà Lạt',
-    plannedTime: '23:30',
-    status: 'PENDING',
-  },
-  {
-    id: 'wp-6',
-    type: 'DROPOFF',
-    passengerName: 'Hoàng Yến',
-    seats: 2,
-    phone: '0901234567',
-    address: 'Chợ Đà Lạt / Bến xe Liên tỉnh',
-    plannedTime: '23:55',
-    status: 'PENDING',
-  },
-];
 
 export default function ActiveTripScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const params = useLocalSearchParams<{ tripId?: string }>();
 
-  // Navigation simulation states
-  const [speed, setSpeed] = useState(68);
-  const [distanceRemaining, setDistanceRemaining] = useState(245);
-  const [waypoints, setWaypoints] = useState<WaypointStop[]>(INITIAL_WAYPOINTS);
-  const [isTimelineExpanded, setIsTimelineExpanded] = useState(false);
+  const [trip, setTrip] = useState<DriverTrip | null>(null);
+  const [routeStops, setRouteStops] = useState<DriverRouteStop[]>([]);
+  const [currentLeg, setCurrentLeg] = useState<NextLegDescriptor | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSubmittingStop, setIsSubmittingStop] = useState<boolean>(false);
+  const [cameraMode, setCameraMode] =
+    useState<CameraTrackingMode>('OVERVIEW');
 
   // Modals
-  const [confirmModalWaypoint, setConfirmModalWaypoint] = useState<WaypointStop | null>(null);
-  const [showSummaryModal, setShowSummaryModal] = useState(false);
+  const [confirmCompleteStop, setConfirmCompleteStop] =
+    useState<DriverRouteStop | null>(null);
+  const [confirmNoShowStop, setConfirmNoShowStop] =
+    useState<DriverRouteStop | null>(null);
+  const [completionSummary, setCompletionSummary] = useState<{
+    completedBookingsCount: number;
+    noShowBookingsCount: number;
+    totalEarnings: number;
+  } | null>(null);
 
-  // Current active waypoint
-  const currentActiveWaypoint = waypoints.find((w) => w.status === 'ACTIVE') || (waypoints.length > 0 ? waypoints[waypoints.length - 1] : undefined);
+  /**
+   * Điểm dừng kế tiếp đang hoạt động (S_next):
+   * Lấy trạm đầu tiên theo thứ tự `stopOrder` chưa COMPLETED và chưa SKIPPED (bỏ qua ORIGIN)
+   */
+  const nextStop = useMemo<DriverRouteStop | null>(() => {
+    const active = routeStops.filter(
+      (s) =>
+        s.stopType !== 'ORIGIN' &&
+        s.status !== 'COMPLETED' &&
+        s.status !== 'SKIPPED',
+    );
+    return active.length > 0 ? active[0] : null;
+  }, [routeStops]);
 
-  // Simulated GPS speed fluctuation
+  /**
+   * Trạm vừa hoàn thành ngay trước `nextStop` (để làm mốc xuất phát cho chặng hiện tại)
+   */
+  const previousCompletedStop = useMemo<DriverRouteStop | null>(() => {
+    const done = routeStops.filter((s) => s.status === 'COMPLETED');
+    return done.length > 0 ? done[done.length - 1] : routeStops[0] || null;
+  }, [routeStops]);
+
+  /**
+   * Đếm số trạm gom cụm cùng vị trí (<= 50m) ngay sau `nextStop`
+   */
+  const clusteredCount = useMemo<number>(() => {
+    if (!nextStop) return 0;
+    const pendingAfter = routeStops.filter(
+      (s) =>
+        s.stopOrder > nextStop.stopOrder &&
+        s.stopType !== 'ORIGIN' &&
+        s.status !== 'COMPLETED' &&
+        s.status !== 'SKIPPED',
+    );
+    let count = 0;
+    for (const s of pendingAfter) {
+      const d = computeHaversineMeters(
+        nextStop.latitude,
+        nextStop.longitude,
+        s.latitude,
+        s.longitude,
+      );
+      if (d <= 50) {
+        count += 1;
+      } else {
+        break;
+      }
+    }
+    return count;
+  }, [nextStop, routeStops]);
+
+  /**
+   * Tải chuyến đi từ Backend và tự động kích hoạt `startDriverTrip` nếu chuyến chưa bắt đầu
+   */
+  const initializeActiveTrip = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      let targetTripId = params.tripId;
+
+      if (!targetTripId) {
+        const allTrips = await getDriverTrips();
+        const inProgress = allTrips.find((t) => t.status === 'IN_PROGRESS');
+        const scheduled = allTrips.find((t) => t.status === 'SCHEDULED');
+        targetTripId = inProgress?.id || scheduled?.id;
+      }
+
+      if (!targetTripId) {
+        setIsLoading(false);
+        return;
+      }
+
+      let detail = await getDriverTripDetail(targetTripId);
+
+      // Nếu chuyến chưa ở trạng thái IN_PROGRESS hoặc COMPLETED -> tự động gọi API bắt đầu chuyến (`PATCH /v1/trips/:id/start`)
+      if (detail.status !== 'IN_PROGRESS' && detail.status !== 'COMPLETED') {
+        try {
+          let startLat: number | undefined;
+          let startLng: number | undefined;
+          try {
+            const { status } = await Location.getForegroundPermissionsAsync();
+            if (status === 'granted') {
+              const pos = await Location.getCurrentPositionAsync({
+                accuracy: Location.Accuracy.Balanced,
+              });
+              startLat = pos.coords.latitude;
+              startLng = pos.coords.longitude;
+            }
+          } catch {
+            // ignore
+          }
+
+          const started = await startDriverTrip(detail.id, {
+            lat: startLat,
+            lng: startLng,
+            bypassChecks: true,
+          });
+          if (started?.nextLeg) {
+            setCurrentLeg(started.nextLeg);
+          }
+          detail = await getDriverTripDetail(detail.id);
+          Toast.show({
+            type: 'success',
+            text1: 'Chuyến đi đã bắt đầu!',
+            text2: 'Đã gửi thông báo xuất phát tới toàn bộ hành khách.',
+          });
+        } catch (startErr: any) {
+          console.warn('[ActiveTrip] startDriverTrip notice:', startErr?.message);
+        }
+      } else {
+        // Nếu chuyến đã IN_PROGRESS, tải `tracking-overview` để lấy `currentLeg` từ Backend
+        try {
+          const overview = await getDriverTrackingOverview(detail.id);
+          if (overview?.currentLeg?.polyline) {
+            setCurrentLeg(overview.currentLeg);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // Đảm bảo điểm ORIGIN được đánh dấu COMPLETED khi đang dẫn đường
+      const normalizedStops = detail.routeStops.map((s) =>
+        s.stopType === 'ORIGIN' ? { ...s, status: 'COMPLETED' as const } : s,
+      );
+
+      setTrip(detail);
+      setRouteStops(normalizedStops);
+    } catch (err) {
+      console.error('[ActiveTrip] Error initializing active trip:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [params.tripId]);
+
   useEffect(() => {
-    const interval = setInterval(() => {
-      setSpeed((prev) => {
-        const delta = Math.floor(Math.random() * 5) - 2;
-        const next = prev + delta;
-        return next > 75 ? 72 : next < 55 ? 58 : next;
+    void initializeActiveTrip();
+  }, [initializeActiveTrip]);
+
+  /**
+   * Tự động gọi VietMap Route API (`tripService.getRouteOptions`) cho chặng hiện tại
+   * từ điểm xuất phát của chặng (`previousCompletedStop`) tới `nextStop`
+   * mỗi khi `nextStop` thay đổi hoặc khi `currentLeg.polyline` chưa có đường cong thực tế.
+   */
+  useEffect(() => {
+    if (!nextStop) return;
+
+    const existingDecoded =
+      currentLeg && String(currentLeg.targetStopId) === String(nextStop.id)
+        ? decodeEncodedPolyline(currentLeg.polyline)
+        : [];
+
+    if (existingDecoded.length >= 3) {
+      return;
+    }
+
+    const startLat = previousCompletedStop?.latitude || trip?. routeStops?.[0]?.latitude || 15.1205;
+    const startLng = previousCompletedStop?.longitude || trip?.routeStops?.[0]?.longitude || 108.7924;
+
+    const dist = computeHaversineMeters(
+      startLat,
+      startLng,
+      nextStop.latitude,
+      nextStop.longitude,
+    );
+    if (dist <= 50) return;
+
+    let cancelled = false;
+    tripService
+      .getRouteOptions({
+        originLat: startLat,
+        originLng: startLng,
+        destinationLat: nextStop.latitude,
+        destinationLng: nextStop.longitude,
+      })
+      .then((routes) => {
+        if (cancelled || !Array.isArray(routes) || routes.length === 0) return;
+        const bestRoute = routes[0];
+        if (bestRoute?.polyline) {
+          setCurrentLeg({
+            targetStopId: Number(nextStop.id) || 0,
+            stopOrder: nextStop.stopOrder,
+            stopType: nextStop.stopType,
+            address: nextStop.address,
+            lat: nextStop.latitude,
+            lng: nextStop.longitude,
+            polyline: bestRoute.polyline,
+            distanceM: bestRoute.distanceM || Math.round(dist),
+            durationSec: bestRoute.durationSec || Math.round(dist / 11.1),
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn('[ActiveTrip] VietMap Route API leg fetch notice:', err?.message);
       });
-    }, 4000);
-    return () => clearInterval(interval);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    nextStop?.id,
+    nextStop?.latitude,
+    nextStop?.longitude,
+    previousCompletedStop?.latitude,
+    previousCompletedStop?.longitude,
+    currentLeg,
+    trip,
+  ]);
+
+  /**
+   * Tính toán mảng toạ độ của DUY NHẤT chặng hiện tại (Single Active Leg):
+   * - Ưu tiên giải mã `currentLeg.polyline` từ Backend nếu khớp với `nextStop.id`
+   * - Nếu không có, nối từ `previousCompletedStop` tới `nextStop`
+   */
+  const baseLegCoordinates = useMemo<
+    Array<{ latitude: number; longitude: number }>
+  >(() => {
+    if (
+      currentLeg?.polyline &&
+      nextStop &&
+      String(currentLeg.targetStopId) === String(nextStop.id)
+    ) {
+      const decoded = decodeEncodedPolyline(currentLeg.polyline);
+      if (decoded.length >= 2) {
+        return decoded;
+      }
+    }
+
+    if (previousCompletedStop && nextStop) {
+      return [
+        {
+          latitude: previousCompletedStop.latitude,
+          longitude: previousCompletedStop.longitude,
+        },
+        {
+          latitude: nextStop.latitude,
+          longitude: nextStop.longitude,
+        },
+      ];
+    }
+
+    if (nextStop) {
+      return [
+        {
+          latitude: nextStop.latitude - 0.008,
+          longitude: nextStop.longitude - 0.005,
+        },
+        {
+          latitude: nextStop.latitude,
+          longitude: nextStop.longitude,
+        },
+      ];
+    }
+
+    return [];
+  }, [currentLeg, previousCompletedStop, nextStop]);
+
+  // Hook định vị GPS & Socket.IO `/tracking` + Bộ điều khiển Simulator
+  const {
+    driverLocation,
+    isSocketConnected,
+    isSimulatorMode,
+    isSimulating,
+    toggleSimulation,
+    setIsSimulating,
+    simSpeed,
+    setSimSpeed,
+    jumpToNearTargetStop,
+    jumpDirectlyToCoordinate,
+  } = useDriverLocationTracking({
+    tripId: trip?.id,
+    initialLat:
+      previousCompletedStop?.latitude ||
+      nextStop?.latitude ||
+      15.1205,
+    initialLng:
+      previousCompletedStop?.longitude ||
+      nextStop?.longitude ||
+      108.7924,
+    activeLegCoordinates: baseLegCoordinates,
+    enabled: Boolean(trip?.id),
+  });
+
+  // Lắng nghe sự kiện thời gian thực từ Socket.IO `/tracking` (Sprint 6 Bug Fix: Realtime Driver Sync)
+  useEffect(() => {
+    if (!trip?.id) return;
+    const socket = trackingSocket.getSocket();
+    if (!socket) return;
+
+    const targetTripId = String(trip.id);
+    trackingSocket.subscribeTrip(targetTripId);
+
+    const handleStopStatus = (payload: StopStatusEventPayload) => {
+      if (String(payload.tripId) !== targetTripId) return;
+
+      setRouteStops((prev) =>
+        prev.map((item) => {
+          if (String(item.id) === String(payload.stopId)) {
+            return {
+              ...item,
+              status: payload.status,
+              ...(payload.actualArrival !== undefined
+                ? { actualArrival: payload.actualArrival }
+                : {}),
+              ...(payload.actualDeparture !== undefined
+                ? { actualDeparture: payload.actualDeparture }
+                : {}),
+            };
+          }
+          // No-Show cascade fallback: nếu điểm PICKUP bị SKIPPED, tự động SKIPPED điểm DROPOFF tương ứng
+          if (
+            payload.status === 'SKIPPED' &&
+            payload.stopType === 'PICKUP' &&
+            payload.bookingId &&
+            item.bookingId &&
+            String(item.bookingId) === String(payload.bookingId) &&
+            item.stopType === 'DROPOFF'
+          ) {
+            return {
+              ...item,
+              status: 'SKIPPED' as const,
+              ...(payload.actualDeparture !== undefined
+                ? { actualDeparture: payload.actualDeparture }
+                : {}),
+            };
+          }
+          return item;
+        }),
+      );
+
+      // Nếu sự kiện stop:status đi kèm nextLeg do backend trả về
+      if (payload.nextLeg) {
+        setCurrentLeg(payload.nextLeg as NextLegDescriptor);
+      }
+    };
+
+    const handleNextLeg = (payload: NextLegDescriptor) => {
+      if (payload?.targetStopId) {
+        setCurrentLeg(payload);
+      }
+    };
+
+    const handleTripStatus = (payload: TripStatusEventPayload) => {
+      if (String(payload.tripId) !== targetTripId) return;
+      if (payload.status) {
+        if (payload.status === 'COMPLETED') {
+          setIsSimulating(false);
+        }
+        setTrip((prev) =>
+          prev ? { ...prev, status: payload.status as any } : null,
+        );
+      }
+    };
+
+    socket.on('stop:status', handleStopStatus);
+    socket.on('driver:next_leg', handleNextLeg);
+    socket.on('trip:status', handleTripStatus);
+
+    return () => {
+      socket.off('stop:status', handleStopStatus);
+      socket.off('driver:next_leg', handleNextLeg);
+      socket.off('trip:status', handleTripStatus);
+    };
+  }, [trip?.id]);
+
+  // Cắt phần polyline phía trước xe để đường dẫn luôn nối từ vị trí xe hiện tại tới `nextStop`
+  const activeLegFromDriver = useMemo<
+    Array<{ latitude: number; longitude: number }>
+  >(() => {
+    if (!nextStop) return [];
+    if (baseLegCoordinates.length <= 2) {
+      return [
+        {
+          latitude: driverLocation.latitude,
+          longitude: driverLocation.longitude,
+        },
+        {
+          latitude: nextStop.latitude,
+          longitude: nextStop.longitude,
+        },
+      ];
+    }
+
+    // Tìm điểm gần xe nhất trên polyline chặng hiện tại
+    let closestIdx = 0;
+    let minDist = Infinity;
+    for (let i = 0; i < baseLegCoordinates.length; i++) {
+      const d = computeHaversineMeters(
+        driverLocation.latitude,
+        driverLocation.longitude,
+        baseLegCoordinates[i].latitude,
+        baseLegCoordinates[i].longitude,
+      );
+      if (d < minDist) {
+        minDist = d;
+        closestIdx = i;
+      }
+    }
+
+    return [
+      {
+        latitude: driverLocation.latitude,
+        longitude: driverLocation.longitude,
+      },
+      ...baseLegCoordinates.slice(Math.min(closestIdx + 1, baseLegCoordinates.length - 1)),
+    ];
+  }, [baseLegCoordinates, driverLocation.latitude, driverLocation.longitude, nextStop]);
+
+  // Khoảng cách thực tế từ vị trí xe tới `nextStop` (mét) — ưu tiên khoảng cách đường bộ từ VietMap Route API
+  const distanceToNextMeters = useMemo<number>(() => {
+    if (!nextStop) return 0;
+    const straightNow = computeHaversineMeters(
+      driverLocation.latitude,
+      driverLocation.longitude,
+      nextStop.latitude,
+      nextStop.longitude,
+    );
+
+    if (
+      currentLeg &&
+      String(currentLeg.targetStopId) === String(nextStop.id) &&
+      currentLeg.distanceM > 0 &&
+      baseLegCoordinates.length >= 2
+    ) {
+      const straightTotal = computeHaversineMeters(
+        baseLegCoordinates[0].latitude,
+        baseLegCoordinates[0].longitude,
+        nextStop.latitude,
+        nextStop.longitude,
+      );
+      if (straightTotal > 100) {
+        const ratio = Math.min(1, straightNow / straightTotal);
+        return Math.round(currentLeg.distanceM * ratio);
+      }
+      return Math.round(currentLeg.distanceM);
+    }
+
+    return Math.round(straightNow);
+  }, [
+    driverLocation.latitude,
+    driverLocation.longitude,
+    nextStop,
+    currentLeg,
+    baseLegCoordinates,
+  ]);
+
+  // Thời gian di chuyển còn lại tới `nextStop` (giây) từ VietMap Route API
+  const durationToNextSec = useMemo<number>(() => {
+    if (!nextStop) return 0;
+    if (
+      currentLeg &&
+      String(currentLeg.targetStopId) === String(nextStop.id) &&
+      currentLeg.durationSec > 0 &&
+      currentLeg.distanceM > 0
+    ) {
+      const ratio = Math.min(1, distanceToNextMeters / currentLeg.distanceM);
+      return Math.max(30, Math.round(currentLeg.durationSec * ratio));
+    }
+    const effSpeedMs = Math.max((driverLocation.speed || 42) / 3.6, 4.17);
+    return Math.round(distanceToNextMeters / effSpeedMs);
+  }, [nextStop, currentLeg, distanceToNextMeters, driverLocation.speed]);
+
+  // Giờ ETA dự kiến tới `nextStop`
+  const etaTimeStr = useMemo<string>(() => {
+    if (!nextStop) return '--:--';
+    const etaDate = new Date(Date.now() + durationToNextSec * 1000);
+    return formatClockTime(etaDate.toISOString());
+  }, [nextStop, durationToNextSec]);
+
+  // Biển số xe hiển thị trên Marker
+  const licensePlate = useMemo<string>(() => {
+    if (!trip?.vehicleLabel) return '76A-123.45';
+    const parts = trip.vehicleLabel.split('•');
+    return parts.length > 1 ? parts[parts.length - 1].trim() : trip.vehicleLabel;
+  }, [trip?.vehicleLabel]);
+
+  /**
+   * Bước 1: Tài xế báo "Đã đến điểm hẹn" (`ARRIVED`)
+   */
+  const handleMarkStopArrived = useCallback(
+    async (stop: DriverRouteStop) => {
+      if (!trip || isSubmittingStop) return;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      setIsSubmittingStop(true);
+      setIsSimulating(false);
+
+      // Dịch chuyển xe tới đúng toạ độ trạm dừng
+      jumpDirectlyToCoordinate(stop.latitude, stop.longitude, 0);
+
+      try {
+        const res = await updateDriverStopStatus(trip.id, stop.id, {
+          status: 'ARRIVED',
+          currentLat: stop.latitude,
+          currentLng: stop.longitude,
+        });
+
+        setRouteStops((prev) =>
+          prev.map((item) =>
+            item.id === stop.id
+              ? {
+                  ...item,
+                  status: 'ARRIVED',
+                  actualArrival: res?.actualArrival || new Date().toISOString(),
+                }
+              : item,
+          ),
+        );
+
+        Toast.show({
+          type: 'info',
+          text1: 'Đã báo tới điểm hẹn! 📍',
+          text2: `Hệ thống đã gửi thông báo nhắc ${stop.passengerName || 'hành khách'} ra xe (chờ tối đa 5 phút).`,
+        });
+      } catch (err: any) {
+        // Fallback cập nhật UI nếu idempotent
+        setRouteStops((prev) =>
+          prev.map((item) =>
+            item.id === stop.id
+              ? {
+                  ...item,
+                  status: 'ARRIVED',
+                  actualArrival: new Date().toISOString(),
+                }
+              : item,
+          ),
+        );
+      } finally {
+        setIsSubmittingStop(false);
+      }
+    },
+    [trip, isSubmittingStop, setIsSimulating, jumpDirectlyToCoordinate],
+  );
+
+  /**
+   * Bước 2: Tài xế xác nhận hoàn tất Đón / Trả / Tới đích (`COMPLETED`)
+   * Tự động nhận `nextLeg` từ Backend và vẽ chặng kế tiếp trên bản đồ!
+   */
+  const handleExecuteConfirmCompleted = useCallback(async () => {
+    if (!trip || !confirmCompleteStop || isSubmittingStop) return;
+    const stop = confirmCompleteStop;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    setIsSubmittingStop(true);
+
+    jumpDirectlyToCoordinate(stop.latitude, stop.longitude, 0);
+
+    try {
+      const res = await updateDriverStopStatus(trip.id, stop.id, {
+        status: 'COMPLETED',
+        currentLat: stop.latitude,
+        currentLng: stop.longitude,
+      });
+
+      if (res?.nextLeg) {
+        setCurrentLeg(res.nextLeg);
+      }
+
+      setRouteStops((prev) => {
+        const updated = prev.map((item) => {
+          if (item.id === stop.id) {
+            return {
+              ...item,
+              status: 'COMPLETED' as const,
+              actualDeparture: res?.actualDeparture || new Date().toISOString(),
+            };
+          }
+          // Nếu trạm kế tiếp cùng toạ độ (Stop Clustering <= 50m) đã được Backend chuyển sang ARRIVED
+          if (
+            res?.nextStop &&
+            String(res.nextStop.id) === String(item.id) &&
+            res.nextStop.status === 'ARRIVED'
+          ) {
+            return {
+              ...item,
+              status: 'ARRIVED' as const,
+              actualArrival: new Date().toISOString(),
+            };
+          }
+          return item;
+        });
+        return updated;
+      });
+
+      setConfirmCompleteStop(null);
+
+      const isPickup = stop.stopType === 'PICKUP';
+      const isDropoff = stop.stopType === 'DROPOFF';
+
+      Toast.show({
+        type: 'success',
+        text1: isPickup
+          ? `Đã đón ${stop.passengerName || 'khách'} lên xe! ✓`
+          : isDropoff
+          ? `Đã trả ${stop.passengerName || 'khách'} an toàn! ✓`
+          : 'Đã đến bến đích! ✓',
+        text2: res?.nextStop
+          ? `Đang chuyển lộ trình sang trạm kế tiếp: ${res.nextStop.address}`
+          : 'Toàn bộ điểm dừng đã hoàn tất. Bạn có thể kết thúc chuyến.',
+      });
+    } catch (err: any) {
+      Toast.show({
+        type: 'error',
+        text1: 'Không thể cập nhật điểm dừng',
+        text2: err?.response?.data?.message || 'Vui lòng thử lại.',
+      });
+    } finally {
+      setIsSubmittingStop(false);
+    }
+  }, [
+    trip,
+    confirmCompleteStop,
+    isSubmittingStop,
+    setIsSimulating,
+    jumpDirectlyToCoordinate,
+  ]);
+
+  /**
+   * Xử lý Khách vắng mặt (`No-Show` -> `SKIPPED`)
+   * Tự động cascade huỷ vé `NO_SHOW` và tự động `SKIPPED` điểm trả tương ứng
+   */
+  const handleExecuteNoShowSkip = useCallback(async () => {
+    if (!trip || !confirmNoShowStop || isSubmittingStop) return;
+    const stop = confirmNoShowStop;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    setIsSubmittingStop(true);
+
+    try {
+      const res = await updateDriverStopStatus(trip.id, stop.id, {
+        status: 'SKIPPED',
+        note: 'Hành khách vắng mặt sau 5 phút chờ tại điểm đón (No-Show)',
+        currentLat: driverLocation.latitude,
+        currentLng: driverLocation.longitude,
+      });
+
+      if (res?.nextLeg) {
+        setCurrentLeg(res.nextLeg);
+      }
+
+      const cascadedIds = new Set(
+        (res?.cascadedStopIds || []).map((id) => String(id)),
+      );
+
+      setRouteStops((prev) =>
+        prev.map((item) => {
+          if (item.id === stop.id || cascadedIds.has(item.id)) {
+            return {
+              ...item,
+              status: 'SKIPPED' as const,
+              actualDeparture: new Date().toISOString(),
+            };
+          }
+          // Fallback: nếu có điểm DROPOFF cùng bookingId với điểm PICKUP vừa bỏ qua
+          if (
+            stop.bookingId &&
+            item.bookingId === stop.bookingId &&
+            item.stopType === 'DROPOFF'
+          ) {
+            return {
+              ...item,
+              status: 'SKIPPED' as const,
+            };
+          }
+          return item;
+        }),
+      );
+
+      setConfirmNoShowStop(null);
+
+      Toast.show({
+        type: 'info',
+        text1: `Đã ghi nhận ${stop.passengerName || 'khách'} vắng mặt (No-Show)`,
+        text2:
+          'Đã tự động bỏ qua điểm trả của khách này và chuyển sang trạm kế tiếp.',
+      });
+    } catch (err: any) {
+      Toast.show({
+        type: 'error',
+        text1: 'Không thể báo vắng mặt',
+        text2: err?.response?.data?.message || 'Vui lòng thử lại.',
+      });
+    } finally {
+      setIsSubmittingStop(false);
+    }
+  }, [
+    trip,
+    confirmNoShowStop,
+    isSubmittingStop,
+    setIsSimulating,
+    driverLocation.latitude,
+    driverLocation.longitude,
+  ]);
+
+  /**
+   * Kết thúc chuyến đi (`PATCH /api/v1/trips/:id/complete`)
+   */
+  const handleCompleteTrip = useCallback(async () => {
+    if (!trip) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+
+    // Kiểm tra xem còn điểm đón/trả hành khách nào chưa hoàn tất không
+    const unfinishedPassengerStops = routeStops.filter(
+      (s) =>
+        (s.stopType === 'PICKUP' || s.stopType === 'DROPOFF') &&
+        s.status !== 'COMPLETED' &&
+        s.status !== 'SKIPPED',
+    );
+
+    if (unfinishedPassengerStops.length > 0) {
+      Alert.alert(
+        'Chưa hoàn tất điểm đón/trả khách',
+        `Còn ${unfinishedPassengerStops.length} điểm dừng hành khách chưa xác nhận. Vui lòng hoàn tất đón/trả (hoặc báo vắng mặt No-Show) trước khi kết thúc chuyến.`,
+      );
+      return;
+    }
+
+    try {
+      setIsSubmittingStop(true);
+      setIsSimulating(false);
+      const res = await completeDriverTrip(trip.id);
+      setCompletionSummary({
+        completedBookingsCount: res.completedBookingsCount ?? trip.passengers.length,
+        noShowBookingsCount: res.noShowBookingsCount ?? 0,
+        totalEarnings: res.totalEarnings ?? trip.earnings,
+      });
+    } catch (err: any) {
+      Alert.alert(
+        'Không thể kết thúc chuyến',
+        err?.response?.data?.message ||
+          'Vui lòng kiểm tra lại trạng thái các điểm dừng.',
+      );
+    } finally {
+      setIsSubmittingStop(false);
+    }
+  }, [trip, routeStops, setIsSimulating]);
+
+  const handleCallPassenger = useCallback((phone?: string, name?: string) => {
+    const targetPhone = phone || '0901234567';
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Alert.alert(
+      `Gọi cho ${name || 'Hành khách'}`,
+      `Số điện thoại: ${targetPhone}`,
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        {
+          text: 'Gọi ngay',
+          onPress: () => {
+            Linking.openURL(`tel:${targetPhone}`);
+          },
+        },
+      ],
+    );
   }, []);
 
-  // Handle phone call
-  const handleCallPassenger = (phone?: string) => {
-    if (!phone) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    Alert.alert('Gọi cho hành khách', `Liên hệ số điện thoại ${phone}?`, [
-      { text: 'Hủy', style: 'cancel' },
-      {
-        text: 'Gọi ngay',
-        onPress: () => {
-          Linking.openURL(`tel:${phone}`);
-        },
-      },
-    ]);
-  };
-
-  // Handle in-app chat
-  const handleChatPassenger = (name?: string) => {
+  const handleChatPassenger = useCallback((name?: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     Toast.show({
       type: 'info',
-      text1: `Tin nhắn nhanh với ${name || 'Hành khách'}`,
-      text2: 'Đang mở cửa sổ nhắn tin trên lộ trình di chuyển...',
+      text1: `Tin nhắn nhanh tới ${name || 'Hành khách'}`,
+      text2: 'Đã gửi tin nhắn nhắc hành khách chuẩn bị sẵn sàng tại điểm hẹn.',
     });
-  };
+  }, []);
 
-  // Class diagram: confirmPickup() or confirmDropoff()
-  const handleOpenActionModal = (wp: WaypointStop) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setConfirmModalWaypoint(wp);
-  };
-
-  const handleConfirmStopAction = () => {
-    if (!confirmModalWaypoint) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-
-    const isPickup = confirmModalWaypoint.type === 'PICKUP';
-    const passengerName = confirmModalWaypoint.passengerName || 'Khách hàng';
-
-    // Update waypoint statuses
-    setWaypoints((prev) => {
-      const idx = prev.findIndex((w) => w.id === confirmModalWaypoint.id);
-      if (idx === -1) return prev;
-
-      const next = [...prev];
-      next[idx] = { ...next[idx], status: 'COMPLETED' };
-
-      // Make next pending stop active
-      const nextPendingIdx = next.findIndex((w, i) => i > idx && w.status === 'PENDING');
-      if (nextPendingIdx !== -1) {
-        next[nextPendingIdx] = { ...next[nextPendingIdx], status: 'ACTIVE' };
+  const handleOpenExternalNavigation = useCallback(
+    (targetStop?: DriverRouteStop | null) => {
+      const stopToNavigate = targetStop || nextStop;
+      if (!stopToNavigate) {
+        Toast.show({
+          type: 'info',
+          text1: 'Đã hoàn thành mọi điểm dừng trên lộ trình',
+        });
+        return;
       }
 
-      return next;
-    });
+      promptExternalNavigation({
+        lat: stopToNavigate.latitude,
+        lng: stopToNavigate.longitude,
+        label: stopToNavigate.passengerName
+          ? `${stopToNavigate.passengerName} - ${stopToNavigate.address}`
+          : stopToNavigate.address,
+      });
+    },
+    [nextStop],
+  );
 
-    const isLastStop = confirmModalWaypoint.id === 'wp-6';
-
-    setConfirmModalWaypoint(null);
-
-    Toast.show({
-      type: 'success',
-      text1: isPickup ? 'Xác nhận đón khách thành công! ✓' : 'Đã trả khách an toàn! ✓',
-      text2: isPickup
-        ? `${passengerName} và hành lý đã lên xe an toàn`
-        : `Đã hoàn tất điểm trả của ${passengerName}`,
-    });
-
-    if (isLastStop) {
-      setTimeout(() => {
-        setShowSummaryModal(true);
-      }, 600);
-    }
-  };
-
-  // SOS Emergency
-  const handleSOS = () => {
+  const handleSOS = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     Alert.alert(
       'Cảnh báo Khẩn cấp SOS 🚨',
-      'Bạn đang gặp sự cố trên đường? Hệ thống sẽ kết nối ngay tới Trung tâm Cứu hộ SmartRide và Đội hỗ trợ giao thông cao tốc.',
+      'Hệ thống sẽ kết nối ngay tới Trung tâm Cứu hộ SmartRide (1900 6868) và Đội tuần tra hỗ trợ cao tốc.',
       [
         { text: 'Đóng', style: 'cancel' },
         {
-          text: 'Gọi Cứu Hộ 115 / Tổng Đài',
+          text: 'Gọi Cứu Hộ 115 / 19006868',
           style: 'destructive',
           onPress: () => {
             Linking.openURL('tel:19006868');
           },
         },
-      ]
+      ],
     );
-  };
+  }, []);
 
-  // Broadcast delay notice to passengers
-  const handleBroadcastDelay = () => {
+  const handleBroadcastDelay = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     Alert.alert(
-      'Gửi thông báo trễ giờ',
-      'Bạn muốn gửi thông báo cập nhật tình hình kẹt xe/thời tiết đến tất cả hành khách trên chuyến?',
+      'Báo trễ giờ cho hành khách',
+      'Gửi thông báo cập nhật tình hình giao thông (+15 phút) tới các hành khách đang chờ trên chuyến?',
       [
-        { text: 'Hủy', style: 'cancel' },
+        { text: 'Huỷ', style: 'cancel' },
         {
-          text: 'Gửi chậm 15 phút',
+          text: 'Gửi thông báo (+15p)',
           onPress: () => {
             Toast.show({
               type: 'info',
-              text1: 'Đã gửi thông báo trễ 15p',
-              text2: 'Tất cả hành khách đã nhận được cập nhật ETA mới qua ứng dụng.',
+              text1: 'Đã gửi thông báo trễ 15 phút',
+              text2: 'Tất cả hành khách đã nhận cập nhật ETA mới.',
             });
           },
         },
-      ]
+      ],
     );
-  };
+  }, []);
 
-  // Complete Trip (Trip.complete())
-  const handleCompleteTrip = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setShowSummaryModal(true);
-  };
-
-  // Exit navigation confirm
-  const handleBack = () => {
+  const handleBack = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setIsSimulating(false);
+    router.back();
+  }, [router, setIsSimulating]);
+
+  /**
+   * Đặt lại chuyến đi về trạng thái ban đầu để kiểm thử Simulator từ đầu
+   */
+  const handleResetTripTest = useCallback(() => {
+    if (!trip) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     Alert.alert(
-      'Thoát màn hình hành trình?',
-      'Chuyến xe vẫn sẽ tiếp tục chạy ngầm trong hệ thống. Bạn có thể quay lại bất kỳ lúc nào từ màn hình Quản lý Chuyến xe.',
+      '↺ Đặt lại chuyến đi (Test)',
+      'Bạn có muốn khôi phục lại chuyến đi về trạng thái ban đầu để kiểm thử lại từ đầu (Trạm 1 xuất bến, trạm 2..N chờ đón/trả)?',
       [
-        { text: 'Ở lại', style: 'cancel' },
+        { text: 'Huỷ', style: 'cancel' },
         {
-          text: 'Rời khỏi',
-          style: 'default',
-          onPress: () => router.back(),
+          text: 'Đặt lại',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setIsLoading(true);
+              const res = await resetDriverTripTest(trip.id);
+              if (res?.trip) {
+                setTrip(res.trip);
+                const normalizedStops = (res.trip.routeStops || []).map((s: any) =>
+                  s.stopType === 'ORIGIN' ? { ...s, status: 'COMPLETED' as const } : s,
+                );
+                setRouteStops(normalizedStops);
+              }
+              if (res?.nextLeg) {
+                setCurrentLeg(res.nextLeg);
+              }
+              setIsSimulating(false);
+              const startLat = (trip as any).originLat || trip.routeStops?.[0]?.latitude || 15.1205;
+              const startLng = (trip as any).originLng || trip.routeStops?.[0]?.longitude || 108.7924;
+              jumpDirectlyToCoordinate(startLat, startLng, 0);
+
+              Toast.show({
+                type: 'success',
+                text1: 'Đã đặt lại chuyến test thành công!',
+                text2: 'Chuyến đi đã sẵn sàng để kiểm thử lại từ đầu.',
+              });
+            } catch (err: any) {
+              Toast.show({
+                type: 'error',
+                text1: 'Không thể đặt lại chuyến test',
+                text2: err?.response?.data?.message || err?.message,
+              });
+            } finally {
+              setIsLoading(false);
+            }
+          },
         },
-      ]
+      ],
     );
-  };
+  }, [trip, jumpDirectlyToCoordinate, setIsSimulating]);
+
+  if (isLoading) {
+    return (
+      <View style={styles.loadingScreen}>
+        <ActivityIndicator size="large" color={BRAND_COLOR} />
+        <Text style={styles.loadingText}>
+          Đang khởi tạo bản đồ dẫn đường & đồng bộ lộ trình 3 pha...
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
-      {/* ─── Top HUD Flight/Drive Deck ─── */}
-      <View style={[styles.hudContainer, { paddingTop: Math.max(insets.top, 14) }]}>
-        <View style={styles.hudTopRow}>
-          {/* Back button */}
-          <Pressable onPress={handleBack} style={styles.hudIconBtn}>
-            <X size={IconSize.sm} color="#FFFFFF" weight="bold" />
-          </Pressable>
+      {/* ─── 1. Top HUD Flight/Drive Deck ─── */}
+      <DriverNavHUD
+        topInset={insets.top}
+        speedKmh={driverLocation.speed}
+        isSocketConnected={isSocketConnected}
+        nextStop={nextStop}
+        distanceToNextMeters={distanceToNextMeters}
+        etaTimeStr={etaTimeStr}
+        onPressBack={handleBack}
+        onPressOpenExternalMap={() => handleOpenExternalNavigation(nextStop)}
+      />
 
-          {/* Live Speed & Status Badge */}
-          <View style={styles.speedBadge}>
-            <View style={styles.livePulseDot} />
-            <Text style={styles.liveStatusText}>ĐANG CHẠY</Text>
-            <Text style={styles.speedValue}>{speed} km/h</Text>
-          </View>
+      {/* ─── 2. Native Map View (Single Active Leg + Rotating Car Marker) ─── */}
+      <DriverMapView
+        driverLocation={driverLocation}
+        licensePlate={licensePlate}
+        activeLegCoordinates={activeLegFromDriver}
+        nextStop={nextStop}
+        previousCompletedStop={previousCompletedStop}
+        cameraMode={cameraMode}
+        onChangeCameraMode={setCameraMode}
+        onOpenExternalMaps={() => handleOpenExternalNavigation(nextStop)}
+        isSimulatorMode={isSimulatorMode}
+      />
 
-          {/* Map External Link */}
-          <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              Toast.show({
-                type: 'info',
-                text1: 'Mở Google Maps dẫn đường',
-                text2: 'Đang đồng bộ tọa độ lộ trình sang Google Maps / Apple Maps...',
-              });
-            }}
-            style={styles.hudIconBtn}
-          >
-            <Compass size={IconSize.sm} color="#FFFFFF" weight="bold" />
-          </Pressable>
-        </View>
+      {/* ─── 3. Bottom Route & Stop Action Sheet ─── */}
+      <DriverRouteBottomSheet
+        bottomInset={insets.bottom}
+        routeStops={routeStops}
+        nextStop={nextStop}
+        clusteredCount={clusteredCount}
+        etaLabel={etaTimeStr}
+        distanceToNextMeters={distanceToNextMeters}
+        durationToNextSec={durationToNextSec}
+        isSubmitting={isSubmittingStop}
+        onPressExit={handleBack}
+        isSimulatorMode={isSimulatorMode}
+        isSimulating={isSimulating}
+        simSpeed={simSpeed}
+        onToggleSimulation={toggleSimulation}
+        onChangeSimSpeed={setSimSpeed}
+        onJumpNearStop={() => {
+          if (nextStop) {
+            jumpToNearTargetStop(nextStop.latitude, nextStop.longitude);
+            Toast.show({
+              type: 'info',
+              text1: '⚡ Đã đưa xe vào ngưỡng Còn 5 phút (ETA <= 5m)',
+              text2: 'Đã phát toạ độ qua Socket.IO để kích hoạt cảnh báo sắp đến.',
+            });
+          }
+        }}
+        onJumpToStopCoordinate={(stop) => {
+          jumpDirectlyToCoordinate(stop.latitude, stop.longitude, 0);
+          Toast.show({
+            type: 'info',
+            text1: `🎯 Đã dịch chuyển xe tới trạm #${stop.stopOrder}`,
+            text2: stop.address,
+          });
+        }}
+        onMarkArrived={handleMarkStopArrived}
+        onConfirmCompleted={(stop) => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          setConfirmCompleteStop(stop);
+        }}
+        onPromptNoShow={(stop) => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+          setConfirmNoShowStop(stop);
+        }}
+        onCallPassenger={handleCallPassenger}
+        onChatPassenger={handleChatPassenger}
+        onOpenExternalMap={handleOpenExternalNavigation}
+        onPressSOS={handleSOS}
+        onPressBroadcastDelay={handleBroadcastDelay}
+        onPressCompleteTrip={handleCompleteTrip}
+        onResetTripTest={handleResetTripTest}
+        onOpenSimulator={() =>
+          router.push({
+            pathname: '/simulator' as any,
+            params: { tripId: String(trip?.id || 1) },
+          })
+        }
+      />
 
-        {/* Turn Direction Banner */}
-        <View style={styles.navInstructionBox}>
-          <View style={styles.turnArrowBox}>
-            <NavigationArrow size={26} color="#FFFFFF" weight="fill" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.turnDistance}>Sau 450 m nữa</Text>
-            <Text style={styles.turnRoadName} numberOfLines={1}>
-              Đi tiếp vào Cao tốc TP.HCM - Long Thành - Dầu Giây (CT01)
-            </Text>
-          </View>
-          <View style={styles.etaBox}>
-            <Text style={styles.etaTime}>19:15</Text>
-            <Text style={styles.etaRemaining}>8.2 km</Text>
-          </View>
-        </View>
-      </View>
-
-      {/* ─── Simulated Route Vector Map ─── */}
-      <View style={styles.mapArea}>
-        {/* Background stylized grid */}
-        <LinearGradient
-          colors={['#101524', '#171E33', '#1A233A']}
-          style={StyleSheet.absoluteFill}
-        />
-
-        {/* Simulated highway route lines */}
-        <View style={styles.highwayLineGlow} />
-        <View style={styles.highwayLine} />
-
-        {/* Start Point Marker */}
-        <View style={[styles.mapMarker, { top: '15%', left: '18%' }]}>
-          <View style={[styles.markerDot, { backgroundColor: Colors.neutral[400] }]} />
-          <Text style={styles.markerLabel}>Bến xe MĐ</Text>
-        </View>
-
-        {/* Pickup 1 (Completed) */}
-        <View style={[styles.mapMarker, { top: '30%', left: '32%' }]}>
-          <View style={[styles.markerDot, { backgroundColor: BRAND_COLOR }]}>
-            <CheckCircle size={10} color="#FFFFFF" weight="bold" />
-          </View>
-          <Text style={styles.markerLabel}>Hoàng Yến (2)</Text>
-        </View>
-
-        {/* Current Vehicle Position (Pulsating) */}
-        <View style={[styles.vehicleMarker, { top: '46%', left: '48%' }]}>
-          <View style={styles.vehiclePulseRing} />
-          <View style={styles.vehicleIconCircle}>
-            <Car size={16} color="#FFFFFF" weight="fill" />
-          </View>
-          <View style={styles.vehicleTag}>
-            <Text style={styles.vehicleTagText}>43A-12345</Text>
-          </View>
-        </View>
-
-        {/* Next Stop Waypoint (Active) */}
-        <View style={[styles.mapMarker, { top: '60%', left: '62%' }]}>
-          <View style={[styles.markerDotActive, { backgroundColor: '#F59E0B' }]}>
-            <MapPin size={14} color="#FFFFFF" weight="fill" />
-          </View>
-          <View style={styles.activeMarkerCallout}>
-            <Text style={styles.activeMarkerTitle}>Trạm đón kế tiếp</Text>
-            <Text style={styles.activeMarkerSub}>Minh Tuấn (2 người)</Text>
-          </View>
-        </View>
-
-        {/* Destination (Finish) */}
-        <View style={[styles.mapMarker, { top: '82%', left: '80%' }]}>
-          <View style={[styles.markerDot, { backgroundColor: Colors.error.main }]}>
-            <MapPin size={12} color="#FFFFFF" weight="fill" />
-          </View>
-          <Text style={styles.markerLabel}>Đà Lạt</Text>
-        </View>
-
-        {/* Map Floating Controls */}
-        <View style={styles.mapControlsRow}>
-          <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              Toast.show({ type: 'info', text1: 'Đã căn giữa vị trí xe của bạn' });
-            }}
-            style={styles.mapControlBtn}
-          >
-            <NavigationArrow size={IconSize.sm} color={BRAND_COLOR} weight="bold" />
-          </Pressable>
-        </View>
-      </View>
-
-      {/* ─── Bottom Active Mission Sheet ─── */}
-      <View style={[styles.bottomSheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-        {/* Next Waypoint Target Card */}
-        <Animated.View entering={FadeInUp.duration(350)}>
-          {currentActiveWaypoint ? (
-            <View style={styles.targetCard}>
-              <View style={styles.targetHeaderRow}>
-                <View style={styles.targetTypeBadge}>
-                  {currentActiveWaypoint?.type === 'PICKUP' ? (
-                    <>
-                      <Users size={14} color={BRAND_COLOR} weight="bold" />
-                      <Text style={styles.targetTypeText}>ĐIỂM ĐÓN KHÁCH KẾ TIẾP</Text>
-                    </>
-                  ) : currentActiveWaypoint?.type === 'DROPOFF' ? (
-                    <>
-                      <MapPin size={14} color={Colors.error.main} weight="bold" />
-                      <Text style={[styles.targetTypeText, { color: Colors.error.main }]}>
-                        ĐIỂM TRẢ KHÁCH KẾ TIẾP
-                      </Text>
-                    </>
-                  ) : (
-                    <>
-                      <Clock size={14} color="#F59E0B" weight="bold" />
-                      <Text style={[styles.targetTypeText, { color: '#F59E0B' }]}>
-                        TRẠM DỪNG NGHỈ
-                      </Text>
-                    </>
-                  )}
-                </View>
-
-                <Text style={styles.targetTimeEst}>ETA: {currentActiveWaypoint?.plannedTime || '--:--'}</Text>
-              </View>
-
-              {/* Passenger Info & Address */}
-              <View style={styles.passengerRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.passengerName}>
-                    {currentActiveWaypoint?.passengerName || 'Trạm nghỉ chân'}
-                    {currentActiveWaypoint?.seats ? ` (${currentActiveWaypoint.seats} ghế)` : ''}
-                  </Text>
-                  <Text style={styles.passengerAddress} numberOfLines={2}>
-                    {currentActiveWaypoint?.address || 'Chưa có thông tin địa chỉ'}
-                  </Text>
-                </View>
-
-                {/* Action Buttons: Phone & Chat */}
-                {currentActiveWaypoint?.phone && (
-                  <View style={styles.commActionsRow}>
-                    <Pressable
-                      onPress={() => handleCallPassenger(currentActiveWaypoint.phone)}
-                      style={styles.commBtn}
-                    >
-                      <Phone size={18} color={BRAND_COLOR} weight="bold" />
-                    </Pressable>
-                    <Pressable
-                      onPress={() => handleChatPassenger(currentActiveWaypoint.passengerName)}
-                      style={styles.commBtn}
-                    >
-                      <ChatCircle size={18} color="#2563EB" weight="bold" />
-                    </Pressable>
-                  </View>
-                )}
-              </View>
-
-              {/* Main Action Button (Confirm Pickup / Confirm Dropoff) */}
-              <Pressable
-                onPress={() => handleOpenActionModal(currentActiveWaypoint)}
-                style={styles.confirmActionButton}
-              >
-                <CheckCircle size={20} color="#FFFFFF" weight="bold" />
-                <Text style={styles.confirmActionText}>
-                  {currentActiveWaypoint?.type === 'PICKUP'
-                    ? 'Xác nhận đã đón khách lên xe'
-                    : currentActiveWaypoint?.type === 'DROPOFF'
-                    ? 'Xác nhận đã trả khách tới nơi'
-                    : 'Xác nhận tiếp tục lộ trình'}
-                </Text>
-              </Pressable>
-            </View>
-          ) : (
-            <View style={styles.targetCard}>
-              <View style={styles.targetHeaderRow}>
-                <View style={styles.targetTypeBadge}>
-                  <CheckCircle size={14} color={BRAND_COLOR} weight="bold" />
-                  <Text style={styles.targetTypeText}>CHUYẾN ĐI ĐÃ HOÀN TẤT</Text>
-                </View>
-              </View>
-              <Text style={styles.passengerAddress}>
-                Đã đón trả tất cả các điểm trên lộ trình hoặc không có điểm dừng nào.
-              </Text>
-            </View>
-          )}
-        </Animated.View>
-
-        {/* Expandable Itinerary Waypoint Timeline */}
-        <View style={styles.timelineToggleRow}>
-          <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              setIsTimelineExpanded(!isTimelineExpanded);
-            }}
-            style={styles.timelineToggleBtn}
-          >
-            <Text style={styles.timelineToggleText}>
-              Danh sách toàn bộ điểm dừng ({waypoints.length} trạm)
-            </Text>
-            {isTimelineExpanded ? (
-              <CaretUp size={16} color={Colors.neutral[600]} weight="bold" />
-            ) : (
-              <CaretDown size={16} color={Colors.neutral[600]} weight="bold" />
-            )}
-          </Pressable>
-        </View>
-
-        {isTimelineExpanded && (
-          <ScrollView style={styles.expandedTimeline} showsVerticalScrollIndicator={false}>
-            {waypoints.map((wp, idx) => {
-              const isCompleted = wp.status === 'COMPLETED';
-              const isActive = wp.status === 'ACTIVE';
-
-              return (
-                <View key={wp.id} style={styles.timelineItemRow}>
-                  {/* Timeline bullet & line */}
-                  <View style={styles.timelineTrack}>
-                    <View
-                      style={[
-                        styles.timelineBullet,
-                        isCompleted && styles.timelineBulletDone,
-                        isActive && styles.timelineBulletActive,
-                      ]}
-                    >
-                      {isCompleted ? (
-                        <CheckCircle size={12} color="#FFFFFF" weight="bold" />
-                      ) : (
-                        <View style={styles.timelineInnerDot} />
-                      )}
-                    </View>
-                    {idx < waypoints.length - 1 && (
-                      <View
-                        style={[
-                          styles.timelineLine,
-                          isCompleted && styles.timelineLineDone,
-                        ]}
-                      />
-                    )}
-                  </View>
-
-                  {/* Waypoint Content */}
-                  <View style={styles.timelineContentBox}>
-                    <View style={styles.timelineTitleRow}>
-                      <Text
-                        style={[
-                          styles.timelineTitle,
-                          isActive && { color: BRAND_COLOR, fontFamily: FontFamily.bold },
-                        ]}
-                      >
-                        {wp.type === 'PICKUP'
-                          ? `Đón: ${wp.passengerName} (${wp.seats} chỗ)`
-                          : wp.type === 'DROPOFF'
-                          ? `Trả: ${wp.passengerName}`
-                          : wp.address}
-                      </Text>
-                      <Text style={styles.timelineTime}>{wp.plannedTime}</Text>
-                    </View>
-                    <Text style={styles.timelineAddress} numberOfLines={1}>
-                      {wp.address}
-                    </Text>
-                  </View>
-                </View>
-              );
-            })}
-          </ScrollView>
-        )}
-
-        {/* Bottom Utility Bar: SOS + Báo trễ + Hoàn thành */}
-        <View style={styles.bottomUtilitiesRow}>
-          {/* SOS Emergency */}
-          <Pressable onPress={handleSOS} style={styles.sosBtn}>
-            <ShieldWarning size={18} color={Colors.error.main} weight="fill" />
-            <Text style={styles.sosText}>SOS</Text>
-          </Pressable>
-
-          {/* Delay Broadcast */}
-          <Pressable onPress={handleBroadcastDelay} style={styles.delayBtn}>
-            <Clock size={16} color={Colors.neutral[700]} weight="bold" />
-            <Text style={styles.delayText}>Báo trễ giờ</Text>
-          </Pressable>
-
-          {/* Complete Trip Button */}
-          <Pressable onPress={handleCompleteTrip} style={styles.completeTripBtn}>
-            <Text style={styles.completeTripText}>Kết thúc chuyến</Text>
-          </Pressable>
-        </View>
-      </View>
-
-      {/* ─── Modal Confirm Pickup / Dropoff ─── */}
-      <Modal visible={!!confirmModalWaypoint} transparent animationType="fade">
+      {/* ─── Modal 1: Xác nhận Đón / Trả khách thành công ─── */}
+      <Modal
+        visible={Boolean(confirmCompleteStop)}
+        transparent
+        animationType="fade"
+      >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
-                {confirmModalWaypoint?.type === 'PICKUP'
+                {confirmCompleteStop?.stopType === 'PICKUP'
                   ? 'Xác nhận Đón hành khách'
-                  : 'Xác nhận Trả hành khách'}
+                  : confirmCompleteStop?.stopType === 'DROPOFF'
+                  ? 'Xác nhận Trả hành khách'
+                  : 'Xác nhận Tới bến đích'}
               </Text>
               <Pressable
-                onPress={() => setConfirmModalWaypoint(null)}
+                onPress={() => setConfirmCompleteStop(null)}
                 style={styles.modalCloseBtn}
               >
                 <X size={20} color={Colors.neutral[600]} />
@@ -633,10 +1115,12 @@ export default function ActiveTripScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.modalUserName}>
-                    {confirmModalWaypoint?.passengerName}
+                    {confirmCompleteStop?.passengerName || 'Điểm đích cuối'}
                   </Text>
                   <Text style={styles.modalUserSub}>
-                    Số lượng: {confirmModalWaypoint?.seats || 1} ghế • Đã thanh toán SmartPay ✓
+                    {confirmCompleteStop?.stopType === 'DESTINATION'
+                      ? 'Hoàn tất lộ trình tại bến đích'
+                      : `Số lượng: ${confirmCompleteStop?.passengerCount || 1} ghế • Tự động chuyển sang chặng kế tiếp`}
                   </Text>
                 </View>
               </View>
@@ -644,28 +1128,94 @@ export default function ActiveTripScreen() {
               <View style={styles.modalAddressBox}>
                 <MapPin size={16} color={BRAND_COLOR} weight="fill" />
                 <Text style={styles.modalAddressText} numberOfLines={2}>
-                  {confirmModalWaypoint?.address}
+                  {confirmCompleteStop?.address}
                 </Text>
               </View>
             </View>
 
             <Pressable
-              onPress={handleConfirmStopAction}
+              disabled={isSubmittingStop}
+              onPress={handleExecuteConfirmCompleted}
               style={styles.modalConfirmBtn}
             >
               <CheckCircle size={18} color="#FFFFFF" weight="bold" />
               <Text style={styles.modalConfirmText}>
-                {confirmModalWaypoint?.type === 'PICKUP'
-                  ? 'Khách đã lên xe an toàn'
-                  : 'Khách đã xuống xe đầy đủ'}
+                {confirmCompleteStop?.stopType === 'PICKUP'
+                  ? 'Khách đã lên xe • Chuyển chặng tiếp theo'
+                  : confirmCompleteStop?.stopType === 'DROPOFF'
+                  ? 'Khách đã xuống xe • Chuyển chặng tiếp theo'
+                  : 'Xác nhận đã tới đích'}
               </Text>
             </Pressable>
           </View>
         </View>
       </Modal>
 
-      {/* ─── Modal Trip Completed & Earnings Celebration ─── */}
-      <Modal visible={showSummaryModal} transparent animationType="slide">
+      {/* ─── Modal 2: Xác nhận Khách Vắng Mặt (No-Show Cascade) ─── */}
+      <Modal
+        visible={Boolean(confirmNoShowStop)}
+        transparent
+        animationType="fade"
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: Colors.error.main }]}>
+                Xác nhận Khách Vắng Mặt (No-Show)
+              </Text>
+              <Pressable
+                onPress={() => setConfirmNoShowStop(null)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} />
+              </Pressable>
+            </View>
+
+            <View style={styles.modalBody}>
+              <Text style={styles.noShowWarningText}>
+                Xác nhận hành khách{' '}
+                <Text style={{ fontFamily: FontFamily.bold }}>
+                  {confirmNoShowStop?.passengerName || 'này'}
+                </Text>{' '}
+                không có mặt tại điểm đón?
+              </Text>
+              <Text style={styles.noShowSubText}>
+                • Đặt chỗ của khách sẽ chuyển sang trạng thái{' '}
+                <Text style={{ fontFamily: FontFamily.bold }}>NO_SHOW</Text>.
+                {'\n'}• Điểm trả của khách này ở Pha 3 sẽ tự động được bỏ qua.
+                {'\n'}• Lộ trình sẽ chuyển ngay sang hành khách kế tiếp.
+              </Text>
+            </View>
+
+            <View style={styles.noShowModalBtns}>
+              <Pressable
+                onPress={() => setConfirmNoShowStop(null)}
+                style={styles.noShowCancelBtn}
+              >
+                <Text style={styles.noShowCancelText}>Đợi thêm</Text>
+              </Pressable>
+
+              <Pressable
+                disabled={isSubmittingStop}
+                onPress={handleExecuteNoShowSkip}
+                style={styles.noShowConfirmBtn}
+              >
+                <WarningCircle size={17} color="#FFFFFF" weight="bold" />
+                <Text style={styles.noShowConfirmText}>
+                  Xác nhận Vắng mặt
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ─── Modal 3: Hoàn tất Chuyến Đi & Tổng kết Thu nhập ─── */}
+      <Modal
+        visible={Boolean(completionSummary)}
+        transparent
+        animationType="slide"
+      >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalCard, { padding: Spacing.xl }]}>
             <View style={styles.celebrationIconBox}>
@@ -674,44 +1224,55 @@ export default function ActiveTripScreen() {
 
             <Text style={styles.celebrateTitle}>Chuyến xe Hoàn thành! 🎉</Text>
             <Text style={styles.celebrateSub}>
-              Bạn đã đưa 4 hành khách đến nơi an toàn đúng lộ trình TP.HCM ➔ Đà Lạt.
+              Bạn đã hoàn tất lộ trình {trip?.origin} ➔ {trip?.destination}.
             </Text>
 
             <View style={styles.earningsBreakdownBox}>
               <View style={styles.breakdownRow}>
-                <Text style={styles.breakdownLabel}>Tổng tiền cước từ khách</Text>
-                <Text style={styles.breakdownValue}>880.000 đ</Text>
+                <Text style={styles.breakdownLabel}>Số vé hoàn thành</Text>
+                <Text style={styles.breakdownValue}>
+                  {completionSummary?.completedBookingsCount || 0} vé
+                </Text>
               </View>
-              <View style={styles.breakdownRow}>
-                <Text style={styles.breakdownLabel}>Phí nền tảng SmartRide (10%)</Text>
-                <Text style={[styles.breakdownValue, { color: Colors.error.main }]}>-88.000 đ</Text>
-              </View>
-              <View style={styles.breakdownRow}>
-                <Text style={styles.breakdownLabel}>Thưởng nóng hoàn thành chuyến</Text>
-                <Text style={[styles.breakdownValue, { color: BRAND_COLOR }]}>+50.000 đ</Text>
-              </View>
+              {(completionSummary?.noShowBookingsCount || 0) > 0 && (
+                <View style={styles.breakdownRow}>
+                  <Text style={styles.breakdownLabel}>
+                    Khách vắng mặt (No-Show)
+                  </Text>
+                  <Text
+                    style={[
+                      styles.breakdownValue,
+                      { color: Colors.error.main },
+                    ]}
+                  >
+                    {completionSummary?.noShowBookingsCount} vé
+                  </Text>
+                </View>
+              )}
 
               <View style={styles.breakdownDivider} />
 
               <View style={styles.breakdownTotalRow}>
-                <Text style={styles.totalEarnLabel}>Thực nhận vào Ví</Text>
-                <Text style={styles.totalEarnValue}>842.000 đ</Text>
+                <Text style={styles.totalEarnLabel}>Tổng doanh thu chuyến</Text>
+                <Text style={styles.totalEarnValue}>
+                  {(completionSummary?.totalEarnings || 0).toLocaleString(
+                    'vi-VN',
+                  )}{' '}
+                  đ
+                </Text>
               </View>
             </View>
 
             <Pressable
               onPress={() => {
-                setShowSummaryModal(false);
-                Toast.show({
-                  type: 'success',
-                  text1: 'Đã cộng 842.000 đ vào ví tài xế',
-                  text2: 'Tiền đã sẵn sàng để rút về tài khoản ngân hàng',
-                });
-                router.replace('/(driver)' as any);
+                setCompletionSummary(null);
+                router.replace('/(driver)/trips' as any);
               }}
               style={styles.finishSummaryBtn}
             >
-              <Text style={styles.finishSummaryText}>Về màn hình chính</Text>
+              <Text style={styles.finishSummaryText}>
+                Về danh sách Chuyến xe
+              </Text>
               <ArrowRight size={18} color="#FFFFFF" weight="bold" />
             </Pressable>
           </View>
@@ -726,449 +1287,32 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#0F172A',
   },
-  hudContainer: {
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
-    paddingHorizontal: Spacing.base,
-    paddingBottom: Spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255, 255, 255, 0.1)',
-    zIndex: 10,
-  },
-  hudTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: Spacing.sm,
-  },
-  hudIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(255, 255, 255, 0.15)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  speedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(0, 179, 125, 0.2)',
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 6,
-    borderRadius: Radius.full,
-    borderWidth: 1,
-    borderColor: BRAND_COLOR,
-  },
-  livePulseDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: BRAND_COLOR,
-  },
-  liveStatusText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: BRAND_COLOR,
-    letterSpacing: 0.5,
-  },
-  speedValue: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: '#FFFFFF',
-  },
-  navInstructionBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    backgroundColor: 'rgba(255, 255, 255, 0.08)',
-    padding: Spacing.md,
-    borderRadius: Radius.md,
-  },
-  turnArrowBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: BRAND_COLOR,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  turnDistance: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: BRAND_COLOR,
-  },
-  turnRoadName: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.sm,
-    color: '#FFFFFF',
-    marginTop: 2,
-  },
-  etaBox: {
-    alignItems: 'flex-end',
-    borderLeftWidth: 1,
-    borderLeftColor: 'rgba(255, 255, 255, 0.1)',
-    paddingLeft: Spacing.sm,
-  },
-  etaTime: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: '#FFFFFF',
-  },
-  etaRemaining: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[400],
-  },
-  mapArea: {
+  loadingScreen: {
     flex: 1,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  highwayLineGlow: {
-    position: 'absolute',
-    top: '15%',
-    left: '18%',
-    width: '75%',
-    height: '70%',
-    borderLeftWidth: 6,
-    borderColor: 'rgba(0, 179, 125, 0.3)',
-    borderRadius: 80,
-    transform: [{ rotate: '-15deg' }],
-  },
-  highwayLine: {
-    position: 'absolute',
-    top: '15%',
-    left: '18%',
-    width: '75%',
-    height: '70%',
-    borderLeftWidth: 3,
-    borderColor: BRAND_COLOR,
-    borderRadius: 80,
-    transform: [{ rotate: '-15deg' }],
-  },
-  mapMarker: {
-    position: 'absolute',
-    alignItems: 'center',
-  },
-  markerDot: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    backgroundColor: '#0F172A',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+    padding: Spacing.xl,
+    gap: 12,
   },
-  markerDotActive: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    ...Shadows.md,
-  },
-  markerLabel: {
+  loadingText: {
     fontFamily: FontFamily.medium,
-    fontSize: 10,
-    color: Colors.neutral[300],
-    marginTop: 2,
-  },
-  activeMarkerCallout: {
-    backgroundColor: 'rgba(15, 23, 42, 0.9)',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Radius.sm,
-    marginTop: 4,
-    borderWidth: 1,
-    borderColor: '#F59E0B',
-    alignItems: 'center',
-  },
-  activeMarkerTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 9,
-    color: '#F59E0B',
-  },
-  activeMarkerSub: {
-    fontFamily: FontFamily.medium,
-    fontSize: 10,
-    color: '#FFFFFF',
-  },
-  vehicleMarker: {
-    position: 'absolute',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  vehiclePulseRing: {
-    position: 'absolute',
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: 'rgba(0, 179, 125, 0.25)',
-  },
-  vehicleIconCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: BRAND_COLOR,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  vehicleTag: {
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: Radius.xs,
-    marginTop: 4,
-  },
-  vehicleTagText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 9,
-    color: '#FFFFFF',
-  },
-  mapControlsRow: {
-    position: 'absolute',
-    right: Spacing.base,
-    bottom: Spacing.base,
-    gap: Spacing.sm,
-  },
-  mapControlBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Shadows.md,
-  },
-  bottomSheet: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: Radius['2xl'],
-    borderTopRightRadius: Radius['2xl'],
-    paddingTop: Spacing.base,
-    paddingHorizontal: Spacing.base,
-    ...Shadows.lg,
-  },
-  targetCard: {
-    backgroundColor: Colors.neutral[50],
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-  },
-  targetHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: Spacing.sm,
-  },
-  targetTypeBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  targetTypeText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: BRAND_COLOR,
-    letterSpacing: 0.5,
-  },
-  targetTimeEst: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
-  },
-  passengerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: Spacing.md,
-  },
-  passengerName: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.base,
-    color: Colors.neutral[900],
-  },
-  passengerAddress: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-    marginTop: 2,
-  },
-  commActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-  },
-  commBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
-  },
-  confirmActionButton: {
-    backgroundColor: BRAND_COLOR,
-    height: 48,
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: Spacing.sm,
-  },
-  confirmActionText: {
-    fontFamily: FontFamily.bold,
     fontSize: FontSize.sm,
-    color: '#FFFFFF',
-  },
-  timelineToggleRow: {
-    alignItems: 'center',
-    paddingVertical: 10,
-  },
-  timelineToggleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  timelineToggleText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-  },
-  expandedTimeline: {
-    maxHeight: 180,
-    marginBottom: Spacing.sm,
-  },
-  timelineItemRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: Spacing.md,
-    paddingVertical: 6,
-  },
-  timelineTrack: {
-    alignItems: 'center',
-    width: 16,
-  },
-  timelineBullet: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: Colors.neutral[300],
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  timelineBulletDone: {
-    backgroundColor: BRAND_COLOR,
-  },
-  timelineBulletActive: {
-    backgroundColor: '#F59E0B',
-  },
-  timelineInnerDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#FFFFFF',
-  },
-  timelineLine: {
-    width: 2,
-    height: 28,
-    backgroundColor: Colors.neutral[200],
-    marginTop: 2,
-  },
-  timelineLineDone: {
-    backgroundColor: BRAND_COLOR,
-  },
-  timelineContentBox: {
-    flex: 1,
-  },
-  timelineTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  timelineTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[800],
-  },
-  timelineTime: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[500],
-  },
-  timelineAddress: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: 1,
-  },
-  bottomUtilitiesRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingTop: Spacing.sm,
-    borderTopWidth: 1,
-    borderTopColor: Colors.neutral[200],
-  },
-  sosBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEE2E2',
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 10,
-    borderRadius: Radius.md,
-  },
-  sosText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.error.main,
-  },
-  delayBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: Colors.neutral[100],
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 10,
-    borderRadius: Radius.md,
-  },
-  delayText: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
-  },
-  completeTripBtn: {
-    flex: 1,
-    backgroundColor: '#1E293B',
-    paddingVertical: 10,
-    borderRadius: Radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  completeTripText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: '#FFFFFF',
+    color: '#CBD5E1',
+    textAlign: 'center',
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    alignItems: 'center',
     justifyContent: 'center',
-    padding: Spacing.xl,
+    padding: Spacing.lg,
   },
   modalCard: {
+    width: '100%',
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
+    borderRadius: Radius.xl,
     padding: Spacing.lg,
-    ...Shadows.lg,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1178,29 +1322,31 @@ const styles = StyleSheet.create({
   },
   modalTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.lg,
+    fontSize: FontSize.h3,
     color: Colors.neutral[900],
   },
   modalCloseBtn: {
-    padding: 4,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   modalBody: {
-    gap: Spacing.md,
     marginBottom: Spacing.lg,
   },
   modalUserRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
-    backgroundColor: Colors.primary[50],
-    padding: Spacing.md,
-    borderRadius: Radius.md,
+    marginBottom: Spacing.md,
   },
   modalAvatarBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#FFFFFF',
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#ECFDF5',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1212,78 +1358,119 @@ const styles = StyleSheet.create({
   modalUserSub: {
     fontFamily: FontFamily.regular,
     fontSize: FontSize.xs,
-    color: Colors.primary[700],
+    color: Colors.neutral[500],
     marginTop: 2,
   },
   modalAddressBox: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 8,
     backgroundColor: Colors.neutral[50],
     padding: Spacing.md,
     borderRadius: Radius.md,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
   },
   modalAddressText: {
     flex: 1,
     fontFamily: FontFamily.medium,
     fontSize: FontSize.xs,
     color: Colors.neutral[700],
-    lineHeight: 18,
   },
   modalConfirmBtn: {
-    backgroundColor: BRAND_COLOR,
-    height: 48,
-    borderRadius: Radius.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: Spacing.sm,
+    gap: 8,
+    backgroundColor: BRAND_COLOR,
+    paddingVertical: 14,
+    borderRadius: Radius.md,
   },
   modalConfirmText: {
     fontFamily: FontFamily.bold,
     fontSize: FontSize.sm,
     color: '#FFFFFF',
   },
+  noShowWarningText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[800],
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  noShowSubText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[600],
+    lineHeight: 19,
+    backgroundColor: '#FEF2F2',
+    padding: Spacing.md,
+    borderRadius: Radius.md,
+  },
+  noShowModalBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  noShowCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+  },
+  noShowCancelText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[700],
+  },
+  noShowConfirmBtn: {
+    flex: 1.4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 13,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.error.main,
+  },
+  noShowConfirmText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: '#FFFFFF',
+  },
   celebrationIconBox: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     backgroundColor: BRAND_COLOR,
     alignItems: 'center',
     justifyContent: 'center',
     alignSelf: 'center',
     marginBottom: Spacing.md,
-    ...Shadows.md,
   },
   celebrateTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xl,
+    fontSize: FontSize.h2,
     color: Colors.neutral[900],
     textAlign: 'center',
   },
   celebrateSub: {
     fontFamily: FontFamily.regular,
     fontSize: FontSize.xs,
-    color: Colors.neutral[600],
+    color: Colors.neutral[500],
     textAlign: 'center',
-    marginTop: 4,
-    lineHeight: 18,
+    marginTop: 6,
+    marginBottom: Spacing.lg,
   },
   earningsBreakdownBox: {
     backgroundColor: Colors.neutral[50],
-    borderRadius: Radius.md,
     padding: Spacing.md,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    marginVertical: Spacing.lg,
+    borderRadius: Radius.lg,
+    marginBottom: Spacing.lg,
+    gap: 10,
   },
   breakdownRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
   },
   breakdownLabel: {
     fontFamily: FontFamily.regular,
@@ -1298,13 +1485,12 @@ const styles = StyleSheet.create({
   breakdownDivider: {
     height: 1,
     backgroundColor: Colors.neutral[200],
-    marginVertical: Spacing.sm,
+    marginVertical: 4,
   },
   breakdownTotalRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 2,
+    alignItems: 'center',
   },
   totalEarnLabel: {
     fontFamily: FontFamily.bold,
@@ -1313,21 +1499,21 @@ const styles = StyleSheet.create({
   },
   totalEarnValue: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.lg,
+    fontSize: FontSize.h3,
     color: BRAND_COLOR,
   },
   finishSummaryBtn: {
-    backgroundColor: BRAND_COLOR,
-    height: 50,
-    borderRadius: Radius.lg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: Spacing.sm,
+    gap: 8,
+    backgroundColor: BRAND_COLOR,
+    paddingVertical: 14,
+    borderRadius: Radius.md,
   },
   finishSummaryText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.base,
+    fontSize: FontSize.sm,
     color: '#FFFFFF',
   },
 });

@@ -7,8 +7,10 @@
 
 import { Tabs } from 'expo-router';
 import DriverTabBar from '@/components/navigation/DriverTabBar';
+import { useNotificationSync } from '@/hooks/useNotificationSync';
 
 export default function DriverLayout() {
+  useNotificationSync('DRIVER');
   return (
     <Tabs
       tabBar={(props) => <DriverTabBar {...props} />}
@@ -22,6 +24,7 @@ export default function DriverLayout() {
       <Tabs.Screen name="wallet" />
       <Tabs.Screen name="profile" />
       <Tabs.Screen name="active-trip" options={{ href: null }} />
+      <Tabs.Screen name="trip-detail" options={{ href: null }} />
     </Tabs>
   );
 }

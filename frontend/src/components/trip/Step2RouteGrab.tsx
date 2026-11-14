@@ -55,6 +55,7 @@ export interface Step2RouteGrabProps {
   };
   onBack: () => void;
   onNext: () => void;
+  onRetry?: () => void;
   insetsBottom?: number;
 }
 
@@ -67,6 +68,7 @@ export const Step2RouteGrab: React.FC<Step2RouteGrabProps> = ({
   destination,
   onBack,
   onNext,
+  onRetry,
   insetsBottom = 0,
 }) => {
   const mapRef = useRef<SmartMapViewRefHandle>(null);
@@ -89,15 +91,30 @@ export const Step2RouteGrab: React.FC<Step2RouteGrabProps> = ({
     }
   }, [routes.length, selectedIndex, onSelect]);
 
-  // Giải mã Polyline tuyến đường tối ưu
+  // Giải mã Polyline tuyến đường tối ưu (hỗ trợ an toàn cả dạng chuỗi mã hoá và mảng toạ độ)
   const routeCoordinates = useMemo<[number, number][]>(() => {
     if (!selectedRoute?.polyline) return [];
-    try {
-      const decoded = polyline.decode(selectedRoute.polyline);
-      return decoded.map(([lat, lng]: [number, number]) => [lng, lat] as [number, number]);
-    } catch {
-      return [];
+    if (Array.isArray(selectedRoute.polyline)) {
+      return selectedRoute.polyline.map((pt: any) => {
+        if (Array.isArray(pt)) {
+          // Chuẩn [lng, lat]: nếu pt[0] > 50 (Việt Nam lng ~102-110, lat ~8-24)
+          return (pt[0] > 50 ? [pt[0], pt[1]] : [pt[1], pt[0]]) as [number, number];
+        }
+        if (pt && typeof pt === 'object' && 'lat' in pt && 'lng' in pt) {
+          return [pt.lng, pt.lat] as [number, number];
+        }
+        return pt;
+      });
     }
+    if (typeof selectedRoute.polyline === 'string') {
+      try {
+        const decoded = polyline.decode(selectedRoute.polyline);
+        return decoded.map(([lat, lng]: [number, number]) => [lng, lat] as [number, number]);
+      } catch {
+        return [];
+      }
+    }
+    return [];
   }, [selectedRoute?.polyline]);
 
   // Markers cho điểm xuất phát và điểm đến
@@ -183,18 +200,38 @@ export const Step2RouteGrab: React.FC<Step2RouteGrabProps> = ({
     );
   }
 
-  if (!selectedRoute) {
+  const isInvalidRoute =
+    !selectedRoute ||
+    (selectedRoute.distanceM || 0) === 0 ||
+    !selectedRoute.polyline ||
+    (Array.isArray(selectedRoute.polyline) && selectedRoute.polyline.length === 0);
+
+  if (isInvalidRoute) {
     return (
       <View style={styles.emptyWrapper}>
         <Ionicons name="warning-outline" size={48} color={Colors.warning.main} />
-        <Text style={styles.emptyTitle}>Không tìm thấy tuyến đường</Text>
+        <Text style={styles.emptyTitle}>Không tìm thấy tuyến đường hợp lệ</Text>
         <Text style={styles.emptySubtitle}>
-          Không thể tìm thấy lộ trình phù hợp giữa hai điểm đã chọn. Vui lòng kiểm tra lại địa chỉ ở bước 1.
+          Không thể tính toán khoảng cách hoặc lộ trình phù hợp giữa hai điểm đã chọn (khoảng cách 0.0 km hoặc toạ độ trùng lặp). Vui lòng chọn lại điểm đi và điểm đến.
         </Text>
-        <TouchableOpacity style={styles.emptyBackBtn} onPress={onBack}>
-          <Ionicons name="arrow-back" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
-          <Text style={styles.emptyBackBtnText}>Quay lại Bước 1</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 12 }}>
+          {onRetry && (
+            <TouchableOpacity
+              style={[
+                styles.emptyBackBtn,
+                { backgroundColor: '#F3F4F6', borderWidth: 1, borderColor: '#D1D5DB' },
+              ]}
+              onPress={onRetry}
+            >
+              <Ionicons name="refresh" size={18} color={TEXT_PRIMARY} style={{ marginRight: 6 }} />
+              <Text style={[styles.emptyBackBtnText, { color: TEXT_PRIMARY }]}>Thử lại</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.emptyBackBtn} onPress={onBack}>
+            <Ionicons name="arrow-back" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+            <Text style={styles.emptyBackBtnText}>Quay lại Bước 1</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   }
@@ -354,7 +391,7 @@ export const Step2RouteGrab: React.FC<Step2RouteGrabProps> = ({
                   )}
                   {!selectedRoute.hasToll && (
                     <View style={styles.tagNoToll}>
-                      <Text style={styles.tagNoTollText}>🛡️ Tránh trạm thu phí</Text>
+                      <Text style={styles.tagNoTollText}>🛣️ Tuyến tiêu chuẩn</Text>
                     </View>
                   )}
                   {selectedRoute.hasCongestion ? (

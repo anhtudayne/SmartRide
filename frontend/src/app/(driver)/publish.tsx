@@ -66,6 +66,7 @@ import {
   MapTrifold,
   CheckCircle,
   Info,
+  ArrowsCounterClockwise,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -107,14 +108,16 @@ const createTripSchema = z.object({
   // Step 3
   pickupTimeLimitMin: z.number().min(5).max(60),
   dropoffTimeLimitMin: z.number().min(5).max(60),
-  // Step 4
-  departureTime: z.string().min(1, 'Vui lòng chọn thời gian khởi hành'),
+  // Step 4 - R1: Target Arrival Time (Giờ đến mong muốn)
+  targetArrivalTime: z.string().min(1, 'Vui lòng chọn thời gian đến đích mong muốn'),
+  departureTime: z.string().optional(),
   vehicleId: z.number().min(1),
   seatsOffered: z.number().min(1).max(8),
   pricePerSeat: z.number().min(10000, 'Giá tối thiểu 10,000đ'),
   optimizationMode: z.enum(['FAST', 'BALANCED', 'PASSENGER_FIRST']),
   acceptanceStrategy: z.literal('AUTO_ACCEPT'),
-  bookingCutoffMin: z.literal(120),
+  bookingCutoffMin: z.number().optional(),
+  freezeBeforeMin: z.number().optional(),
   luggagePolicy: z.enum(['NONE', 'SMALL_ONLY', 'ANY']),
   driverNote: z.string().optional(),
 });
@@ -207,13 +210,15 @@ export default function CreateTripScreen() {
       routeDurationSec: 0,
       pickupTimeLimitMin: 15,
       dropoffTimeLimitMin: 15,
+      targetArrivalTime: '',
       departureTime: '',
       vehicleId: defaultVehicleId,
       seatsOffered: 4,
       pricePerSeat: 200000,
       optimizationMode: 'BALANCED',
       acceptanceStrategy: 'AUTO_ACCEPT',
-      bookingCutoffMin: 120,
+      bookingCutoffMin: 1440,
+      freezeBeforeMin: 1440,
       luggagePolicy: 'SMALL_ONLY',
       driverNote: '',
     },
@@ -247,7 +252,9 @@ export default function CreateTripScreen() {
   const selectedRouteIdx = watch('selectedRouteIndex');
 
   // Route options query
-  const hasOriginDest = originLat !== 0 && destLat !== 0;
+  const isSameCoords =
+    Math.abs(originLat - destLat) < 0.0001 && Math.abs(originLng - destLng) < 0.0001;
+  const hasOriginDest = originLat !== 0 && destLat !== 0 && !isSameCoords;
   const routeOptionsQuery = useRouteOptions(
     hasOriginDest
       ? { originLat, originLng, destinationLat: destLat, destinationLng: destLng }
@@ -255,18 +262,18 @@ export default function CreateTripScreen() {
     { enabled: currentStep >= 1 && hasOriginDest },
   );
 
-  // Zone preview queries
+  // Zone preview queries - kích hoạt pre-fetch ngay từ Step 2 (currentStep >= 1) khi đã có toạ độ
   const pickupZoneQuery = useZonePreview(
     originLat !== 0 ? originLat : null,
     originLng !== 0 ? originLng : null,
     pickupMin,
-    { enabled: currentStep === 2 },
+    { enabled: currentStep >= 1 && originLat !== 0 },
   );
   const dropoffZoneQuery = useZonePreview(
     destLat !== 0 ? destLat : null,
     destLng !== 0 ? destLng : null,
     dropoffMin,
-    { enabled: currentStep === 2 },
+    { enabled: currentStep >= 1 && destLat !== 0 },
   );
 
   // Create trip mutation
@@ -308,33 +315,39 @@ export default function CreateTripScreen() {
   }, []);
 
   const [selectedDateIdx, setSelectedDateIdx] = useState(1); // default ngày mai
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState('06:00');
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState('10:00');
   const TIME_SLOTS = ['05:00', '06:00', '07:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
 
-  // Auto-update departureTime
+  const routeDurationSec = watch('routeDurationSec') || 0;
+
+  // Auto-update targetArrivalTime and calculated departureTime (R1)
   useEffect(() => {
     if (departureDateOptions[selectedDateIdx]) {
-      const d = new Date(departureDateOptions[selectedDateIdx].date);
+      const targetArrival = new Date(departureDateOptions[selectedDateIdx].date);
       const [hours, minutes] = selectedTimeSlot.split(':').map(Number);
-      d.setHours(hours, minutes, 0, 0);
-      setValue('departureTime', d.toISOString());
-    }
-  }, [selectedDateIdx, selectedTimeSlot]);
+      targetArrival.setHours(hours, minutes, 0, 0);
+      setValue('targetArrivalTime', targetArrival.toISOString());
 
-  // Auto-adjust selectedTimeSlot if departing today and slot is within 2 hours
+      // Initial calculated departure: T_dep = T_0 - routeDurationSec * 1000
+      const initialDep = new Date(targetArrival.getTime() - routeDurationSec * 1000);
+      setValue('departureTime', initialDep.toISOString());
+    }
+  }, [selectedDateIdx, selectedTimeSlot, routeDurationSec]);
+
+  // Auto-adjust selectedTimeSlot if arriving today and calculated departure is in the past
   useEffect(() => {
     if (selectedDateIdx === 0) {
-      const minCutoff = Date.now() + 120 * 60 * 1000;
       const [h, m] = selectedTimeSlot.split(':').map(Number);
       const currentSlotDate = new Date();
       currentSlotDate.setHours(h, m, 0, 0);
+      const currentDepMs = currentSlotDate.getTime() - routeDurationSec * 1000;
 
-      if (currentSlotDate.getTime() < minCutoff) {
+      if (currentDepMs <= Date.now()) {
         const firstValidSlot = TIME_SLOTS.find((slot) => {
           const [sh, sm] = slot.split(':').map(Number);
           const sd = new Date();
           sd.setHours(sh, sm, 0, 0);
-          return sd.getTime() >= minCutoff;
+          return sd.getTime() - routeDurationSec * 1000 > Date.now();
         });
 
         if (firstValidSlot) {
@@ -344,24 +357,24 @@ export default function CreateTripScreen() {
           Toast.show({
             type: 'info',
             text1: 'Chuyển sang Ngày mai',
-            text2: 'Các khung giờ hôm nay đều cách dưới 2 tiếng (cutoff T-2h).',
+            text2: 'Các giờ đến hôm nay không kịp giờ xuất phát tính theo thời gian di chuyển.',
           });
         }
       }
     }
-  }, [selectedDateIdx]);
+  }, [selectedDateIdx, routeDurationSec]);
 
   // ──── Navigation ────
   const canGoNext = useCallback(() => {
     switch (currentStep) {
-      case 0: return originLat !== 0 && destLat !== 0;
+      case 0: return originLat !== 0 && destLat !== 0 && !isSameCoords;
       case 1: return !!getValues('encodedPolyline');
       case 2: return true;
-      case 3: return !!getValues('departureTime');
+      case 3: return !!getValues('targetArrivalTime');
       case 4: return true;
       default: return false;
     }
-  }, [currentStep, originLat, destLat]);
+  }, [currentStep, originLat, destLat, isSameCoords]);
 
   const handleNext = useCallback(async () => {
     if (currentStep === 0) {
@@ -369,27 +382,44 @@ export default function CreateTripScreen() {
         Toast.show({ type: 'error', text1: 'Thiếu thông tin', text2: 'Vui lòng chọn điểm đi và điểm đến' });
         return;
       }
-    }
-    if (currentStep === 3) {
-      const depTime = getValues('departureTime');
-      if (!depTime) {
-        Toast.show({ type: 'error', text1: 'Chưa chọn giờ đi', text2: 'Vui lòng chọn thời gian khởi hành' });
-        return;
-      }
-      const depDate = new Date(depTime);
-      const minCutoff = new Date(Date.now() + 120 * 60 * 1000); // T-2h
-      if (depDate.getTime() < minCutoff.getTime()) {
+      if (Math.abs(originLat - destLat) < 0.0001 && Math.abs(originLng - destLng) < 0.0001) {
         Toast.show({
           type: 'error',
-          text1: 'Giờ khởi hành không hợp lệ',
-          text2: 'Thời gian khởi hành phải cách hiện tại ít nhất 2 giờ (T-2h cutoff)',
+          text1: 'Điểm không hợp lệ',
+          text2: 'Điểm xuất phát và điểm đến không được trùng nhau',
+        });
+        return;
+      }
+    }
+    if (currentStep === 3) {
+      const targetArrival = getValues('targetArrivalTime');
+      if (!targetArrival) {
+        Toast.show({ type: 'error', text1: 'Chưa chọn giờ đến', text2: 'Vui lòng chọn thời gian đến đích mong muốn' });
+        return;
+      }
+      const targetDate = new Date(targetArrival);
+      if (targetDate.getTime() <= Date.now()) {
+        Toast.show({
+          type: 'error',
+          text1: 'Giờ đến không hợp lệ',
+          text2: 'Thời gian đến đích mong muốn phải sau thời điểm hiện tại',
+        });
+        return;
+      }
+      const routeDurSec = getValues('routeDurationSec') || 0;
+      const initialDepMs = targetDate.getTime() - routeDurSec * 1000;
+      if (initialDepMs <= Date.now()) {
+        Toast.show({
+          type: 'error',
+          text1: 'Giờ đến quá sớm',
+          text2: 'Thời gian di chuyển vượt quá thời gian hiện tại đến giờ đến. Vui lòng chọn giờ đến muộn hơn.',
         });
         return;
       }
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setCurrentStep((prev) => Math.min(prev + 1, 4));
-  }, [currentStep, originLat, destLat]);
+  }, [currentStep, originLat, destLat, originLng, destLng]);
 
   const handleBack = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -449,6 +479,7 @@ export default function CreateTripScreen() {
         encodedPolyline: data.encodedPolyline,
         routeDistanceM: data.routeDistanceM,
         routeDurationSec: data.routeDurationSec,
+        targetArrivalTime: data.targetArrivalTime,
         departureTime: data.departureTime,
         vehicleId: data.vehicleId,
         pickupTimeLimitMin: data.pickupTimeLimitMin,
@@ -569,6 +600,7 @@ export default function CreateTripScreen() {
             destination={{ address: destAddr, lat: destLat, lng: destLng }}
             onBack={handleBack}
             onNext={handleNext}
+            onRetry={() => routeOptionsQuery.refetch()}
             insetsBottom={insets.bottom}
           />
         </View>
@@ -594,6 +626,11 @@ export default function CreateTripScreen() {
                 dropoffGeoJson={dropoffZoneQuery.data}
                 originCoords={{ lat: originLat, lng: originLng }}
                 destCoords={{ lat: destLat, lng: destLng }}
+                hasError={Boolean(pickupZoneQuery.isError || dropoffZoneQuery.isError)}
+                onRetry={() => {
+                  pickupZoneQuery.refetch();
+                  dropoffZoneQuery.refetch();
+                }}
               />
             )}
             {currentStep === 3 && (
@@ -612,6 +649,10 @@ export default function CreateTripScreen() {
                 timeSlots={TIME_SLOTS}
                 selectedTimeSlot={selectedTimeSlot}
                 setSelectedTimeSlot={setSelectedTimeSlot}
+                routeHours={routeHours}
+                routeMinutes={routeMinutes}
+                routeKm={routeKm}
+                routeDurationSec={watch('routeDurationSec')}
               />
             )}
             {currentStep === 4 && (
@@ -937,6 +978,74 @@ function Step2Route({
 // STEP 3: Phạm vi đón / trả
 // ════════════════════════════════════════════════════════════════
 
+/**
+ * Sinh đa giác vòng tròn trắc địa (geodesic circle) chuẩn GeoJSON FeatureCollection
+ * Dùng khi Mapbox hoặc backend không khả dụng để tài xế không bao giờ bị nghẽn
+ * @param center { lat: number, lng: number }
+ * @param minutes Số phút tiếp cận (T_A hoặc T_B)
+ * @param speedKmH Tốc độ trung bình (mặc định 35 km/h khu vực đô thị / ngoại ô)
+ * @param numPoints Số điểm đỉnh của đa giác (mặc định 36 điểm)
+ */
+export function generateClientGeodesicCircle(
+  center: { lat: number; lng: number },
+  minutes: number,
+  speedKmH: number = 35,
+  numPoints: number = 36,
+) {
+  if (!center || !center.lat || !center.lng || minutes <= 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
+  // Bán kính theo mét: (minutes / 60) * speedKmH * 1000
+  const radiusM = (minutes / 60) * speedKmH * 1000;
+  const earthRadiusM = 6371000; // Bán kính Trái Đất (WGS84)
+  const angularDistance = radiusM / earthRadiusM;
+  const centerLatRad = (center.lat * Math.PI) / 180;
+  const centerLngRad = (center.lng * Math.PI) / 180;
+
+  const coordinates: [number, number][] = [];
+
+  for (let i = 0; i < numPoints; i++) {
+    const bearingRad = (i * 2 * Math.PI) / numPoints;
+    const latRad = Math.asin(
+      Math.sin(centerLatRad) * Math.cos(angularDistance) +
+        Math.cos(centerLatRad) * Math.sin(angularDistance) * Math.cos(bearingRad),
+    );
+    const lngRad =
+      centerLngRad +
+      Math.atan2(
+        Math.sin(bearingRad) * Math.sin(angularDistance) * Math.cos(centerLatRad),
+        Math.cos(angularDistance) - Math.sin(centerLatRad) * Math.sin(latRad),
+      );
+
+    const latDeg = (latRad * 180) / Math.PI;
+    const lngDeg = (lngRad * 180) / Math.PI;
+    coordinates.push([lngDeg, latDeg]);
+  }
+
+  // Đóng vòng polygon (điểm đầu trùng điểm cuối)
+  coordinates.push(coordinates[0]);
+
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {
+          contour: minutes,
+          timeMinutes: minutes,
+          radiusKm: Math.round((radiusM / 1000) * 10) / 10,
+          isClientFallback: true,
+        },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [coordinates],
+        },
+      },
+    ],
+  };
+}
+
 interface Step3ZoneRangeProps {
   pickupMin: number;
   dropoffMin: number;
@@ -948,6 +1057,8 @@ interface Step3ZoneRangeProps {
   dropoffGeoJson?: any;
   originCoords: { lat: number; lng: number };
   destCoords: { lat: number; lng: number };
+  hasError?: boolean;
+  onRetry?: () => void;
 }
 
 function Step3ZoneRange({
@@ -961,31 +1072,70 @@ function Step3ZoneRange({
   dropoffGeoJson,
   originCoords,
   destCoords,
+  hasError = false,
+  onRetry,
 }: Step3ZoneRangeProps) {
   const mapRef = useRef<SmartMapViewRefHandle>(null);
   const [focusMode, setFocusMode] = useState<'origin' | 'dest' | 'both'>('origin');
 
   const isLoading = pickupLoading || dropoffLoading;
-  const pickupProps = pickupGeoJson?.features?.[0]?.properties;
-  const isFallback = pickupProps?.isFallback ?? false;
+
+  // Effective Polygons: Sử dụng dữ liệu Mapbox nếu có, tự động fallback vòng tròn trắc địa nếu mạng chậm/lỗi
+  const effectivePickupGeoJson = useMemo(() => {
+    if (pickupGeoJson && Array.isArray(pickupGeoJson.features) && pickupGeoJson.features.length > 0) {
+      return pickupGeoJson;
+    }
+    if (originCoords.lat && originCoords.lng && pickupMin > 0) {
+      return generateClientGeodesicCircle(originCoords, pickupMin);
+    }
+    return null;
+  }, [pickupGeoJson, originCoords, pickupMin]);
+
+  const effectiveDropoffGeoJson = useMemo(() => {
+    if (dropoffGeoJson && Array.isArray(dropoffGeoJson.features) && dropoffGeoJson.features.length > 0) {
+      return dropoffGeoJson;
+    }
+    if (destCoords.lat && destCoords.lng && dropoffMin > 0) {
+      return generateClientGeodesicCircle(destCoords, dropoffMin);
+    }
+    return null;
+  }, [dropoffGeoJson, destCoords, dropoffMin]);
+
+  const pickupProps = effectivePickupGeoJson?.features?.[0]?.properties;
+  const isFallback = Boolean(
+    pickupProps?.isFallback ||
+      pickupProps?.isClientFallback ||
+      hasError,
+  );
+
+  // Tự động framing camera ngay khi vào Step 3 và toạ độ sẵn sàng
+  useEffect(() => {
+    if (!mapRef.current) return;
+    if (originCoords.lat && originCoords.lng) {
+      const timer = setTimeout(() => {
+        mapRef.current?.flyTo([originCoords.lng, originCoords.lat], 12.5, 600);
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [originCoords.lat, originCoords.lng]);
 
   // Polygons cho vùng đón (xanh lá) và vùng trả (đỏ cam)
   const mapPolygons: MapPolygon[] = useMemo(() => {
     const list: MapPolygon[] = [];
-    if (pickupGeoJson) {
+    if (effectivePickupGeoJson) {
       list.push({
         id: 'pickup_zone',
-        geoJson: pickupGeoJson,
+        geoJson: effectivePickupGeoJson,
         fillColor: '#00C853',
         fillOpacity: 0.22,
         strokeColor: '#00C853',
         strokeWidth: 2,
       });
     }
-    if (dropoffGeoJson) {
+    if (effectiveDropoffGeoJson) {
       list.push({
         id: 'dropoff_zone',
-        geoJson: dropoffGeoJson,
+        geoJson: effectiveDropoffGeoJson,
         fillColor: '#FF3B30',
         fillOpacity: 0.22,
         strokeColor: '#FF3B30',
@@ -993,7 +1143,7 @@ function Step3ZoneRange({
       });
     }
     return list;
-  }, [pickupGeoJson, dropoffGeoJson]);
+  }, [effectivePickupGeoJson, effectiveDropoffGeoJson]);
 
   // Marker cho điểm đón (S) và điểm trả (B)
   const mapMarkers: MarkerPoint[] = useMemo(() => {
@@ -1047,6 +1197,27 @@ function Step3ZoneRange({
 
   return (
     <Animated.View entering={FadeInDown.duration(300)}>
+      {/* ── Thông báo lỗi và nút thử lại khi không thể kết nối Mapbox ── */}
+      {hasError && (
+        <View style={zoneStyles.errorBanner}>
+          <View style={zoneStyles.errorBannerContent}>
+            <Warning size={20} color="#D97706" weight="fill" />
+            <View style={{ flex: 1, marginLeft: 8 }}>
+              <Text style={zoneStyles.errorBannerTitle}>Không thể kết nối dịch vụ Mapbox</Text>
+              <Text style={zoneStyles.errorBannerDesc}>
+                Đang hiển thị bán kính ước lượng. Bạn vẫn có thể tiếp tục đăng chuyến bình thường.
+              </Text>
+            </View>
+          </View>
+          {onRetry && (
+            <Pressable style={zoneStyles.retryButton} onPress={onRetry}>
+              <ArrowsCounterClockwise size={14} color="#FFFFFF" weight="bold" />
+              <Text style={zoneStyles.retryButtonText}>Thử lại</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
       {/* ── 1. Thẻ thông tin Vùng Isochrone (Mapbox Driving) ── */}
       <View style={zoneStyles.infoCard}>
         <View style={zoneStyles.infoHeader}>
@@ -1256,6 +1427,50 @@ function Step3ZoneRange({
 }
 
 const zoneStyles = StyleSheet.create({
+  errorBanner: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    padding: 10,
+    marginBottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    ...Shadows.xs,
+  },
+  errorBannerContent: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  errorBannerTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.caption,
+    color: '#B45309',
+  },
+  errorBannerDesc: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: '#92400E',
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  retryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: BRAND_COLOR,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    gap: 4,
+  },
+  retryButtonText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#FFFFFF',
+  },
   infoCard: {
     backgroundColor: BACKGROUND,
     borderRadius: Radius.lg,
@@ -1395,7 +1610,16 @@ function Step4Config({
   control, setValue, vehicleId, driverVehicles, seatsOffered, pricePerSeat, optimizationMode,
   luggagePolicy, departureDateOptions, selectedDateIdx, setSelectedDateIdx,
   timeSlots, selectedTimeSlot, setSelectedTimeSlot,
+  routeHours, routeMinutes, routeKm, routeDurationSec,
 }: any) {
+  const targetArrivalDate = useMemo(() => {
+    if (!departureDateOptions[selectedDateIdx]) return null;
+    const d = new Date(departureDateOptions[selectedDateIdx].date);
+    const [h, m] = selectedTimeSlot.split(':').map(Number);
+    d.setHours(h, m, 0, 0);
+    return d;
+  }, [departureDateOptions, selectedDateIdx, selectedTimeSlot]);
+
   return (
     <Animated.View entering={FadeInDown.duration(300)}>
       {/* ── Phương tiện đăng ký (Dữ liệu thật từ DB) ── */}
@@ -1437,11 +1661,11 @@ function Step4Config({
         </View>
       )}
 
-      {/* ── Ngày khởi hành ── */}
+      {/* ── Ngày đến mong muốn ── */}
       <View style={stepStyles.section}>
         <View style={stepStyles.sectionHeader}>
           <Calendar size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Ngày khởi hành</Text>
+          <Text style={stepStyles.sectionTitle}>Ngày đến mong muốn</Text>
         </View>
         <View style={stepStyles.optionRow}>
           {departureDateOptions.map((opt: any, idx: number) => (
@@ -1458,11 +1682,11 @@ function Step4Config({
         </View>
       </View>
 
-      {/* ── Giờ khởi hành ── */}
+      {/* ── Giờ đến đích mong muốn (Target Arrival Time) ── */}
       <View style={stepStyles.section}>
         <View style={stepStyles.sectionHeader}>
           <Clock size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Giờ khởi hành</Text>
+          <Text style={stepStyles.sectionTitle}>Giờ đến đích mong muốn (Target Arrival Time)</Text>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View style={stepStyles.timeSlotRow}>
@@ -1472,7 +1696,8 @@ function Step4Config({
                   const [h, m] = t.split(':').map(Number);
                   const slotDate = new Date();
                   slotDate.setHours(h, m, 0, 0);
-                  return slotDate.getTime() < Date.now() + 120 * 60 * 1000;
+                  const calcDep = slotDate.getTime() - (routeDurationSec || 0) * 1000;
+                  return calcDep <= Date.now();
                 }
                 return false;
               })();
@@ -1505,6 +1730,29 @@ function Step4Config({
             })}
           </View>
         </ScrollView>
+
+        {/* ── Thẻ hiển thị tính toán thời gian tự động (R1 Live Calculation Card) ── */}
+        <View style={stepStyles.arrivalCalcCard}>
+          <View style={stepStyles.arrivalCalcHeader}>
+            <Clock size={18} color={BRAND_COLOR} weight="bold" />
+            <Text style={stepStyles.arrivalCalcTitle}>Hành trình tính toán tự động</Text>
+          </View>
+          <View style={stepStyles.arrivalCalcRow}>
+            <Text style={stepStyles.arrivalCalcLabel}>🏁 Giờ đến đích cam kết:</Text>
+            <Text style={stepStyles.arrivalCalcValueHighlight}>
+              {selectedTimeSlot} · {departureDateOptions[selectedDateIdx]?.label}
+            </Text>
+          </View>
+          <View style={stepStyles.arrivalCalcRow}>
+            <Text style={stepStyles.arrivalCalcLabel}>⏱️ Thời gian chạy trực tiếp:</Text>
+            <Text style={stepStyles.arrivalCalcValue}>
+              ~{routeHours > 0 ? `${routeHours}h` : ''}{routeMinutes}p ({routeKm.toFixed(1)} km)
+            </Text>
+          </View>
+          <Text style={stepStyles.arrivalCalcHint}>
+            💡 Giờ xuất phát chính xác và thứ tự đón/trả sẽ được chốt trước 24 giờ ($T_0 - 24h$). Hệ thống sẽ gửi thông báo In-App nhắc bạn vào màn hình Chi tiết chuyến đi để xem toàn bộ lộ trình hoàn chỉnh.
+          </Text>
+        </View>
       </View>
 
       {/* ── Số ghế + Giá ── */}
@@ -1589,16 +1837,16 @@ function Step4Config({
       <View style={stepStyles.section}>
         <View style={stepStyles.sectionHeader}>
           <Timer size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Hạn chót nhận khách</Text>
+          <Text style={stepStyles.sectionTitle}>Hạn chót chốt chuyến (Freeze)</Text>
         </View>
         <View style={stepStyles.cutoffInfoCard}>
           <View style={stepStyles.cutoffInfoIcon}>
             <Clock size={18} color={BRAND_COLOR} weight="fill" />
           </View>
           <View style={stepStyles.cutoffInfoContent}>
-            <Text style={stepStyles.cutoffInfoTitle}>Cố định 2 giờ trước giờ khởi hành</Text>
+            <Text style={stepStyles.cutoffInfoTitle}>Tự động chốt chuyến 24 giờ trước giờ đến đích</Text>
             <Text style={stepStyles.cutoffInfoDesc}>
-              Hệ thống SmartRide tự động chốt nhận khách 2h trước chuyến (mốc Freeze) để khóa lộ trình và gửi cam kết giờ đón chính xác cho hành khách.
+              Hệ thống SmartRide tự động chốt (freeze) chuyến 24h trước giờ đến đích ($T_0 - 24h$) để khóa lịch trình, không nhận thêm khách và gửi thông báo xác nhận giờ đón cụ thể đến từng hành khách.
             </Text>
           </View>
         </View>
@@ -1661,7 +1909,7 @@ function Step4Config({
 // ════════════════════════════════════════════════════════════════
 
 function Step5Review({ values, driverVehicles, totalGross, platformFee, driverNet, routeKm, routeHours, routeMinutes }: any) {
-  const departDate = values.departureTime ? new Date(values.departureTime) : null;
+  const targetArrivalDate = values.targetArrivalTime ? new Date(values.targetArrivalTime) : null;
   const selectedVehicle = Array.isArray(driverVehicles)
     ? driverVehicles.find((v: any) => v.id === values.vehicleId) ?? driverVehicles[0]
     : null;
@@ -1700,7 +1948,7 @@ function Step5Review({ values, driverVehicles, totalGross, platformFee, driverNe
           label="Phương tiện"
           value={selectedVehicle ? `${selectedVehicle.brand} ${selectedVehicle.model} (${selectedVehicle.licensePlate})` : `Xe #${values.vehicleId}`}
         />
-        <ReviewItem icon={Calendar} label="Ngày giờ" value={departDate ? formatDateTime(departDate) : '—'} />
+        <ReviewItem icon={Clock} label="Đến đích ($T_0$)" value={targetArrivalDate ? formatDateTime(targetArrivalDate) : '—'} />
         <ReviewItem icon={Users} label="Số ghế" value={`${values.seatsOffered} chỗ`} />
         <ReviewItem icon={CurrencyCircleDollar} label="Giá/ghế" value={formatCurrency(values.pricePerSeat) + 'đ'} />
         <ReviewItem
@@ -1710,8 +1958,8 @@ function Step5Review({ values, driverVehicles, totalGross, platformFee, driverNe
         />
         <ReviewItem
           icon={Timer}
-          label="Hạn chót"
-          value="2h trước chuyến"
+          label="Hạn chốt"
+          value="24h trước giờ đến"
         />
         <ReviewItem icon={NavigationArrow} label="Vùng đón" value={`${values.pickupTimeLimitMin} phút lái`} />
         <ReviewItem icon={MapPin} label="Vùng trả" value={`${values.dropoffTimeLimitMin} phút lái`} />
@@ -2189,5 +2437,72 @@ const stepStyles = StyleSheet.create({
   notePreviewText: {
     fontFamily: FontFamily.regular, fontSize: FontSize.bodySm,
     color: TEXT_SECONDARY, flex: 1, fontStyle: 'italic',
+  },
+  // ── R1: Target Arrival Calculation Card Styles ──
+  arrivalCalcCard: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    borderRadius: Radius.md,
+    padding: 14,
+    marginTop: 14,
+    marginBottom: 4,
+  },
+  arrivalCalcHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  arrivalCalcTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: '#15803D',
+  },
+  arrivalCalcRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  arrivalCalcRowHighlight: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: Radius.sm,
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  arrivalCalcLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: TEXT_SECONDARY,
+  },
+  arrivalCalcLabelBold: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#166534',
+  },
+  arrivalCalcValue: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodySm,
+    color: TEXT_PRIMARY,
+  },
+  arrivalCalcValueHighlight: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: BRAND_COLOR,
+  },
+  arrivalCalcValueBold: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyMd,
+    color: '#15803D',
+  },
+  arrivalCalcHint: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: '#166534',
+    lineHeight: 16,
+    marginTop: 4,
   },
 });

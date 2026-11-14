@@ -9,7 +9,7 @@ export class MapboxIsochroneService {
   private readonly baseUrl = 'https://api.mapbox.com/isochrone/v1/mapbox';
 
   constructor(private readonly config: ConfigService) {
-    this.accessToken = this.config.get<string>('MAPBOX_ACCESS_TOKEN') || '';
+    this.accessToken = (this.config.get<string>('MAPBOX_ACCESS_TOKEN') || '').trim();
   }
 
   /**

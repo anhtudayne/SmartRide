@@ -82,8 +82,19 @@ export class TripSearchService {
       const pricePerSeat = Number(trip.pricePerSeat) || 100000;
       const totalPrice = pricePerSeat * dto.seats;
 
+      const targetArrival =
+        (trip as any).targetArrivalTime ||
+        (trip as any).estimatedArrival ||
+        whatifData.etaDropoff;
+      const targetArrivalTimeStr =
+        targetArrival instanceof Date
+          ? targetArrival.toISOString()
+          : new Date(targetArrival).toISOString();
+
       return {
         tripId: trip.id,
+        targetArrivalTime: targetArrivalTimeStr,
+        finalDestinationAddress: trip.destinationAddress || undefined,
         driver: {
           id: trip.driverId,
           name: driverUser?.fullname || (driverUser as any)?.fullName || 'Tài xế SmartRide',

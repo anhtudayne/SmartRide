@@ -14,6 +14,13 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
   }
 
   canActivate(context: ExecutionContext) {
+    // Bỏ qua JwtAuthGuard cho các kết nối không phải HTTP (như WebSocket / WsGateway)
+    // vì WebSocket đã được xác thực token trong handleConnection của TrackingGateway.
+    // Tránh lỗi TypeError: Cannot read properties of undefined (reading 'authorization')
+    if (context.getType() !== 'http') {
+      return true;
+    }
+
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),

@@ -81,9 +81,14 @@ export class CreateTripDto {
   @Min(0)
   routeDurationSec: number;
 
-  // ── Thời gian khởi hành ──
+  // ── R1: Thời gian đến đích mong muốn & Thời gian khởi hành ──
+  @IsOptional()
   @IsDateString()
-  departureTime: string;
+  targetArrivalTime?: string;
+
+  @IsOptional()
+  @IsDateString()
+  departureTime?: string;
 
   // ── Xe ──
   @IsInt()
@@ -119,15 +124,15 @@ export class CreateTripDto {
 
   @IsOptional()
   @IsInt()
-  @Min(120)
-  @Max(120)
-  bookingCutoffMin?: number; // Cố định 120 phút (T-2h) theo quyết định nghiệp vụ GĐ1
+  @Min(30)
+  @Max(1440)
+  bookingCutoffMin?: number;
 
   @IsOptional()
   @IsInt()
-  @Min(120)
-  @Max(120)
-  freezeBeforeMin?: number; // Cố định 120 phút (T-2h) đồng bộ với Cutoff
+  @Min(30)
+  @Max(1440)
+  freezeBeforeMin?: number;
 
   @IsOptional()
   @IsEnum(LuggagePolicyDto)
@@ -144,7 +149,9 @@ export class CreateTripResponseDto {
   status: string;
   originAddress: string;
   destinationAddress: string;
+  targetArrivalTime?: string;
   departureTime: string;
+  estimatedArrival?: string;
   seatsOffered: number;
   pricePerSeat: number;
   pickupTimeLimitMin: number;

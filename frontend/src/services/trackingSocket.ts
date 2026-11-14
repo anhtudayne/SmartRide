@@ -1,0 +1,235 @@
+/**
+ * SmartRide — Tracking Socket.IO Singleton Service (Sprint 6 Tasks 6.9 & 6.12)
+ *
+ * Kết nối tới WebSocket Namespace `/tracking` của NestJS Backend:
+ * - Tự động đính kèm JWT token vào `auth.token` khi handshake
+ * - Quản lý đăng ký phòng 4 tầng (`trip:subscribe` / `trip:unsubscribe`)
+ * - Phát sự kiện `driver:location` (mỗi 3-5s) và `driver:stop_status`
+ * - Lắng nghe `driver:location`, `eta:update` (phòng riêng tư), `stop:status`, `trip:status`
+ * - Hỗ trợ chế độ giả lập ngắt kết nối (`setSimulatedOffline`) phục vụ Test Simulator R5
+ */
+
+import { io, Socket } from 'socket.io-client';
+import { API_CONFIG } from '@/constants/config';
+import { useAuthStore } from '@/stores/useAuthStore';
+
+export interface DriverLocationEventPayload {
+  tripId: number;
+  lat: number;
+  lng: number;
+  speed?: number;
+  heading?: number;
+  timestamp?: string;
+}
+
+export interface PersonalizedEtaEventPayload {
+  tripId: number;
+  nextStopId: number;
+  targetStopId: number;
+  targetBookingId: number;
+  passengerId: number;
+  stopType: 'PICKUP' | 'DROPOFF';
+  stopOrder: number;
+  distanceM: number;
+  durationSec: number;
+  etaMin: number;
+  progressPercent: number;
+  journeyStatus:
+    | 'NOT_STARTED'
+    | 'EN_ROUTE'
+    | 'APPROACHING'
+    | 'ARRIVED'
+    | 'IN_TRANSIT'
+    | 'COMPLETED';
+  statusMessage: string;
+  isNextStop: boolean;
+  timestamp: string;
+}
+
+export interface StopStatusEventPayload {
+  tripId: number;
+  stopId: number;
+  bookingId?: number | null;
+  stopType: string;
+  status: 'PENDING' | 'APPROACHING' | 'ARRIVED' | 'COMPLETED' | 'SKIPPED';
+  actualArrival?: string | null;
+  actualDeparture?: string | null;
+  timestamp: string;
+  nextLeg?: {
+    targetStopId: number;
+    stopOrder: number;
+    stopType: string;
+    address: string;
+    lat: number;
+    lng: number;
+    polyline: string;
+    distanceM: number;
+    durationSec: number;
+    isZeroOrNearDistance?: boolean;
+    clusteredStopIds?: number[];
+  } | null;
+}
+
+export interface TripStatusEventPayload {
+  tripId: number;
+  status: string;
+  timestamp: string;
+}
+
+class TrackingSocketManager {
+  private socket: Socket | null = null;
+  private currentToken: string | null = null;
+  private simulatedOffline = false;
+  private connectionListeners = new Set<(connected: boolean) => void>();
+
+  public connect(): Socket | null {
+    if (this.simulatedOffline) {
+      return null;
+    }
+
+    const token = useAuthStore.getState().accessToken;
+    if (!token) {
+      return null;
+    }
+
+    if (this.socket && this.socket.connected && this.currentToken === token) {
+      return this.socket;
+    }
+
+    if (this.socket && this.currentToken !== token) {
+      this.socket.disconnect();
+      this.socket = null;
+    }
+
+    if (!this.socket) {
+      const wsBase = API_CONFIG.WS_URL.replace(/\/$/, '');
+      this.currentToken = token;
+      this.socket = io(`${wsBase}/tracking`, {
+        transports: ['websocket', 'polling'],
+        auth: {
+          token,
+        },
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1500,
+        reconnectionDelayMax: 5000,
+      });
+
+      this.socket.on('connect', () => {
+        this.notifyConnectionChange(true);
+      });
+
+      this.socket.on('disconnect', () => {
+        this.notifyConnectionChange(false);
+      });
+
+      this.socket.on('connect_error', () => {
+        this.notifyConnectionChange(false);
+      });
+    } else if (!this.socket.connected) {
+      this.socket.connect();
+    }
+
+    return this.socket;
+  }
+
+  public getSocket(): Socket | null {
+    if (this.simulatedOffline) return null;
+    return this.socket ?? this.connect();
+  }
+
+  public isConnected(): boolean {
+    if (this.simulatedOffline) return false;
+    return Boolean(this.socket?.connected);
+  }
+
+  public subscribeTrip(tripId: number | string, bookingId?: number | string) {
+    const s = this.connect();
+    if (!s) return;
+
+    const payload: { tripId: number; bookingId?: number } = {
+      tripId: Number(tripId),
+    };
+    if (bookingId !== undefined && bookingId !== null) {
+      payload.bookingId = Number(bookingId);
+    }
+
+    if (s.connected) {
+      s.emit('trip:subscribe', payload);
+    } else {
+      s.once('connect', () => {
+        s.emit('trip:subscribe', payload);
+      });
+    }
+  }
+
+  public unsubscribeTrip(tripId: number | string) {
+    if (!this.socket) return;
+    this.socket.emit('trip:unsubscribe', { tripId: Number(tripId) });
+  }
+
+  public emitDriverLocation(payload: DriverLocationEventPayload) {
+    if (this.simulatedOffline) return;
+    const s = this.connect();
+    if (!s) return;
+    s.emit('driver:location', {
+      ...payload,
+      tripId: Number(payload.tripId),
+      timestamp: payload.timestamp || new Date().toISOString(),
+    });
+  }
+
+  public emitDriverStopStatus(payload: {
+    tripId: number | string;
+    stopId: number | string;
+    status: 'ARRIVED' | 'COMPLETED';
+  }) {
+    if (this.simulatedOffline) return;
+    const s = this.connect();
+    if (!s) return;
+    s.emit('driver:stop_status', {
+      tripId: Number(payload.tripId),
+      stopId: Number(payload.stopId),
+      status: payload.status,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * Phục vụ Test Simulator R5 (Task 6.14): Chủ động giả lập rớt mạng WebSocket
+   */
+  public setSimulatedOffline(offline: boolean) {
+    this.simulatedOffline = offline;
+    if (offline && this.socket) {
+      this.socket.disconnect();
+      this.notifyConnectionChange(false);
+    } else if (!offline) {
+      this.connect();
+    }
+  }
+
+  public isSimulatedOffline(): boolean {
+    return this.simulatedOffline;
+  }
+
+  public onConnectionChange(cb: (connected: boolean) => void): () => void {
+    this.connectionListeners.add(cb);
+    cb(this.isConnected());
+    return () => {
+      this.connectionListeners.delete(cb);
+    };
+  }
+
+  private notifyConnectionChange(connected: boolean) {
+    for (const listener of this.connectionListeners) {
+      try {
+        listener(connected);
+      } catch {
+        // ignore listener error
+      }
+    }
+  }
+}
+
+export const trackingSocket = new TrackingSocketManager();
+

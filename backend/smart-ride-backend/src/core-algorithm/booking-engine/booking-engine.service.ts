@@ -72,7 +72,7 @@ export class BookingEngineService implements OnModuleDestroy {
    */
   private readonly memoryLocks = new Map<string, { token: string; expiresAt: number }>();
   private readonly LOCK_TTL_SECONDS = 120; // 2 phút theo đặc tả 4.2(b)
-  private readonly FIXED_CUTOFF_MINUTES = 120; // Cố định T-2h (120 phút) theo quyết định nghiệp vụ GĐ1
+  private readonly FIXED_CUTOFF_MINUTES = 24 * 60; // 24 giờ (1440 phút) theo quy tắc R2/R3 mốc T_0 - 24h
 
   constructor(
     private readonly prisma: PrismaService,
@@ -199,19 +199,34 @@ export class BookingEngineService implements OnModuleDestroy {
         });
       }
 
-      // Kiểm tra hạn chót nhận khách cố định 120 phút (T-2h) trước giờ khởi hành
+      // Kiểm tra hạn chót nhận khách 24h trước Target Arrival Time (R2/R3) hoặc bookingCutoffMin
       const now = new Date();
-      const cutoffMin = Math.max(
-        this.FIXED_CUTOFF_MINUTES,
-        trip.bookingCutoffMin ?? this.FIXED_CUTOFF_MINUTES,
-      );
-      const timeUntilDepartureMs = new Date(trip.departureTime).getTime() - now.getTime();
-      if (timeUntilDepartureMs < cutoffMin * 60 * 1000) {
-        throw new BadRequestException({
-          code: 'CUTOFF_EXCEEDED',
-          message: `Đã quá thời hạn đặt chỗ (hệ thống đóng nhận khách ${cutoffMin} phút trước giờ khởi hành)`,
-          tripId,
-        });
+      if (trip.targetArrivalTime) {
+        const freezeThreshold = new Date(
+          trip.targetArrivalTime.getTime() - 24 * 60 * 60 * 1000,
+        );
+        if (now.getTime() >= freezeThreshold.getTime()) {
+          throw new BadRequestException({
+            code: 'CUTOFF_EXCEEDED',
+            message:
+              'Đã quá thời hạn đặt chỗ (hệ thống chốt chuyến 24 giờ trước thời gian đến đích cam kết)',
+            tripId,
+          });
+        }
+      } else {
+        const cutoffMin = Math.max(
+          trip.bookingCutoffMin ?? 120,
+          120,
+        );
+        const timeUntilDepartureMs =
+          new Date(trip.departureTime).getTime() - now.getTime();
+        if (timeUntilDepartureMs < cutoffMin * 60 * 1000) {
+          throw new BadRequestException({
+            code: 'CUTOFF_EXCEEDED',
+            message: `Đã quá thời hạn đặt chỗ (hệ thống đóng nhận khách ${cutoffMin} phút trước giờ khởi hành)`,
+            tripId,
+          });
+        }
       }
 
       // Kiểm tra trạng thái chuyến
@@ -270,11 +285,13 @@ export class BookingEngineService implements OnModuleDestroy {
       const existingStops = this.buildExistingPassengerStops(
         trip.routeStops || [],
         trip.bookings || [],
+        trip.routeDetail,
       );
 
       const directDurationSec = this.calculateDirectDurationSec(
         { lat: pickupLat, lng: pickupLng },
         { lat: dropoffLat, lng: dropoffLng },
+        trip.routeDetail,
       );
 
       const isEnRoutePickup =
@@ -486,7 +503,7 @@ export class BookingEngineService implements OnModuleDestroy {
           }
         }
 
-        // (g) Cập nhật số ghế còn trống và trạng thái chuyến
+        // (g) Cập nhật số ghế còn trống, trạng thái chuyến, và dời lùi giờ khởi hành theo lộ trình mới (Backward Scheduling)
         const remainingSeats = Math.max(0, freshTrip.availableSeats - seats);
         const nextTripStatus =
           remainingSeats === 0 ? TripStatus.FULL : TripStatus.PARTIALLY_BOOKED;
@@ -494,6 +511,12 @@ export class BookingEngineService implements OnModuleDestroy {
         await tx.trip.update({
           where: { id: trip.id },
           data: {
+            departureTime:
+              reoptResult.calculatedDepartureTime ?? trip.departureTime,
+            estimatedArrival:
+              trip.targetArrivalTime ??
+              trip.estimatedArrival ??
+              reoptResult.calculatedEstimatedArrival,
             availableSeats: remainingSeats,
             status: nextTripStatus,
           },
@@ -666,6 +689,7 @@ export class BookingEngineService implements OnModuleDestroy {
         Number(booking.totalPrice),
         trip.departureTime,
         trip.status,
+        trip.isFrozen,
       );
 
       // Lọc các booking và điểm dừng còn lại sau khi loại trừ bookingId vừa huỷ
@@ -687,6 +711,7 @@ export class BookingEngineService implements OnModuleDestroy {
         const remainingPassengerStops = this.buildExistingPassengerStops(
           remainingRouteStops,
           remainingBookings,
+          trip.routeDetail,
         );
 
         const reopt = await this.runDynamicReoptimization(
@@ -785,6 +810,9 @@ export class BookingEngineService implements OnModuleDestroy {
                   estimatedDropoffTime: updatedEta.estimatedDropoffTime,
                   pickupWindowStart: updatedEta.pickupWindowStart,
                   pickupWindowEnd: updatedEta.pickupWindowEnd,
+                  ...(trip.isFrozen
+                    ? { promisedPickupTime: updatedEta.promisedPickupTime }
+                    : {}),
                 },
               });
               updatedBookingsCount++;
@@ -864,6 +892,8 @@ export class BookingEngineService implements OnModuleDestroy {
     lastPickupG?: Stop;
     firstDropoffH?: Stop;
     midRoutePolyline?: string;
+    calculatedDepartureTime?: Date;
+    calculatedEstimatedArrival?: Date;
     violations: any[];
   }> {
     const originStop: Stop = {
@@ -1071,39 +1101,110 @@ export class BookingEngineService implements OnModuleDestroy {
       }
     }
 
-    // 7. Lan truyền ETA qua EtaCalculatorService (Task 4.1)
-    const etaResult = await this.etaCalculator.propagateEta({
+    // 7. Lan truyền ETA ban đầu để tính tổng thời lượng tuyến Delta_T(pi)
+    const initialEtaResult = await this.etaCalculator.propagateEta({
       orderedStops,
       departureTime: new Date(trip.departureTime),
       legDurationsSec,
       isFrozen: Boolean(trip.isFrozen),
     });
 
-    // 8. Kiểm tra 6 ràng buộc cứng C1 - C6 qua ConstraintCheckerService (Task 4.2f)
-    const constraintCheck = await this.constraintChecker.checkConstraints({
-      orderedStops,
-      vehicleCapacity,
-      isFrozen: Boolean(trip.isFrozen),
-      arrivalsSec: etaResult.arrivalsSec,
-      departuresSec: etaResult.departuresSec,
-    });
+    // 8. Backward Scheduling từ Target Arrival Time T_0 (R2)
+    const targetArrivalDate = trip.targetArrivalTime
+      ? new Date(trip.targetArrivalTime)
+      : null;
 
-    if (!constraintCheck.feasible && !skipConstraintRejection) {
-      return {
-        feasible: false,
+    let finalEtaResult = initialEtaResult;
+    let calculatedDepartureTime = new Date(trip.departureTime);
+
+    if (targetArrivalDate) {
+      const targetArrivalSec = Math.floor(targetArrivalDate.getTime() / 1000);
+      const totalTripDurationSec = initialEtaResult.totalTripDurationSec;
+      const backwardDepSec = targetArrivalSec - totalTripDurationSec;
+      calculatedDepartureTime = new Date(backwardDepSec * 1000);
+
+      // Nếu giờ xuất phát tính lùi <= thời điểm hiện tại thì chuyến không còn khả thi
+      if (calculatedDepartureTime.getTime() <= Date.now()) {
+        return {
+          feasible: false,
+          orderedStops,
+          etaResult: initialEtaResult,
+          calculatedDepartureTime,
+          calculatedEstimatedArrival: targetArrivalDate,
+          violations: [
+            {
+              code: 'C7_TARGET_ARRIVAL' as any,
+              message:
+                'Thời gian xuất phát tính lùi đã qua thời điểm hiện tại, không thể đảm bảo giờ đến đích cam kết.',
+              actualValue: backwardDepSec,
+              allowedValue: Math.floor(Date.now() / 1000),
+            },
+          ],
+        };
+      }
+
+      // Tái lan truyền ETA với giờ xuất phát mới tính lùi (bảo đảm T_final = T_0)
+      finalEtaResult = await this.etaCalculator.propagateEta({
         orderedStops,
-        etaResult,
-        lastPickupG,
-        firstDropoffH,
-        midRoutePolyline,
-        violations: constraintCheck.violations,
-      };
+        departureTime: calculatedDepartureTime,
+        legDurationsSec,
+        isFrozen: Boolean(trip.isFrozen),
+      });
+
+      // 9. Kiểm tra 6 ràng buộc cứng C1 - C6 + C7 Target Arrival Guarantee
+      const constraintCheck = await this.constraintChecker.checkConstraints({
+        orderedStops,
+        vehicleCapacity,
+        isFrozen: Boolean(trip.isFrozen),
+        arrivalsSec: finalEtaResult.arrivalsSec,
+        departuresSec: finalEtaResult.departuresSec,
+        targetArrivalSec,
+      });
+
+      if (!constraintCheck.feasible && !skipConstraintRejection) {
+        return {
+          feasible: false,
+          orderedStops,
+          etaResult: finalEtaResult,
+          calculatedDepartureTime,
+          calculatedEstimatedArrival: targetArrivalDate,
+          lastPickupG,
+          firstDropoffH,
+          midRoutePolyline,
+          violations: constraintCheck.violations,
+        };
+      }
+    } else {
+      // Chuyến cũ không có targetArrivalTime: kiểm tra C1 - C6 thông thường
+      const constraintCheck = await this.constraintChecker.checkConstraints({
+        orderedStops,
+        vehicleCapacity,
+        isFrozen: Boolean(trip.isFrozen),
+        arrivalsSec: initialEtaResult.arrivalsSec,
+        departuresSec: initialEtaResult.departuresSec,
+      });
+
+      if (!constraintCheck.feasible && !skipConstraintRejection) {
+        return {
+          feasible: false,
+          orderedStops,
+          etaResult: initialEtaResult,
+          calculatedDepartureTime,
+          calculatedEstimatedArrival: targetArrivalDate ?? undefined,
+          lastPickupG,
+          firstDropoffH,
+          midRoutePolyline,
+          violations: constraintCheck.violations,
+        };
+      }
     }
 
     return {
       feasible: true,
       orderedStops,
-      etaResult,
+      etaResult: finalEtaResult,
+      calculatedDepartureTime,
+      calculatedEstimatedArrival: targetArrivalDate ?? undefined,
       lastPickupG,
       firstDropoffH,
       midRoutePolyline,
@@ -1225,6 +1326,7 @@ export class BookingEngineService implements OnModuleDestroy {
     totalPrice: number,
     departureTime: Date,
     tripStatus: TripStatus,
+    isFrozen = false,
   ): { percent: number; amount: number } {
     if (
       tripStatus === TripStatus.IN_PROGRESS ||
@@ -1237,15 +1339,15 @@ export class BookingEngineService implements OnModuleDestroy {
     const hoursBeforeDeparture =
       (new Date(departureTime).getTime() - now.getTime()) / (1000 * 60 * 60);
 
-    if (hoursBeforeDeparture > 2) {
-      return { percent: 100, amount: totalPrice };
+    if (hoursBeforeDeparture <= 0) {
+      return { percent: 0, amount: 0 };
     }
 
-    if (hoursBeforeDeparture > 0) {
+    if (isFrozen || hoursBeforeDeparture <= 2) {
       return { percent: 50, amount: Math.round(totalPrice * 0.5) };
     }
 
-    return { percent: 0, amount: 0 };
+    return { percent: 100, amount: totalPrice };
   }
 
   private normalizeBookingInput(dto: CreateBookingEngineDto) {
@@ -1442,6 +1544,7 @@ export class BookingEngineService implements OnModuleDestroy {
   private buildExistingPassengerStops(
     routeStops: any[],
     bookings: any[],
+    tripRouteDetail?: any,
   ): Stop[] {
     const bookingMap = new Map<number, any>();
     for (const b of bookings) {
@@ -1470,6 +1573,7 @@ export class BookingEngineService implements OnModuleDestroy {
           directDurationSec = this.calculateDirectDurationSec(
             { lat: b.pickupLat, lng: b.pickupLng },
             { lat: b.dropoffLat, lng: b.dropoffLng },
+            tripRouteDetail,
           );
         }
 
@@ -1496,6 +1600,7 @@ export class BookingEngineService implements OnModuleDestroy {
       const directDurationSec = this.calculateDirectDurationSec(
         { lat: b.pickupLat, lng: b.pickupLng },
         { lat: b.dropoffLat, lng: b.dropoffLng },
+        tripRouteDetail,
       );
 
       fallbackStops.push({
@@ -1622,7 +1727,11 @@ export class BookingEngineService implements OnModuleDestroy {
    * Tính thời gian đi thẳng trực tiếp R_i^dir (giây) phục vụ ràng buộc công bằng C4
    * Đồng bộ công thức với WhatifFilterService (Sprint 3)
    */
-  public calculateDirectDurationSec(from: LatLng, to: LatLng): number {
+  public calculateDirectDurationSec(
+    from: LatLng,
+    to: LatLng,
+    tripRouteDetail?: { totalDurationMin?: number; totalDistanceKm?: number } | null,
+  ): number {
     const R = 6371e3;
     const phi1 = (from.lat * Math.PI) / 180;
     const phi2 = (to.lat * Math.PI) / 180;
@@ -1638,7 +1747,24 @@ export class BookingEngineService implements OnModuleDestroy {
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     const directDistanceM = R * c;
 
-    return Math.max(300, Math.round((directDistanceM * 1.3) / 11.1));
+    if (directDistanceM < 10) return 0;
+
+    if (tripRouteDetail?.totalDurationMin && tripRouteDetail.totalDurationMin > 0) {
+      const baselineSec = tripRouteDetail.totalDurationMin * 60;
+      const totalDistM = (tripRouteDetail.totalDistanceKm || 0) * 1000;
+      if (totalDistM > 0) {
+        const ratio = Math.min(1.0, directDistanceM / totalDistM);
+        return Math.max(300, Math.round(ratio * baselineSec));
+      }
+      return Math.max(300, baselineSec);
+    }
+
+    // Piecewise model: Nội đô (<= 15km @ 35 km/h, 9.72 m/s, detour 1.3) vs Cao tốc (> 15km @ 80 km/h, 22.22 m/s, detour 1.15)
+    if (directDistanceM <= 15000) {
+      return Math.max(60, Math.round((directDistanceM * 1.3) / 9.72));
+    } else {
+      return Math.max(300, Math.round((directDistanceM * 1.15) / 22.22));
+    }
   }
 
   private async getServiceSecDefault(): Promise<number> {

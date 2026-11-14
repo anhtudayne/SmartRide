@@ -74,6 +74,46 @@ export type DriverVehicle = VehicleInfo;
 
 export type TripStatus = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
 
+export type StopPhaseType = 'PICKUP_ZONE' | 'ROUTE' | 'DROPOFF_ZONE';
+export type StopRoleType = 'ORIGIN' | 'PICKUP' | 'DROPOFF' | 'DESTINATION';
+
+export interface DriverRouteStop {
+  id: string;
+  stopOrder: number;
+  stopType: StopRoleType;
+  phase: StopPhaseType;
+  latitude: number;
+  longitude: number;
+  address: string;
+  passengerCount: number;
+  plannedArrival?: string | null;
+  plannedDeparture?: string | null;
+  estimatedArrival?: string | null;
+  actualArrival?: string | null;
+  actualDeparture?: string | null;
+  status: 'PENDING' | 'APPROACHING' | 'ARRIVED' | 'COMPLETED' | 'SKIPPED';
+  bookingId?: string | null;
+  passengerName?: string;
+  passengerPhone?: string;
+  passengerAvatar?: string;
+  isLastPickupG?: boolean;
+  isFirstDropoffH?: boolean;
+}
+
+export interface NextLegDescriptor {
+  targetStopId: number;
+  stopOrder: number;
+  stopType: string;
+  address: string;
+  lat: number;
+  lng: number;
+  polyline: string;
+  distanceM: number;
+  durationSec: number;
+  isZeroOrNearDistance?: boolean;
+  clusteredStopIds?: number[];
+}
+
 export interface DriverTrip {
   id: string;
   origin: string;
@@ -82,13 +122,24 @@ export interface DriverTrip {
   destinationDetail: string;
   departureTime: string;
   departureTimeIso: string;
+  targetArrivalTime?: string;
+  targetArrivalTimeIso?: string;
+  estimatedArrival?: string;
+  estimatedArrivalIso?: string;
   estimatedDuration: string;
   distance: string;
   pricePerSeat: number;
   totalSeats: number;
   bookedSeats: number;
+  availableSeats: number;
   status: TripStatus;
+  rawStatus: string;
+  isFrozen: boolean;
+  optimizationMode: 'FAST' | 'BALANCED' | 'PASSENGER_FIRST';
+  pickupTimeLimitMin: number;
+  dropoffTimeLimitMin: number;
   passengers: TripPassenger[];
+  routeStops: DriverRouteStop[];
   earnings: number;
   estimatedEarnings: number;
   notes?: string;
@@ -104,6 +155,12 @@ export interface TripPassenger {
   seats: number;
   pickupPoint: string;
   pickupLocation: string;
+  dropoffLocation?: string;
+  estimatedPickupTime?: string;
+  estimatedDropoffTime?: string;
+  promisedPickupTime?: string;
+  pickupWindowStart?: string;
+  pickupWindowEnd?: string;
   status: 'CONFIRMED' | 'PENDING' | 'CANCELLED';
   avatar?: string;
 }
@@ -389,6 +446,271 @@ export async function getDriverDocuments(): Promise<DriverDocumentItem[]> {
   }
 }
 
+function mapRawTripToDriverTrip(t: any): DriverTrip {
+  const uiStatus = mapBackendTripStatus(t.status);
+  const bookings: any[] = Array.isArray(t.bookings) ? t.bookings : [];
+
+  const bookingMap = new Map<number, any>();
+  for (const b of bookings) {
+    bookingMap.set(Number(b.id), b);
+  }
+
+  const passengers: TripPassenger[] = bookings
+    .filter((b: any) => b.status !== 'CANCELLED')
+    .map((b: any) => {
+      const passengerName =
+        b.passenger?.fullname || `Hành khách #${b.passengerId || b.id}`;
+      const pickup = b.pickupAddress || t.originAddress;
+      const dropoff = b.dropoffAddress || t.destinationAddress;
+      return {
+        id: String(b.id),
+        name: passengerName,
+        fullname: passengerName,
+        phone: b.passenger?.account?.phone || '0901234567',
+        seats: Number(b.passengerCount || 1),
+        pickupPoint: pickup,
+        pickupLocation: pickup,
+        dropoffLocation: dropoff,
+        estimatedPickupTime: b.estimatedPickupTime || undefined,
+        estimatedDropoffTime: b.estimatedDropoffTime || undefined,
+        promisedPickupTime: b.promisedPickupTime || undefined,
+        pickupWindowStart: b.pickupWindowStart || undefined,
+        pickupWindowEnd: b.pickupWindowEnd || undefined,
+        status: 'CONFIRMED',
+        avatar: b.passenger?.avatarUrl || undefined,
+      };
+    });
+
+  const activeBookedSeats = passengers.reduce((sum, p) => sum + p.seats, 0);
+
+  const totalSeats = Number(
+    t.seatsOffered ||
+      Number(t.availableSeats || 0) + activeBookedSeats ||
+      t.vehicle?.seatCapacity ||
+      6,
+  );
+  const availableSeats = Math.max(0, Number(t.availableSeats ?? totalSeats - activeBookedSeats));
+
+  // Map danh sách RouteStop 3 pha theo đúng thứ tự stopOrder từ Backend
+  const rawStops: any[] = Array.isArray(t.routeStops) ? t.routeStops : [];
+  let routeStops: DriverRouteStop[] = rawStops
+    .slice()
+    .sort((a, b) => Number(a.stopOrder || 0) - Number(b.stopOrder || 0))
+    .map((rs: any, idx: number) => {
+      const linkedBooking =
+        rs.booking || (rs.bookingId ? bookingMap.get(Number(rs.bookingId)) : null);
+      const passengerName = linkedBooking?.passenger?.fullname
+        ? linkedBooking.passenger.fullname
+        : rs.bookingId
+        ? `Hành khách #${rs.bookingId}`
+        : undefined;
+      const passengerPhone =
+        linkedBooking?.passenger?.account?.phone ||
+        (rs.bookingId ? '0901234567' : undefined);
+
+      const stopType: StopRoleType =
+        rs.stopType === 'ORIGIN' ||
+        rs.stopType === 'PICKUP' ||
+        rs.stopType === 'DROPOFF' ||
+        rs.stopType === 'DESTINATION'
+          ? rs.stopType
+          : idx === 0
+          ? 'ORIGIN'
+          : 'DESTINATION';
+
+      const phase: StopPhaseType =
+        rs.phase === 'PICKUP_ZONE' || rs.phase === 'ROUTE' || rs.phase === 'DROPOFF_ZONE'
+          ? rs.phase
+          : stopType === 'ORIGIN' || stopType === 'PICKUP'
+          ? 'PICKUP_ZONE'
+          : 'DROPOFF_ZONE';
+
+      return {
+        id: String(rs.id || `stop-${idx + 1}`),
+        stopOrder: Number(rs.stopOrder || idx + 1),
+        stopType,
+        phase,
+        latitude: Number(rs.latitude || t.originLat || 0),
+        longitude: Number(rs.longitude || t.originLng || 0),
+        address:
+          rs.address ||
+          (stopType === 'ORIGIN'
+            ? t.originAddress
+            : stopType === 'DESTINATION'
+            ? t.destinationAddress
+            : linkedBooking?.pickupAddress || ''),
+        passengerCount: Number(
+          rs.passengerCount ?? linkedBooking?.passengerCount ?? 0,
+        ),
+        plannedArrival: rs.plannedArrival || rs.estimatedArrival || null,
+        plannedDeparture: rs.plannedDeparture || null,
+        estimatedArrival: rs.estimatedArrival || rs.plannedArrival || null,
+        actualArrival: rs.actualArrival || null,
+        actualDeparture: rs.actualDeparture || null,
+        status: rs.status || 'PENDING',
+        bookingId: rs.bookingId ? String(rs.bookingId) : null,
+        passengerName,
+        passengerPhone,
+        passengerAvatar: linkedBooking?.passenger?.avatarUrl || undefined,
+      };
+    });
+
+  // Nếu chuyến mới tạo chưa có routeStops đầy đủ các trạm PICKUP/DROPOFF, tạo lộ trình 3 pha từ Origin + Bookings + Destination
+  if (
+    routeStops.length === 0 ||
+    (passengers.length > 0 && !routeStops.some((s) => s.stopType === 'PICKUP'))
+  ) {
+    const existingOrigin = routeStops.find((s) => s.stopType === 'ORIGIN');
+    const existingDest = routeStops.find((s) => s.stopType === 'DESTINATION');
+    const fallback: DriverRouteStop[] = [
+      existingOrigin || {
+        id: `origin-${t.id}`,
+        stopOrder: 1,
+        stopType: 'ORIGIN',
+        phase: 'PICKUP_ZONE',
+        latitude: Number(t.originLat || 0),
+        longitude: Number(t.originLng || 0),
+        address: t.originAddress,
+        passengerCount: 0,
+        plannedArrival: t.departureTime,
+        plannedDeparture: t.departureTime,
+        estimatedArrival: t.departureTime,
+        status: 'PENDING',
+      },
+    ];
+    let orderCounter = 2;
+    for (const p of passengers) {
+      const rawB = bookingMap.get(Number(p.id));
+      fallback.push({
+        id: `pickup-${p.id}`,
+        stopOrder: orderCounter++,
+        stopType: 'PICKUP',
+        phase: 'PICKUP_ZONE',
+        latitude: Number(rawB?.pickupLat || t.originLat || 0),
+        longitude: Number(rawB?.pickupLng || t.originLng || 0),
+        address: p.pickupLocation,
+        passengerCount: p.seats,
+        plannedArrival: p.promisedPickupTime || p.estimatedPickupTime || t.departureTime,
+        estimatedArrival: p.estimatedPickupTime || t.departureTime,
+        status: 'PENDING',
+        bookingId: p.id,
+        passengerName: p.name,
+        passengerPhone: p.phone,
+        passengerAvatar: p.avatar,
+      });
+    }
+    for (const p of passengers) {
+      const rawB = bookingMap.get(Number(p.id));
+      fallback.push({
+        id: `dropoff-${p.id}`,
+        stopOrder: orderCounter++,
+        stopType: 'DROPOFF',
+        phase: 'DROPOFF_ZONE',
+        latitude: Number(rawB?.dropoffLat || t.destinationLat || 0),
+        longitude: Number(rawB?.dropoffLng || t.destinationLng || 0),
+        address: p.dropoffLocation || t.destinationAddress,
+        passengerCount: p.seats,
+        plannedArrival: p.estimatedDropoffTime || t.estimatedArrival,
+        estimatedArrival: p.estimatedDropoffTime || t.estimatedArrival,
+        status: 'PENDING',
+        bookingId: p.id,
+        passengerName: p.name,
+        passengerPhone: p.phone,
+        passengerAvatar: p.avatar,
+      });
+    }
+    fallback.push(
+      existingDest
+        ? { ...existingDest, stopOrder: orderCounter }
+        : {
+            id: `dest-${t.id}`,
+            stopOrder: orderCounter,
+            stopType: 'DESTINATION',
+            phase: 'DROPOFF_ZONE',
+            latitude: Number(t.destinationLat || 0),
+            longitude: Number(t.destinationLng || 0),
+            address: t.destinationAddress,
+            passengerCount: 0,
+            plannedArrival: t.estimatedArrival || null,
+            estimatedArrival: t.estimatedArrival || null,
+            status: 'PENDING',
+          },
+    );
+    routeStops = fallback;
+  }
+
+  // Đánh dấu mốc G (điểm đón cuối cùng của Pha 1) và mốc H (điểm trả đầu tiên của Pha 3)
+  const phase1PickupStops = routeStops.filter(
+    (s) => s.phase === 'PICKUP_ZONE' && s.stopType === 'PICKUP',
+  );
+  if (phase1PickupStops.length > 0) {
+    phase1PickupStops[phase1PickupStops.length - 1].isLastPickupG = true;
+  }
+  const phase3DropoffStops = routeStops.filter(
+    (s) => s.phase === 'DROPOFF_ZONE' && s.stopType === 'DROPOFF',
+  );
+  if (phase3DropoffStops.length > 0) {
+    phase3DropoffStops[0].isFirstDropoffH = true;
+  }
+
+  const pricePerSeat = Number(t.pricePerSeat || 150000);
+  const distKm = Number(t.routeDetail?.totalDistanceKm || 0);
+  const durMin = Number(t.routeDetail?.totalDurationMin || 0);
+
+  const hours = Math.floor(durMin / 60);
+  const mins = durMin % 60;
+  const durationLabel =
+    durMin > 0
+      ? hours > 0
+        ? `${hours}h${mins > 0 ? ` ${mins}p` : ''}`
+        : `${mins}p`
+      : '2h 30p';
+
+  const distanceLabel = distKm > 0 ? `${Math.round(distKm)} km` : '135 km';
+  const currentEarnings = activeBookedSeats * pricePerSeat;
+  const potentialEarnings =
+    activeBookedSeats > 0 ? currentEarnings : totalSeats * pricePerSeat;
+
+  return {
+    id: String(t.id),
+    origin: t.originAddress,
+    destination: t.destinationAddress,
+    originDetail: t.originAddress,
+    destinationDetail: t.destinationAddress,
+    departureTime: formatVNDateTime(t.departureTime),
+    departureTimeIso: t.departureTime,
+    targetArrivalTime: t.targetArrivalTime
+      ? formatVNDateTime(t.targetArrivalTime)
+      : t.estimatedArrival
+      ? formatVNDateTime(t.estimatedArrival)
+      : undefined,
+    targetArrivalTimeIso: t.targetArrivalTime || t.estimatedArrival || undefined,
+    estimatedArrival: t.estimatedArrival ? formatVNDateTime(t.estimatedArrival) : undefined,
+    estimatedArrivalIso: t.estimatedArrival || undefined,
+    estimatedDuration: durationLabel,
+    distance: distanceLabel,
+    pricePerSeat,
+    totalSeats,
+    bookedSeats: activeBookedSeats,
+    availableSeats,
+    status: uiStatus,
+    rawStatus: t.status || 'OPEN_FOR_BOOKING',
+    isFrozen: Boolean(t.isFrozen),
+    optimizationMode: t.optimizationMode || 'BALANCED',
+    pickupTimeLimitMin: Number(t.pickupTimeLimitMin || 20),
+    dropoffTimeLimitMin: Number(t.dropoffTimeLimitMin || 20),
+    passengers,
+    routeStops,
+    earnings: currentEarnings,
+    estimatedEarnings: potentialEarnings,
+    notes: t.driverNote || undefined,
+    createdAt: t.createdAt || t.departureTime,
+    vehicleLabel: t.vehicle
+      ? `${t.vehicle.brand} ${t.vehicle.model} • ${t.vehicle.licensePlate}`
+      : undefined,
+  };
+}
+
 export async function getDriverTrips(filter?: TripStatus): Promise<DriverTrip[]> {
   const res = await api.get('/trips/my-trips');
   const rawTrips: any[] = Array.isArray(res.data?.data)
@@ -397,85 +719,219 @@ export async function getDriverTrips(filter?: TripStatus): Promise<DriverTrip[]>
     ? res.data
     : [];
 
-  const mapped: DriverTrip[] = rawTrips.map((t: any) => {
-    const uiStatus = mapBackendTripStatus(t.status);
-    const bookings: any[] = Array.isArray(t.bookings) ? t.bookings : [];
-
-    const passengers: TripPassenger[] = bookings
-      .filter((b: any) => b.status !== 'CANCELLED')
-      .map((b: any) => {
-        const passengerName =
-          b.passenger?.fullname || `Hành khách #${b.passengerId || b.id}`;
-        const pickup = b.pickupAddress || t.originAddress;
-        return {
-          id: String(b.id),
-          name: passengerName,
-          fullname: passengerName,
-          phone: b.passenger?.account?.phone || '0901234567',
-          seats: Number(b.passengerCount || 1),
-          pickupPoint: pickup,
-          pickupLocation: pickup,
-          status: b.status === 'PENDING' ? 'PENDING' : 'CONFIRMED',
-          avatar: b.passenger?.avatarUrl || undefined,
-        };
-      });
-
-    const activeBookedSeats = passengers.reduce((sum, p) => sum + p.seats, 0);
-
-    const totalSeats = Number(
-      t.seatsOffered ||
-        Number(t.availableSeats || 0) + activeBookedSeats ||
-        t.vehicle?.seatCapacity ||
-        6,
-    );
-
-    const pricePerSeat = Number(t.pricePerSeat || 150000);
-    const distKm = Number(t.routeDetail?.totalDistanceKm || 0);
-    const durMin = Number(t.routeDetail?.totalDurationMin || 0);
-
-    const hours = Math.floor(durMin / 60);
-    const mins = durMin % 60;
-    const durationLabel =
-      durMin > 0
-        ? hours > 0
-          ? `${hours}h${mins > 0 ? ` ${mins}p` : ''}`
-          : `${mins}p`
-        : '2h 30p';
-
-    const distanceLabel = distKm > 0 ? `${Math.round(distKm)} km` : '135 km';
-    const currentEarnings = activeBookedSeats * pricePerSeat;
-    const potentialEarnings =
-      activeBookedSeats > 0 ? currentEarnings : totalSeats * pricePerSeat;
-
-    return {
-      id: String(t.id),
-      origin: t.originAddress,
-      destination: t.destinationAddress,
-      originDetail: t.originAddress,
-      destinationDetail: t.destinationAddress,
-      departureTime: formatVNDateTime(t.departureTime),
-      departureTimeIso: t.departureTime,
-      estimatedDuration: durationLabel,
-      distance: distanceLabel,
-      pricePerSeat,
-      totalSeats,
-      bookedSeats: activeBookedSeats,
-      status: uiStatus,
-      passengers,
-      earnings: currentEarnings,
-      estimatedEarnings: potentialEarnings,
-      notes: t.driverNote || undefined,
-      createdAt: t.createdAt || t.departureTime,
-      vehicleLabel: t.vehicle
-        ? `${t.vehicle.brand} ${t.vehicle.model} • ${t.vehicle.licensePlate}`
-        : undefined,
-    };
-  });
+  const mapped: DriverTrip[] = rawTrips.map(mapRawTripToDriverTrip);
 
   if (filter) {
     return mapped.filter((t) => t.status === filter);
   }
   return mapped;
+}
+
+export async function getDriverTripDetail(tripId: string | number): Promise<DriverTrip> {
+  try {
+    const res = await api.get(`/trips/${tripId}/for-driver`);
+    const raw = res.data?.data ?? res.data;
+    return mapRawTripToDriverTrip(raw);
+  } catch (err) {
+    const all = await getDriverTrips();
+    const found = all.find((t) => String(t.id) === String(tripId));
+    if (!found) {
+      throw err;
+    }
+    return found;
+  }
+}
+
+export async function freezeDriverTrip(tripId: string | number): Promise<any> {
+  const res = await api.post(`/trips/${tripId}/freeze`);
+  return res.data?.data ?? res.data;
+}
+
+// ═══════════════════════════════════════════
+// SPRINT 6: REALTIME TRACKING & LEG-BY-LEG CONTROL APIs
+// ═══════════════════════════════════════════
+
+export interface StartTripResponse {
+  tripId: number;
+  status: string;
+  startedAt: string;
+  passengerCount: number;
+  nextLeg?: NextLegDescriptor | null;
+  trip?: any;
+}
+
+export async function startDriverTrip(
+  tripId: string | number,
+  params?: { lat?: number; lng?: number; currentLat?: number; currentLng?: number; bypassChecks?: boolean },
+): Promise<StartTripResponse> {
+  const payload = {
+    ...params,
+    bypassChecks: params?.bypassChecks ?? true,
+  };
+  try {
+    const res = await api.patch(`/v1/trips/${tripId}/start`, payload);
+    return res.data?.data ?? res.data;
+  } catch {
+    const res = await api.post(`/trips/${tripId}/start`, payload);
+    return res.data?.data ?? res.data;
+  }
+}
+
+export interface UpdateStopStatusPayload {
+  status: 'APPROACHING' | 'ARRIVED' | 'COMPLETED' | 'SKIPPED';
+  note?: string;
+  currentLat?: number;
+  currentLng?: number;
+}
+
+export interface UpdateStopStatusResponse {
+  stopId: number;
+  tripId: number;
+  status: 'PENDING' | 'APPROACHING' | 'ARRIVED' | 'COMPLETED' | 'SKIPPED';
+  idempotent?: boolean;
+  actualArrival?: string | null;
+  actualDeparture?: string | null;
+  cascadedStopIds?: number[];
+  nextStop?: {
+    id: number;
+    stopOrder: number;
+    stopType: StopRoleType;
+    address?: string | null;
+    status: string;
+  } | null;
+  nextLeg?: NextLegDescriptor | null;
+}
+
+export async function updateDriverStopStatus(
+  tripId: string | number,
+  stopId: string | number,
+  payload: UpdateStopStatusPayload,
+): Promise<UpdateStopStatusResponse> {
+  try {
+    const res = await api.patch(
+      `/v1/trips/${tripId}/stops/${stopId}/status`,
+      payload,
+    );
+    return res.data?.data ?? res.data;
+  } catch {
+    const res = await api.post(
+      `/trips/${tripId}/stops/${stopId}/status`,
+      payload,
+    );
+    return res.data?.data ?? res.data;
+  }
+}
+
+export interface CompleteTripResponse {
+  tripId: number;
+  status: string;
+  completedAt: string;
+  completedBookingsCount: number;
+  noShowBookingsCount: number;
+  totalEarnings: number;
+}
+
+export async function completeDriverTrip(
+  tripId: string | number,
+): Promise<CompleteTripResponse> {
+  try {
+    const res = await api.patch(`/v1/trips/${tripId}/complete`);
+    return res.data?.data ?? res.data;
+  } catch {
+    const res = await api.post(`/trips/${tripId}/complete`);
+    return res.data?.data ?? res.data;
+  }
+}
+
+export async function resetDriverTripTest(
+  tripId: string | number,
+): Promise<{ message: string; trip: any; nextLeg?: NextLegDescriptor | null }> {
+  const res = await api.post(`/v1/trips/${tripId}/reset-test`);
+  return res.data?.data ?? res.data;
+}
+
+export interface DriverTrackingOverviewResponse {
+  tripId: number;
+  status: string;
+  isFrozen: boolean;
+  startedAt: string | null;
+  completedAt: string | null;
+  currentLocation: {
+    lat: number;
+    lng: number;
+    speed: number;
+    heading: number;
+    updatedAt: string;
+  };
+  currentLeg: NextLegDescriptor | null;
+  routeStops: Array<{
+    id: number;
+    stopOrder: number;
+    stopType: StopRoleType;
+    phase: StopPhaseType;
+    status: 'PENDING' | 'APPROACHING' | 'ARRIVED' | 'COMPLETED' | 'SKIPPED';
+    address: string;
+    lat: number;
+    lng: number;
+    bookingId: number | null;
+    passengerCount: number | null;
+    passengerName: string | null;
+    passengerPhone: string | null;
+    plannedArrival: string | null;
+    actualArrival: string | null;
+    actualDeparture: string | null;
+  }>;
+}
+
+export async function getDriverTrackingOverview(
+  tripId: string | number,
+): Promise<DriverTrackingOverviewResponse> {
+  const res = await api.get(`/v1/trips/${tripId}/tracking-overview`);
+  return res.data?.data ?? res.data;
+}
+
+/**
+ * Giải mã chuỗi Google/VietMap Encoded Polyline (precision 5) sang mảng toạ độ { latitude, longitude }
+ */
+export function decodeEncodedPolyline(
+  encoded?: string | null,
+): Array<{ latitude: number; longitude: number }> {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const points: Array<{ latitude: number; longitude: number }> = [];
+  let index = 0;
+  const len = encoded.length;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < len) {
+    let b: number;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < len);
+    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lat += dlat;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20 && index < len);
+    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lng += dlng;
+
+    points.push({
+      latitude: lat / 1e5,
+      longitude: lng / 1e5,
+    });
+  }
+
+  return points;
 }
 
 export async function getDriverWallet(): Promise<WalletInfo> {

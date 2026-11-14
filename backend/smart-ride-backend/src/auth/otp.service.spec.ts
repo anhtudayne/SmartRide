@@ -10,6 +10,7 @@ const mockRedis = {
   incr: vi.fn(),
   expire: vi.fn(),
   ttl: vi.fn(),
+  on: vi.fn(),
 };
 
 vi.mock('ioredis', () => {

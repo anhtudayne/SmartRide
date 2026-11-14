@@ -82,4 +82,36 @@ describe('MapboxIsochroneService', () => {
     expect(result.type).toBe('FeatureCollection');
     expect(result.features[0].geometry.type).toBe('Polygon');
   });
+
+  it('nên loại bỏ khoảng trắng thừa (trim) ở hai đầu MAPBOX_ACCESS_TOKEN khi khởi tạo và gọi API', async () => {
+    const configWithWhitespace = {
+      get: vi.fn((key: string) => {
+        if (key === 'MAPBOX_ACCESS_TOKEN') return '  pk.token_with_trailing_spaces   \n';
+        return null;
+      }),
+    } as any;
+    const trimmedTokenService = new MapboxIsochroneService(configWithWhitespace);
+
+    const center = { lat: 10.762622, lng: 106.660172 };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          geometry: { type: 'Polygon', coordinates: [[[106.6, 10.7], [106.7, 10.7], [106.7, 10.8], [106.6, 10.7]]] },
+          properties: { contour: 15 },
+        }],
+      }),
+    });
+    global.fetch = fetchMock;
+
+    await trimmedTokenService.getIsochronePolygon(center, 15);
+
+    expect(fetchMock).toHaveBeenCalled();
+    const calledUrl = fetchMock.mock.calls[0][0];
+    // Token must be trimmed without trailing or leading whitespace/newlines
+    expect(calledUrl).toContain('access_token=pk.token_with_trailing_spaces');
+    expect(calledUrl).not.toContain('%20');
+  });
 });

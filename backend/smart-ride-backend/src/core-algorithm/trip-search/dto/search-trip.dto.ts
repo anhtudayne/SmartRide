@@ -94,6 +94,8 @@ export class SearchTripDto {
 
 export interface TripSearchItemDto {
   tripId: number;
+  targetArrivalTime: string; // ISO String mốc T_0 do tài xế công bố
+  finalDestinationAddress?: string;
   driver: {
     id: number;
     name: string;

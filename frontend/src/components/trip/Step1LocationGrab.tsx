@@ -551,6 +551,9 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
 
   // Chuyển sang Bước 2 (Tuyến đường)
   const handleProceedToStep2 = () => {
+    let effectiveOrigin = { ...origin };
+    let effectiveDest = { ...destination };
+
     // Nếu Driver đang ở chế độ bản đồ và tâm marker đã di chuyển mà chưa bấm lưu gợi ý,
     // tự động lấy toạ độ chính xác của tâm marker!
     if (stepMode === 'map' && centerLocation?.lat && centerLocation?.lng) {
@@ -561,20 +564,48 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
         name: centerLocation.address?.split(',')[0] || 'Vị trí đã chọn',
       };
       if (mapAdjustTarget === 'origin') {
+        effectiveOrigin = locData;
         onSelectOrigin(locData);
       } else {
-        onSelectDestination(locData);
+        // Không được ghi đè destination bằng toạ độ của origin nếu vô tình trùng
+        const isSameAsOrigin =
+          Math.abs(locData.lat - effectiveOrigin.lat) < 0.0001 &&
+          Math.abs(locData.lng - effectiveOrigin.lng) < 0.0001;
+        if (!isSameAsOrigin) {
+          effectiveDest = locData;
+          onSelectDestination(locData);
+        }
       }
     }
 
-    if (!origin.lat || !destination.lat) {
+    if (!effectiveOrigin.lat || !effectiveDest.lat) {
       alert('Vui lòng chọn đầy đủ Điểm đi và Điểm đến!');
       return;
     }
-    if (distanceKm < 20) {
-      alert(`Khoảng cách chuyến đi hiện tại là ${distanceKm} km. Chuyến xe ghép liên tỉnh yêu cầu tối thiểu 20 km.`);
+
+    // Kiểm tra hai điểm trùng nhau (hoặc quá gần < 100m)
+    const isSameCoords =
+      Math.abs(effectiveOrigin.lat - effectiveDest.lat) < 0.0001 &&
+      Math.abs(effectiveOrigin.lng - effectiveDest.lng) < 0.0001;
+
+    if (isSameCoords) {
+      alert('Điểm xuất phát và điểm đến không được trùng nhau! Vui lòng chọn điểm đến khác.');
       return;
     }
+
+    // Tính toán khoảng cách tức thì dựa trên trạng thái mới nhất trước khi chuyển bước
+    const freshDistanceKm = calcDistanceKm(
+      effectiveOrigin.lat,
+      effectiveOrigin.lng,
+      effectiveDest.lat,
+      effectiveDest.lng,
+    );
+
+    if (freshDistanceKm < 20) {
+      alert(`Khoảng cách chuyến đi hiện tại là ${freshDistanceKm} km. Chuyến xe ghép liên tỉnh yêu cầu tối thiểu 20 km.`);
+      return;
+    }
+
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     onNext?.();
   };
@@ -828,6 +859,8 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
         name: centerLocation.address?.split(',')[0] || origin.name || 'Điểm đón',
       });
     }
+    // Reset tâm bản đồ để tránh rò rỉ toạ độ điểm đón sang điểm đến
+    setCenterLocation(null);
     setMapAdjustTarget('dest');
     if (destination.lat && destination.lng) {
       mapRef.current?.flyTo([destination.lng, destination.lat], 15, 800);
@@ -837,6 +870,7 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
   // Xử lý quay lại Bước 1: Sửa lại Điểm đón
   const handleBackToPickupStep = () => {
     Haptics.selectionAsync();
+    setCenterLocation(null);
     setMapAdjustTarget('origin');
     if (origin.lat && origin.lng) {
       mapRef.current?.flyTo([origin.lng, origin.lat], 15, 800);

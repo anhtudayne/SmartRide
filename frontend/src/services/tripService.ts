@@ -20,6 +20,7 @@ export interface RouteOption {
   durationSec: number;
   hasToll: boolean;
   hasCongestion: boolean;
+  tollCost?: number;
 }
 
 export interface RouteOptionsRequest {
@@ -52,7 +53,8 @@ export interface CreateTripRequest {
   encodedPolyline: string;
   routeDistanceM: number;
   routeDurationSec: number;
-  departureTime: string;
+  targetArrivalTime?: string; // R1: Target Arrival Time
+  departureTime?: string;    // Calculated initial departure time
   vehicleId: number;
   pickupTimeLimitMin: number;
   dropoffTimeLimitMin: number;
@@ -71,7 +73,9 @@ export interface CreateTripResponse {
   status: string;
   originAddress: string;
   destinationAddress: string;
+  targetArrivalTime?: string;
   departureTime: string;
+  estimatedArrival?: string;
   seatsOffered: number;
   pricePerSeat: number;
   pickupTimeLimitMin: number;
@@ -219,10 +223,32 @@ export const tripService = {
   },
 
   /**
-   * Đặt chỗ trên chuyến (Passenger) — Gọi trực tiếp Backend + PostgreSQL
+   * Đặt chỗ trên chuyến (Passenger) — Gọi trực tiếp BookingEngine (Sprint 4: POST /api/v1/bookings)
+   * Tự động chạy Dynamic Re-optimization (Held-Karp 3 Pha) + 100% AUTO_ACCEPT
    */
   async bookTrip(params: CreateBookingParams): Promise<BookingResponse> {
-    const res = await api.post<any>('/bookings', params);
+    const payload = {
+      tripId: params.tripId,
+      seats: params.passengerCount,
+      passengerCount: params.passengerCount,
+      pickup: {
+        lat: params.pickupLat,
+        lng: params.pickupLng,
+        address: params.pickupAddress,
+      },
+      dropoff: {
+        lat: params.dropoffLat,
+        lng: params.dropoffLng,
+        address: params.dropoffAddress,
+      },
+      pickupAddress: params.pickupAddress,
+      pickupLat: params.pickupLat,
+      pickupLng: params.pickupLng,
+      dropoffAddress: params.dropoffAddress,
+      dropoffLat: params.dropoffLat,
+      dropoffLng: params.dropoffLng,
+    };
+    const res = await api.post<any>('/v1/bookings', payload);
     return res.data?.data ?? res.data;
   },
 
@@ -236,10 +262,10 @@ export const tripService = {
   },
 
   /**
-   * Huỷ đặt chỗ của hành khách
+   * Huỷ đặt chỗ của hành khách + Dynamic Cancellation Re-optimization (Sprint 4: POST /api/v1/bookings/:id/cancel)
    */
   async cancelBooking(bookingId: number, cancellationReason?: string): Promise<any> {
-    const res = await api.post<any>(`/bookings/${bookingId}/cancel`, {
+    const res = await api.post<any>(`/v1/bookings/${bookingId}/cancel`, {
       cancellationReason: cancellationReason || 'Hành khách chủ động huỷ đặt chỗ',
     });
     return res.data?.data ?? res.data;
@@ -260,6 +286,7 @@ export interface SearchTripParams {
   dropoff: { lat: number; lng: number; address?: string };
   date: string; // YYYY-MM-DD
   seats: number;
+  targetArrivalTime?: string; // HH:mm or ISO
   earliestDeparture?: string; // HH:mm
   latestDeparture?: string; // HH:mm
   maxPrice?: number;
@@ -272,6 +299,9 @@ export interface SearchTripParams {
 
 export interface TripSearchItem {
   tripId: number;
+  targetArrivalTime?: string; // ISO string representing T_0
+  finalDestinationAddress?: string;
+  departureTime?: string;     // ISO string
   driver: {
     id: number;
     name: string;

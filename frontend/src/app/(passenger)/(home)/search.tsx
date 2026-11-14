@@ -54,6 +54,7 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { SmartMapView, SmartMapViewRefHandle, MarkerPoint } from '@/components/map/SmartMapView';
+import { CalendarDatePickerModal } from '@/components/common/CalendarDatePickerModal';
 import { geoService, PlaceSuggestion } from '@/services/geoService';
 import { VIETMAP_CONFIG } from '@/constants/config';
 
@@ -174,7 +175,8 @@ export default function SearchScreen() {
     }, durationMs);
   }, []);
 
-  // Quick Date Chips
+  // Quick Date Chips + Calendar Modal state
+  const [isCalendarModalVisible, setIsCalendarModalVisible] = useState(false);
   const dateOptions = useMemo(
     () => [
       { label: 'Hôm nay', date: new Date() },
@@ -1084,15 +1086,45 @@ export default function SearchScreen() {
             </View>
           )}
 
-          {/* ─── Date Selector ─── */}
+          {/* ─── Date Selector (Calendar Input Box + Quick Chips) ─── */}
           <View style={styles.fieldSection}>
             <View style={styles.fieldHeader}>
               <CalendarBlank size={18} color={Colors.neutral[700]} weight="bold" />
               <Text style={styles.fieldTitle}>Ngày khởi hành</Text>
-              <Text style={styles.fieldValueText}>
-                {format(selectedDate, "EEEE, dd 'thg' MM", { locale: vi })}
-              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setIsCalendarModalVisible(true);
+                }}
+                style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4 }}
+              >
+                <Text style={styles.fieldValueText}>
+                  {format(selectedDate, "EEEE, dd 'thg' MM", { locale: vi })}
+                </Text>
+                <CalendarBlank size={14} color={BRAND_COLOR} weight="bold" />
+              </TouchableOpacity>
             </View>
+
+            {/* Ô Text chọn ngày kèm biểu tượng Calendar */}
+            <TouchableOpacity
+              style={styles.dateInputBox}
+              activeOpacity={0.8}
+              onPress={() => {
+                Haptics.selectionAsync();
+                setIsCalendarModalVisible(true);
+              }}
+            >
+              <View style={styles.dateInputTextCol}>
+                <Text style={styles.dateInputLabel}>Ngày đi đã chọn</Text>
+                <Text style={styles.dateInputValue}>
+                  {format(selectedDate, "EEEE, dd/MM/yyyy", { locale: vi })}
+                </Text>
+              </View>
+              <View style={styles.dateInputIconBox}>
+                <CalendarBlank size={20} color={BRAND_COLOR} weight="bold" />
+                <Text style={styles.dateInputIconText}>Chọn lịch</Text>
+              </View>
+            </TouchableOpacity>
 
             <View style={styles.dateChipsRow}>
               {dateOptions.map((opt, idx) => {
@@ -1221,7 +1253,7 @@ export default function SearchScreen() {
               </View>
               <View style={styles.promoContent}>
                 <Text style={styles.promoTitle}>Cam kết đón tận nơi</Text>
-                <Text style={styles.promoSub}>Chốt giờ chính xác trước chuyến 2 tiếng</Text>
+                <Text style={styles.promoSub}>Chốt giờ đón chính xác trước 24 tiếng</Text>
               </View>
             </View>
           </View>
@@ -1229,6 +1261,14 @@ export default function SearchScreen() {
 
         <View style={{ height: 40 }} />
       </ScrollView>
+
+      {/* Modal chọn ngày trên Lịch (Calendar) */}
+      <CalendarDatePickerModal
+        visible={isCalendarModalVisible}
+        selectedDate={selectedDate}
+        onSelectDate={(newDate) => setSelectedDate(newDate)}
+        onClose={() => setIsCalendarModalVisible(false)}
+      />
     </View>
   );
 }
@@ -1534,6 +1574,47 @@ const styles = StyleSheet.create({
     fontSize: FontSize.caption,
     color: BRAND_COLOR,
     marginLeft: 'auto',
+  },
+  dateInputBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAF9',
+    borderWidth: 1.5,
+    borderColor: '#D1FAE5',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 10,
+  },
+  dateInputTextCol: {
+    flex: 1,
+  },
+  dateInputLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: Colors.neutral[500],
+  },
+  dateInputValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+    color: Colors.neutral[900],
+    textTransform: 'capitalize',
+    marginTop: 2,
+  },
+  dateInputIconBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#E6F9F2',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  dateInputIconText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#008055',
   },
   seatsSubtitle: {
     fontFamily: FontFamily.regular,

@@ -19,6 +19,7 @@ import {
   Star,
   Gear,
   XCircle,
+  ShieldCheck,
 } from 'phosphor-react-native';
 import Animated, { FadeInRight } from 'react-native-reanimated';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
@@ -40,6 +41,11 @@ const TYPE_CONFIG: Record<
     icon: XCircle,
     color: Colors.error.dark,
     bg: Colors.error.light,
+  },
+  TRIP_FROZEN: {
+    icon: ShieldCheck,
+    color: Colors.success.dark,
+    bg: Colors.success.light,
   },
   TRIP_REMINDER: {
     icon: Bell,
@@ -118,7 +124,7 @@ export default function NotificationCard({
           >
             {notification.title}
           </Text>
-          <Text style={styles.body} numberOfLines={2}>
+          <Text style={styles.body} numberOfLines={3}>
             {notification.body}
           </Text>
           <Text style={styles.time}>{formatTimeAgo(notification.createdAt)}</Text>

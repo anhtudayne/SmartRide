@@ -58,6 +58,7 @@ import { vi } from 'date-fns/locale';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
+import { CalendarDatePickerModal } from '@/components/common/CalendarDatePickerModal';
 import {
   tripService,
   TripSearchItem,
@@ -111,6 +112,7 @@ export default function SearchResultsScreen() {
   // Sorting & Filtering State
   const [sortBy, setSortBy] = useState<SortOption>('BEST_MATCH');
   const [isFilterModalVisible, setIsFilterModalVisible] = useState<boolean>(false);
+  const [isCalendarPickerVisible, setIsCalendarPickerVisible] = useState<boolean>(false);
   const [filterDoorToDoorOnly, setFilterDoorToDoorOnly] = useState<boolean>(false);
   const [filterTimeWindow, setFilterTimeWindow] = useState<'ALL' | 'EARLY' | 'DAY' | 'EVENING'>('ALL');
   const [filterMaxPrice, setFilterMaxPrice] = useState<number | null>(null);
@@ -192,20 +194,20 @@ export default function SearchResultsScreen() {
       list = list.filter((t) => t.pickup.mode === 'DOOR_TO_DOOR' || t.badges.includes('DOOR_TO_DOOR'));
     }
 
-    // Filter time window
+    // Filter time window theo Target Arrival Time T_0 (Giờ đến đích cam kết)
     if (filterTimeWindow === 'EARLY') {
       list = list.filter((t) => {
-        const hour = new Date(t.pickup.eta).getHours();
+        const hour = new Date(t.targetArrivalTime || t.dropoff.eta).getHours();
         return hour >= 4 && hour < 8;
       });
     } else if (filterTimeWindow === 'DAY') {
       list = list.filter((t) => {
-        const hour = new Date(t.pickup.eta).getHours();
+        const hour = new Date(t.targetArrivalTime || t.dropoff.eta).getHours();
         return hour >= 8 && hour < 14;
       });
     } else if (filterTimeWindow === 'EVENING') {
       list = list.filter((t) => {
-        const hour = new Date(t.pickup.eta).getHours();
+        const hour = new Date(t.targetArrivalTime || t.dropoff.eta).getHours();
         return hour >= 14 && hour < 22;
       });
     }
@@ -219,9 +221,11 @@ export default function SearchResultsScreen() {
     if (sortBy === 'BEST_MATCH') {
       list.sort((a, b) => b.matchScore - a.matchScore);
     } else if (sortBy === 'EARLIEST') {
-      list.sort(
-        (a, b) => new Date(a.pickup.eta).getTime() - new Date(b.pickup.eta).getTime()
-      );
+      list.sort((a, b) => {
+        const timeA = new Date(a.targetArrivalTime || a.dropoff.eta).getTime();
+        const timeB = new Date(b.targetArrivalTime || b.dropoff.eta).getTime();
+        return timeA - timeB;
+      });
     } else if (sortBy === 'CHEAPEST') {
       list.sort((a, b) => a.pricePerSeat - b.pricePerSeat);
     }
@@ -372,9 +376,7 @@ export default function SearchResultsScreen() {
             style={styles.calendarPickerBtn}
             onPress={() => {
               Haptics.selectionAsync();
-              // Toggle tomorrow
-              const nextDay = format(addDays(parseISO(selectedDate), 1), 'yyyy-MM-dd');
-              setSelectedDate(nextDay);
+              setIsCalendarPickerVisible(true);
             }}
           >
             <Calendar size={20} color="#FFFFFF" weight="fill" />
@@ -599,6 +601,32 @@ export default function SearchResultsScreen() {
                   </View>
                 )}
 
+                {/* Hero Target Arrival Time Section (R2) */}
+                <View style={styles.targetArrivalHeroBox}>
+                  <View style={styles.targetArrivalLeft}>
+                    <View style={styles.arrivalBadgeRow}>
+                      <CheckCircle size={14} color="#008055" weight="fill" />
+                      <Text style={styles.arrivalBadgeLabel}>GIỜ ĐẾN ĐÍCH CAM KẾT</Text>
+                    </View>
+                    <Text style={styles.targetArrivalTimeMain}>
+                      {formatTime(item.targetArrivalTime || item.dropoff.eta)}
+                    </Text>
+                    <Text style={styles.targetArrivalSub} numberOfLines={1}>
+                      Đích: {(item.finalDestinationAddress || item.dropoff?.address || '').split(',')[0]}
+                    </Text>
+                  </View>
+
+                  <View style={styles.flexiblePickupRight}>
+                    <View style={styles.flexPickupTag}>
+                      <Clock size={12} color="#1565C0" weight="bold" />
+                      <Text style={styles.flexPickupTagText}>Đón linh hoạt theo lộ trình</Text>
+                    </View>
+                    <Text style={styles.flexPickupNotice}>
+                      Chốt giờ đón cụ thể trước 24h
+                    </Text>
+                  </View>
+                </View>
+
                 {/* Main Schedule & Price Section */}
                 <View style={styles.scheduleRow}>
                   {/* Pickup Side */}
@@ -615,7 +643,7 @@ export default function SearchResultsScreen() {
                   {/* Route Duration Indicator */}
                   <View style={styles.durationBlock}>
                     <Text style={styles.durationText}>
-                      {Math.floor(item.inVehicleMin / 60)}h{item.inVehicleMin % 60}m
+                      {Math.floor(item.inVehicleMin / 60)}h{String(item.inVehicleMin % 60).padStart(2, '0')}m
                     </Text>
                     <View style={styles.durationLine}>
                       <View style={styles.durationDotLeft} />
@@ -797,6 +825,24 @@ export default function SearchResultsScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Calendar Date Picker Modal */}
+      <CalendarDatePickerModal
+        visible={isCalendarPickerVisible}
+        selectedDate={(() => {
+          try {
+            const d = parseISO(selectedDate);
+            return isNaN(d.getTime()) ? new Date() : d;
+          } catch {
+            return new Date();
+          }
+        })()}
+        onSelectDate={(newDate) => {
+          const formatted = format(newDate, 'yyyy-MM-dd');
+          setSelectedDate(formatted);
+        }}
+        onClose={() => setIsCalendarPickerVisible(false)}
+      />
     </View>
   );
 }
@@ -1078,6 +1124,67 @@ const styles = StyleSheet.create({
   badgeText: {
     fontFamily: FontFamily.semiBold,
     fontSize: 10,
+  },
+  targetArrivalHeroBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#DCFCE7',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: Spacing.sm,
+  },
+  targetArrivalLeft: {
+    flex: 1,
+  },
+  arrivalBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 2,
+  },
+  arrivalBadgeLabel: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: '#008055',
+    letterSpacing: 0.5,
+  },
+  targetArrivalTimeMain: {
+    fontFamily: FontFamily.bold,
+    fontSize: 24,
+    color: Colors.neutral[900],
+  },
+  targetArrivalSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.caption,
+    color: Colors.neutral[600],
+    marginTop: 1,
+  },
+  flexiblePickupRight: {
+    alignItems: 'flex-end',
+  },
+  flexPickupTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#E3F2FD',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  flexPickupTagText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+    color: '#1565C0',
+  },
+  flexPickupNotice: {
+    fontFamily: FontFamily.regular,
+    fontSize: 9,
+    color: Colors.neutral[500],
+    marginTop: 4,
   },
   scheduleRow: {
     flexDirection: 'row',

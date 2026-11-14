@@ -33,6 +33,9 @@ export class VietMapRoutingProvider implements RoutingProvider {
         durationSec: 0,
         distanceM: 0,
         legs: [],
+        hasToll: false,
+        hasCongestion: false,
+        tollCost: 0,
       };
     }
 
@@ -60,22 +63,78 @@ export class VietMapRoutingProvider implements RoutingProvider {
         throw new Error('VietMap Route không tìm thấy đường đi');
       }
 
-      const path = data.paths[0];
-      const durationSec = Math.round((path.time || 0) / 1000);
-      const distanceM = Math.round(path.distance || 0);
+      // Chọn tuyến đường nhanh nhất (thời gian di chuyển ngắn nhất) trong danh sách data.paths
+      const path = data.paths.reduce((fastest: any, p: any) => {
+        const fastestTime =
+          fastest.duration !== undefined
+            ? Number(fastest.duration)
+            : (Number(fastest.time) || Infinity) / 1000;
+        const pTime =
+          p.duration !== undefined
+            ? Number(p.duration)
+            : (Number(p.time) || Infinity) / 1000;
+        return pTime < fastestTime ? p : fastest;
+      }, data.paths[0]);
+
+      const durationSec = Math.round(
+        path.duration !== undefined
+          ? Number(path.duration)
+          : (Number(path.time) || 0) / 1000,
+      );
+      const distanceM = Math.round(
+        path.distance !== undefined
+          ? Number(path.distance)
+          : Number(path.distance_meters) || 0,
+      );
 
       const legs = (path.legs || []).map((leg: any) => ({
-        durationSec: Math.round((leg.time || 0) / 1000),
-        distanceM: Math.round(leg.distance || 0),
+        durationSec: Math.round(
+          leg.duration !== undefined
+            ? Number(leg.duration)
+            : (Number(leg.time) || 0) / 1000,
+        ),
+        distanceM: Math.round(
+          leg.distance !== undefined
+            ? Number(leg.distance)
+            : Number(leg.distance_meters) || 0,
+        ),
       }));
+
+      const tollCost = typeof path.toll_cost === 'number' ? path.toll_cost : 0;
+      const hasToll = Boolean(
+        path.has_toll ||
+          tollCost > 0 ||
+          (Array.isArray(path.tolls) && path.tolls.length > 0),
+      );
+
+      const hasCongestion = Boolean(
+        path.has_congestion ||
+          (Array.isArray(path.annotations?.congestion) &&
+            path.annotations.congestion.some(
+              (c: any) =>
+                c === 'heavy' ||
+                c === 'severe' ||
+                c?.value === 'heavy' ||
+                c?.value === 'severe',
+            )) ||
+          (Array.isArray(path.congestion) &&
+            path.congestion.some(
+              (c: any) =>
+                c === 'heavy' ||
+                c === 'severe' ||
+                c?.value === 'heavy' ||
+                c?.value === 'severe',
+            )),
+      );
 
       return {
         polyline: path.points || '',
         durationSec,
         distanceM,
         legs: legs.length > 0 ? legs : [{ durationSec, distanceM }],
-        hasToll: path.has_toll || false,
-        hasCongestion: path.has_congestion || false,
+        hasToll,
+        hasCongestion,
+        tollCost,
       };
     } catch (err: any) {
       this.logger.warn(`VietMap Route v4 error: ${err.message}, attempting v3 fallback`);
@@ -122,19 +181,102 @@ export class VietMapRoutingProvider implements RoutingProvider {
         throw new Error('No path found');
       }
 
-      const durationSec = Math.round((path.time || 0) / 1000);
-      const distanceM = Math.round(path.distance || 0);
+      const durationSec = Math.round(
+        path.duration !== undefined
+          ? Number(path.duration)
+          : (Number(path.time) || 0) / 1000,
+      );
+      const distanceM = Math.round(
+        path.distance !== undefined
+          ? Number(path.distance)
+          : Number(path.distance_meters) || 0,
+      );
 
       return {
         polyline: path.points || '',
         durationSec,
         distanceM,
         legs: [{ durationSec, distanceM }],
+        hasToll: false,
+        hasCongestion: false,
+        tollCost: 0,
       };
     } catch (err: any) {
-      this.logger.error(`VietMap Route fallback failed: ${err.message}`);
-      throw err;
+      this.logger.warn(`VietMap Route fallback failed: ${err.message}, using approximate fallback`);
+      return this.approximateRouteFallback(waypoints);
     }
+  }
+
+  /**
+   * Tính toán tuyến đường nội suy xấp xỉ khi VietMap API ngoại tuyến/mất kết nối
+   */
+  private approximateRouteFallback(waypoints: LatLng[]): RouteResult {
+    let totalDist = 0;
+    const legs: { durationSec: number; distanceM: number }[] = [];
+    const SPEED_MPS = (45 * 1000) / 3600; // 45 km/h
+
+    for (let i = 0; i < waypoints.length - 1; i++) {
+      const dist = this.haversine(waypoints[i], waypoints[i + 1]) * 1.3;
+      const duration = dist / SPEED_MPS;
+      totalDist += dist;
+      legs.push({ durationSec: Math.round(duration), distanceM: Math.round(dist) });
+    }
+
+    const durationSec = Math.round(totalDist / SPEED_MPS);
+    const distanceM = Math.round(totalDist);
+
+    return {
+      polyline: this.encodePolyline(waypoints),
+      durationSec,
+      distanceM,
+      legs: legs.length > 0 ? legs : [{ durationSec, distanceM }],
+      hasToll: false,
+      hasCongestion: false,
+      tollCost: 0,
+    };
+  }
+
+  private haversine(p1: LatLng, p2: LatLng): number {
+    const R = 6371e3;
+    const phi1 = (p1.lat * Math.PI) / 180;
+    const phi2 = (p2.lat * Math.PI) / 180;
+    const dPhi = ((p2.lat - p1.lat) * Math.PI) / 180;
+    const dLam = ((p2.lng - p1.lng) * Math.PI) / 180;
+
+    const a =
+      Math.sin(dPhi / 2) * Math.sin(dPhi / 2) +
+      Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLam / 2) * Math.sin(dLam / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  private encodePolyline(points: LatLng[]): string {
+    let output = '';
+    let prevLat = 0;
+    let prevLng = 0;
+
+    for (const point of points) {
+      const lat = Math.round(point.lat * 1e5);
+      const lng = Math.round(point.lng * 1e5);
+
+      output += this.encodeValue(lat - prevLat);
+      output += this.encodeValue(lng - prevLng);
+
+      prevLat = lat;
+      prevLng = lng;
+    }
+
+    return output;
+  }
+
+  private encodeValue(value: number): string {
+    let v = value < 0 ? ~(value << 1) : value << 1;
+    let encoded = '';
+    while (v >= 0x20) {
+      encoded += String.fromCharCode((0x20 | (v & 0x1f)) + 63);
+      v >>= 5;
+    }
+    encoded += String.fromCharCode(v + 63);
+    return encoded;
   }
 
   /**

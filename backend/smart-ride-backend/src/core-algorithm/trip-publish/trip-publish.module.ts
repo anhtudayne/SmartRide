@@ -5,9 +5,10 @@ import { RouteCalculatorService } from './route-calculator.service.js';
 import { PostgisModule } from '../postgis/postgis.module.js';
 import { RoutingModule } from '../routing/routing.module.js';
 import { SystemConfigModule } from '../system-config/system-config.module.js';
+import { SchedulerModule } from '../scheduler/scheduler.module.js';
 
 @Module({
-  imports: [PostgisModule, RoutingModule, SystemConfigModule],
+  imports: [PostgisModule, RoutingModule, SystemConfigModule, SchedulerModule],
   controllers: [TripPublishController],
   providers: [TripPublishService, RouteCalculatorService],
   exports: [TripPublishService, RouteCalculatorService],

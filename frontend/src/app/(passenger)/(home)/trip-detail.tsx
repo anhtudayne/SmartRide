@@ -41,6 +41,7 @@ import {
   Sparkle,
   ArrowRight,
   House,
+  WarningCircle,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -76,7 +77,12 @@ export default function TripDetailScreen() {
   // Booking state
   const [isBooking, setIsBooking] = useState<boolean>(false);
   const [bookingSuccessModal, setBookingSuccessModal] = useState<boolean>(false);
+  const [bookingConflictModal, setBookingConflictModal] = useState<boolean>(false);
+  const [conflictReasonText, setConflictReasonText] = useState<string>(
+    'Rất tiếc, chuyến này không còn đủ điều kiện đón trả phù hợp với lộ trình của bạn. Vui lòng chọn chuyến khác.',
+  );
   const [bookingId, setBookingId] = useState<string>('SR-8924');
+  const [confirmedPickupWindow, setConfirmedPickupWindow] = useState<string | null>(null);
 
   if (!trip) {
     return (
@@ -116,7 +122,7 @@ export default function TripDetailScreen() {
   const pickupEnd = trip.pickup.etaRange ? formatTime(trip.pickup.etaRange[1]) : pickupTime;
   const totalCost = trip.pricePerSeat * seatsCount;
 
-  // Handle Đặt Ngay
+  // Handle Đặt Ngay -> Gọi POST /api/v1/bookings (Dynamic Re-optimization + 100% AUTO_ACCEPT)
   const handleBookNow = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     setIsBooking(true);
@@ -133,18 +139,49 @@ export default function TripDetailScreen() {
         dropoffLng: trip!.dropoff.lng,
       });
 
-      setBookingId(`SR-${res.id}`);
+      const code =
+        res.bookingCode || `SR-${String(res.bookingId || res.id).padStart(4, '0')}`;
+      setBookingId(code);
+
+      const winStart = res.pickupWindowStart || res.etaPickupRange?.[0];
+      const winEnd = res.pickupWindowEnd || res.etaPickupRange?.[1];
+      if (winStart && winEnd) {
+        setConfirmedPickupWindow(`${formatTime(winStart)} - ${formatTime(winEnd)}`);
+      } else {
+        setConfirmedPickupWindow(`${pickupStart} - ${pickupEnd}`);
+      }
+
       setIsBooking(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setBookingSuccessModal(true);
     } catch (err: any) {
       setIsBooking(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      Toast.show({
-        type: 'error',
-        text1: 'Đặt chuyến thất bại',
-        text2: err?.message || 'Không thể đặt chỗ trên chuyến này. Vui lòng thử lại.',
-      });
+
+      const status = err?.response?.status;
+      const errData = err?.response?.data;
+      const backendMsg =
+        errData?.message ||
+        errData?.error?.message ||
+        err?.message;
+
+      if (status === 409 || status === 400) {
+        setConflictReasonText(
+          typeof backendMsg === 'string' && backendMsg.length > 0
+            ? backendMsg
+            : 'Rất tiếc, chuyến này không còn đủ điều kiện đón trả phù hợp với lộ trình của bạn. Vui lòng chọn chuyến khác.',
+        );
+        setBookingConflictModal(true);
+      } else {
+        Toast.show({
+          type: 'error',
+          text1: 'Đặt chuyến thất bại',
+          text2:
+            typeof backendMsg === 'string'
+              ? backendMsg
+              : 'Không thể đặt chỗ trên chuyến này. Vui lòng thử lại.',
+        });
+      }
     }
   };
 
@@ -227,7 +264,17 @@ export default function TripDetailScreen() {
               <View style={styles.highwayInfo}>
                 <Clock size={14} color={Colors.neutral[500]} weight="bold" />
                 <Text style={styles.highwayText}>
-                  Thời gian trên xe: ~{Math.floor(trip.inVehicleMin / 60)} tiếng {trip.inVehicleMin % 60} phút (Tuyến thẳng cao tốc)
+                  {(() => {
+                    const hours = Math.floor(trip.inVehicleMin / 60);
+                    const mins = trip.inVehicleMin % 60;
+                    const durationText =
+                      mins === 0
+                        ? `~${hours} tiếng`
+                        : hours > 0
+                        ? `~${hours} tiếng ${mins} phút`
+                        : `~${mins} phút`;
+                    return `Thời gian trên xe: ${durationText} (Tuyến thẳng cao tốc)`;
+                  })()}
                 </Text>
               </View>
             </View>
@@ -244,13 +291,13 @@ export default function TripDetailScreen() {
             </View>
           </View>
 
-          {/* 2-Hour Freeze Commitment Alert Box */}
+          {/* 24-Hour Freeze & Target Arrival Guarantee Alert Box (R2/R3) */}
           <View style={styles.freezeNoticeBox}>
             <Info size={18} color="#008055" weight="fill" />
             <View style={styles.freezeNoticeTextWrapper}>
-              <Text style={styles.freezeNoticeTitle}>Cam kết giờ đón chính xác</Text>
+              <Text style={styles.freezeNoticeTitle}>Cam kết giờ đến đích & Chốt lịch trước 24h</Text>
               <Text style={styles.freezeNoticeBody}>
-                Hệ thống sẽ khóa lộ trình và thông báo giờ đón chính xác đến từng phút trước giờ xuất phát 2 tiếng (Freeze Period).
+                Hệ thống bảo đảm giờ đến đích cam kết của tài xế. Khung giờ đón chính xác của bạn sẽ được tự động chốt và thông báo trước chuyến đi 24 giờ (Freeze Period).
               </Text>
             </View>
           </View>
@@ -319,9 +366,9 @@ export default function TripDetailScreen() {
           <View style={styles.policyRow}>
             <CheckCircle size={18} color="#4CAF50" weight="bold" />
             <View style={styles.policyTextWrapper}>
-              <Text style={styles.policyTitle}>Hủy chuyến linh hoạt</Text>
+              <Text style={styles.policyTitle}>Chính sách hoàn hủy minh bạch</Text>
               <Text style={styles.policyDesc}>
-                Hủy miễn phí trước 4 tiếng trước giờ khởi hành.
+                Hoàn 100% khi hủy trước giờ khởi hành trên 2 tiếng; hoàn 50% trong vòng 2 tiếng trước chuyến.
               </Text>
             </View>
           </View>
@@ -387,7 +434,10 @@ export default function TripDetailScreen() {
             style={styles.bookNowGradient}
           >
             {isBooking ? (
-              <ActivityIndicator color="#FFFFFF" />
+              <View style={styles.bookingLoadingRow}>
+                <ActivityIndicator size="small" color="#FFFFFF" />
+                <Text style={styles.bookNowLoadingText}>Đang kiểm tra khả dụng...</Text>
+              </View>
             ) : (
               <>
                 <Text style={styles.bookNowBtnText}>Đặt Ngay</Text>
@@ -413,28 +463,35 @@ export default function TripDetailScreen() {
             </View>
 
             <Text style={styles.successTitle}>Đặt Chuyến Thành Công!</Text>
-            <Text style={styles.bookingCodeText}>Mã đặt chỗ: {bookingId}</Text>
+            <Text style={styles.bookingCodeText}>Mã đặt vé: {bookingId}</Text>
+
+            <View style={styles.etaWindowBanner}>
+              <Clock size={16} color="#008055" weight="bold" />
+              <Text style={styles.etaWindowBannerText}>
+                Khoảng đón dự kiến: {confirmedPickupWindow || `${pickupStart} - ${pickupEnd}`}
+              </Text>
+            </View>
 
             {/* Instructions box */}
             <View style={styles.instructionCard}>
               <View style={styles.instructionStep}>
                 <Text style={styles.stepNum}>1</Text>
                 <Text style={styles.stepText}>
-                  Tài xế <Text style={{ fontWeight: 'bold' }}>{trip.driver.name}</Text> đã nhận thông tin đặt chỗ của bạn.
+                  Vé của bạn đã được <Text style={{ fontWeight: 'bold', color: '#008055' }}>xác nhận tự động (AUTO_ACCEPT)</Text> với tài xế <Text style={{ fontWeight: 'bold' }}>{trip.driver.name}</Text>.
                 </Text>
               </View>
 
               <View style={styles.instructionStep}>
                 <Text style={styles.stepNum}>2</Text>
                 <Text style={styles.stepText}>
-                  <Text style={{ fontWeight: 'bold', color: '#008055' }}>Cam kết 2 tiếng:</Text> Giờ đón chính xác và vị trí xe sẽ được chốt và gửi thông báo trước giờ đi 2 tiếng.
+                  <Text style={{ fontWeight: 'bold', color: '#008055' }}>Cam kết chốt giờ trước 24h:</Text> Hệ thống bảo đảm giờ đến đích cam kết và thông báo khoảng thời gian đón cụ thể vào mục Thông Báo trước chuyến đi 24 tiếng.
                 </Text>
               </View>
 
               <View style={styles.instructionStep}>
                 <Text style={styles.stepNum}>3</Text>
                 <Text style={styles.stepText}>
-                  Bạn có thể theo dõi hành trình và liên hệ tài xế bất kỳ lúc nào tại mục <Text style={{ fontWeight: 'bold' }}>"Chuyến đi"</Text>.
+                  Bạn có thể theo dõi hành trình và liên hệ tài xế bất kỳ lúc nào tại mục <Text style={{ fontWeight: 'bold' }}>"Chuyến Đi Của Tôi"</Text>.
                 </Text>
               </View>
             </View>
@@ -451,7 +508,7 @@ export default function TripDetailScreen() {
                 end={{ x: 1, y: 0 }}
                 style={styles.modalPrimaryGradient}
               >
-                <Text style={styles.modalPrimaryBtnText}>Xem Trong Mục Chuyến Đi</Text>
+                <Text style={styles.modalPrimaryBtnText}>Xem vé tại Chuyến Đi Của Tôi</Text>
               </LinearGradient>
             </TouchableOpacity>
 
@@ -462,6 +519,51 @@ export default function TripDetailScreen() {
             >
               <House size={18} color={Colors.neutral[600]} weight="bold" />
               <Text style={styles.modalSecondaryBtnText}>Về Trang Chủ</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ─── Conflict / 409 TRIP_NOT_FEASIBLE Warning Modal ─── */}
+      <Modal
+        visible={bookingConflictModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBookingConflictModal(false)}
+      >
+        <View style={styles.successModalOverlay}>
+          <View style={styles.successModalCard}>
+            <View style={styles.conflictIconCircle}>
+              <WarningCircle size={54} color="#EF4444" weight="fill" />
+            </View>
+
+            <Text style={styles.successTitle}>Chuyến Không Còn Khả Dụng</Text>
+            <Text style={styles.conflictBodyText}>{conflictReasonText}</Text>
+
+            <TouchableOpacity
+              style={styles.modalPrimaryBtn}
+              onPress={() => {
+                setBookingConflictModal(false);
+                router.back();
+              }}
+              activeOpacity={0.88}
+            >
+              <LinearGradient
+                colors={['#00B37D', '#007A55']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.modalPrimaryGradient}
+              >
+                <Text style={styles.modalPrimaryBtnText}>Quay về danh sách tìm kiếm</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.modalSecondaryBtn}
+              onPress={() => setBookingConflictModal(false)}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.modalSecondaryBtnText}>Đóng</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -899,6 +1001,48 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: FontSize.bodyLg,
     color: '#FFFFFF',
+  },
+  bookingLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bookNowLoadingText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#FFFFFF',
+  },
+  etaWindowBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#E6F9F2',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    marginBottom: Spacing.md,
+  },
+  etaWindowBannerText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodySm,
+    color: '#008055',
+  },
+  conflictIconCircle: {
+    marginBottom: Spacing.sm,
+    backgroundColor: '#FEF2F2',
+    padding: 10,
+    borderRadius: 40,
+  },
+  conflictBodyText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[600],
+    textAlign: 'center',
+    lineHeight: 21,
+    marginTop: Spacing.xs,
+    marginBottom: Spacing.lg,
   },
   successModalOverlay: {
     flex: 1,

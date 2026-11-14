@@ -41,6 +41,10 @@ export class RouteOptionItemDto {
   durationSec: number;
   hasToll: boolean;
   hasCongestion: boolean;
+
+  @IsOptional()
+  @IsNumber()
+  tollCost?: number;
 }
 
 export class RouteOptionsResponseDto {

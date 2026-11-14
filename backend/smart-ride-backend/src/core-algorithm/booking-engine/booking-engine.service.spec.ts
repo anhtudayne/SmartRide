@@ -457,18 +457,49 @@ describe('BookingEngineService (Sprint 4 - Tasks 4.2, 4.3, 4.4)', () => {
   // ──────────── 3. Constraint Violations (C1–C6 -> 409 TRIP_NOT_FEASIBLE) ────────────
 
   describe('Hard Constraints Verification (C1–C6)', () => {
-    it('should throw 409 TRIP_NOT_FEASIBLE when Phase 1 pickup time exceeds H_A budget (C5)', async () => {
-      // Make matrix durations very large (e.g., 4500s = 75m per leg) exceeding H_A budget (45m)
+    it('should allow Phase 1 pickup time to scale flexibly beyond old 45m/2h budget without C5 rejection', async () => {
+      // Make matrix durations 3600s = 60m per leg (exceeding old H_A 45m budget)
       mockMatrixBuilder.buildSquareMatrix.mockImplementation(
         async (coords: any[]) => {
           const n = coords.length;
           const durationsSec = Array.from({ length: n }, (_, i) =>
-            Array.from({ length: n }, (__, j) => (i === j ? 0 : 4500)),
+            Array.from({ length: n }, (__, j) => (i === j ? 0 : 3600)),
           );
           const distancesM = Array.from({ length: n }, (_, i) =>
-            Array.from({ length: n }, (__, j) => (i === j ? 0 : 35000)),
+            Array.from({ length: n }, (__, j) => (i === j ? 0 : 25000)),
           );
           return { durationsSec, distancesM, cacheHitCount: 0, apiFetchCount: 1 };
+        },
+      );
+
+      const res = await service.createBooking(201, {
+        tripId: 10,
+        seats: 1,
+        pickup: { lat: 15.125, lng: 108.795, address: 'Điểm đón xa' },
+        dropoff: { lat: 16.045, lng: 108.205, address: 'Điểm trả ĐN' },
+      });
+
+      expect(res.status).toBe('CONFIRMED');
+      expect(res.reoptimization?.totalDriverDurationSec).toBeGreaterThan(2700);
+    });
+
+    it('should throw 409 TRIP_NOT_FEASIBLE when target arrival time cannot be met (departure pushed into past)', async () => {
+      // Trip with target arrival time where route duration pushes departure into the past
+      const targetArrival = new Date(Date.now() + 30 * 3600 * 1000); // 30h ahead
+      const tripWithTarget = createBaseTrip({
+        targetArrivalTime: targetArrival,
+        departureTime: new Date(targetArrival.getTime() - 2 * 3600 * 1000),
+      });
+      mockPrisma.trip.findUnique.mockResolvedValue(tripWithTarget);
+
+      // Matrix duration of 20 hours per leg, pushing required departure 40h into the past (before now)
+      mockMatrixBuilder.buildSquareMatrix.mockImplementation(
+        async (coords: any[]) => {
+          const n = coords.length;
+          const durationsSec = Array.from({ length: n }, (_, i) =>
+            Array.from({ length: n }, (__, j) => (i === j ? 0 : 72000)),
+          );
+          return { durationsSec, distancesM: [], cacheHitCount: 0, apiFetchCount: 1 };
         },
       );
 
