@@ -13,7 +13,9 @@ src/docs/
 node_modules/
 dist/
 build/
+coverage/
 *.tsbuildinfo
 .env
 .env.local
 .DS_Store
+doc
