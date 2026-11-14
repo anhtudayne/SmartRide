@@ -112,7 +112,7 @@ describe('EtaCalculatorService (Sprint 4 - Task 4.1)', () => {
       );
     });
 
-    it('should compute COMMITTED pickup window [ETA - 5m, ETA + 5m] and promisedPickupTime after Freeze', async () => {
+    it('should compute COMMITTED pickup window [ETA - 10m, ETA + 10m] and promisedPickupTime after Freeze', async () => {
       const departureTime = new Date('2026-11-10T08:00:00.000Z');
       const S = makeStop('S', 'ORIGIN', 'PICKUP_ZONE', undefined, undefined, 0);
       const P1 = makeStop('P_1', 'PICKUP', 'PICKUP_ZONE', 'B_101', undefined, 120);
@@ -133,11 +133,64 @@ describe('EtaCalculatorService (Sprint 4 - Task 4.1)', () => {
       const expectedPickupMs = departureTime.getTime() + 900 * 1000;
       expect(b101!.promisedPickupTime?.getTime()).toBe(expectedPickupMs);
       expect(b101!.pickupWindowStart.getTime()).toBe(
-        expectedPickupMs - 5 * 60 * 1000,
+        expectedPickupMs - 10 * 60 * 1000,
       );
       expect(b101!.pickupWindowEnd.getTime()).toBe(
-        expectedPickupMs + 5 * 60 * 1000,
+        expectedPickupMs + 10 * 60 * 1000,
       );
+    });
+
+    it('should NOT add driver detour buffers (T_A, T_B) to direct passenger in-vehicle duration', async () => {
+      // Direct trip Quảng Ngãi -> Đà Nẵng: 2 hours (7200s) on expressway
+      const departureTime = new Date('2026-11-10T06:00:00.000Z');
+      const S = makeStop('ORIGIN_1', 'ORIGIN', 'PICKUP_ZONE', undefined, undefined, 0);
+      const P1 = makeStop('NEW_PICKUP', 'PICKUP', 'PICKUP_ZONE', 'NEW_BOOKING', undefined, 120);
+      const D1 = makeStop('NEW_DROPOFF', 'DROPOFF', 'DROPOFF_ZONE', 'NEW_BOOKING', undefined, 120);
+      const B = makeStop('DEST_1', 'DESTINATION', 'DROPOFF_ZONE', undefined, undefined, 0);
+
+      const orderedStops = [S, P1, D1, B];
+      // Leg durations: S->P1: 60s, P1->D1 (direct expressway): 7200s (120m), D1->B: 60s
+      const legDurationsSec = [60, 7200, 60];
+
+      const result = await service.propagateEta({
+        orderedStops,
+        departureTime,
+        legDurationsSec,
+        isFrozen: false,
+      });
+
+      const bookingEta = result.bookingEtas.get('NEW_BOOKING');
+      expect(bookingEta).toBeDefined();
+
+      // In-vehicle duration = dropoff arrival - pickup arrival = 120s (pickup service) + 7200s (expressway) = 7320s (~122 min)
+      // Strictly around 2 hours (~122 min), NOT 4 hours (242 min) and NOT inflated by T_A/T_B buffers (15-20 min each)
+      expect(bookingEta!.inVehicleDurationMin).toBeGreaterThanOrEqual(115);
+      expect(bookingEta!.inVehicleDurationMin).toBeLessThanOrEqual(130);
+      expect(bookingEta!.inVehicleDurationMin).toBeLessThan(150); // strictly < 150 min
+    });
+  });
+
+  describe('estimateLegDurationSec (Piecewise Model)', () => {
+    it('should estimate expressway leg (~125km) at 80 km/h with 1.15 detour factor (between 5400s and 7200s, NOT > 14000s)', () => {
+      const from = { lat: 15.12, lng: 108.79 }; // Quảng Ngãi
+      const to = { lat: 16.06, lng: 108.22 }; // Đà Nẵng
+
+      const durationSec = service.estimateLegDurationSec(from, to);
+
+      expect(durationSec).toBeGreaterThanOrEqual(5400); // >= 1.5h
+      expect(durationSec).toBeLessThanOrEqual(7200); // <= 2.0h
+      expect(durationSec).toBeLessThan(150 * 60); // < 150 min
+      expect(durationSec).not.toBeGreaterThan(14000); // NOT 4 hours
+    });
+
+    it('should estimate urban leg (<= 15km) at 35 km/h with 1.3 detour factor', () => {
+      const from = { lat: 15.12, lng: 108.79 };
+      const to = { lat: 15.16, lng: 108.81 }; // ~5 km
+
+      const durationSec = service.estimateLegDurationSec(from, to);
+
+      expect(durationSec).toBeGreaterThanOrEqual(60);
+      expect(durationSec).toBeLessThan(900); // < 15 min
     });
   });
 });

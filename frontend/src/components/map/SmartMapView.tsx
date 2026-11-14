@@ -64,6 +64,78 @@ export interface SmartMapViewRefHandle {
   fitBounds: (ne: [number, number], sw: [number, number], padding?: number | number[], duration?: number) => void;
 }
 
+export const EMPTY_FEATURE_COLLECTION: any = {
+  type: 'FeatureCollection',
+  features: [],
+};
+
+/**
+ * Chuẩn hoá an toàn dữ liệu GeoJSON trước khi đưa vào MapLibre ShapeSource
+ * Hỗ trợ FeatureCollection, Feature, Polygon, MultiPolygon và fallback về EMPTY_FEATURE_COLLECTION.
+ * Giúp chống lỗi nil view crash trên React Native Fabric (iOS & Android).
+ */
+export function sanitizeGeoJson(raw: any): any {
+  if (!raw || typeof raw !== 'object') {
+    return EMPTY_FEATURE_COLLECTION;
+  }
+
+  // Trường hợp 1: Đã là FeatureCollection
+  if (raw.type === 'FeatureCollection') {
+    if (Array.isArray(raw.features) && raw.features.length > 0) {
+      const validFeatures = raw.features.filter(
+        (f: any) =>
+          f &&
+          f.type === 'Feature' &&
+          f.geometry &&
+          (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon') &&
+          Array.isArray(f.geometry.coordinates) &&
+          f.geometry.coordinates.length > 0,
+      );
+      if (validFeatures.length > 0) {
+        return {
+          type: 'FeatureCollection',
+          features: validFeatures,
+        };
+      }
+    }
+    return EMPTY_FEATURE_COLLECTION;
+  }
+
+  // Trường hợp 2: Đơn lẻ là Feature
+  if (
+    raw.type === 'Feature' &&
+    raw.geometry &&
+    (raw.geometry.type === 'Polygon' || raw.geometry.type === 'MultiPolygon') &&
+    Array.isArray(raw.geometry.coordinates) &&
+    raw.geometry.coordinates.length > 0
+  ) {
+    return {
+      type: 'FeatureCollection',
+      features: [raw],
+    };
+  }
+
+  // Trường hợp 3: Đơn lẻ là Geometry (Polygon hoặc MultiPolygon)
+  if (
+    (raw.type === 'Polygon' || raw.type === 'MultiPolygon') &&
+    Array.isArray(raw.coordinates) &&
+    raw.coordinates.length > 0
+  ) {
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: raw,
+        },
+      ],
+    };
+  }
+
+  return EMPTY_FEATURE_COLLECTION;
+}
+
 export const SmartMapView = forwardRef<SmartMapViewRefHandle, SmartMapViewProps>(
   (
     {
@@ -206,6 +278,25 @@ export const SmartMapView = forwardRef<SmartMapViewRefHandle, SmartMapViewProps>
         })),
     };
 
+    // Chuẩn bị GeoJSON Polygon Đón/Trả cố định (ShapeSource tĩnh chống crash Fabric RCTLegacyViewManagerInteropComponentView)
+    const pickupPoly = polygons.find((p) => p.id === 'pickup_zone') || polygons[0];
+    const dropoffPoly =
+      polygons.find((p) => p.id === 'dropoff_zone') ||
+      (polygons.length > 1 && polygons[0]?.id !== 'dropoff_zone' ? polygons[1] : undefined);
+
+    const pickupPolygonShape = sanitizeGeoJson(pickupPoly?.geoJson);
+    const dropoffPolygonShape = sanitizeGeoJson(dropoffPoly?.geoJson);
+
+    const pickupFillColor = pickupPoly?.fillColor || '#00C853';
+    const pickupFillOpacity = pickupPoly?.fillOpacity ?? 0.22;
+    const pickupStrokeColor = pickupPoly?.strokeColor || pickupPoly?.fillColor || '#00C853';
+    const pickupStrokeWidth = pickupPoly?.strokeWidth ?? 2;
+
+    const dropoffFillColor = dropoffPoly?.fillColor || '#FF3B30';
+    const dropoffFillOpacity = dropoffPoly?.fillOpacity ?? 0.22;
+    const dropoffStrokeColor = dropoffPoly?.strokeColor || dropoffPoly?.fillColor || '#FF3B30';
+    const dropoffStrokeWidth = dropoffPoly?.strokeWidth ?? 2;
+
     return (
       <View style={[styles.container, style]}>
         <MapView
@@ -237,32 +328,41 @@ export const SmartMapView = forwardRef<SmartMapViewRefHandle, SmartMapViewProps>
             />
           </ShapeSource>
 
-          {/* Vẽ Polygons (ví dụ vùng Isochrone Đón/Trả) */}
-          {polygons.map((poly) => {
-            if (!poly.geoJson) return null;
-            const shape =
-              poly.geoJson.type === 'FeatureCollection' || poly.geoJson.type === 'Feature'
-                ? poly.geoJson
-                : { type: 'Feature', geometry: poly.geoJson, properties: {} };
-            return (
-              <ShapeSource key={poly.id} id={`shape_${poly.id}`} shape={shape}>
-                <FillLayer
-                  id={`fill_${poly.id}`}
-                  style={{
-                    fillColor: poly.fillColor || '#00C853',
-                    fillOpacity: poly.fillOpacity ?? 0.25,
-                  }}
-                />
-                <LineLayer
-                  id={`line_${poly.id}`}
-                  style={{
-                    lineColor: poly.strokeColor || poly.fillColor || '#00C853',
-                    lineWidth: poly.strokeWidth ?? 2,
-                  }}
-                />
-              </ShapeSource>
-            );
-          })}
+          {/* Vùng Polygon Đón (Pickup Zone) — ShapeSource cố định chống crash Fabric */}
+          <ShapeSource id="smartRidePickupPolygonSource" shape={pickupPolygonShape}>
+            <FillLayer
+              id="smartRidePickupPolygonFill"
+              style={{
+                fillColor: pickupFillColor,
+                fillOpacity: pickupFillOpacity,
+              }}
+            />
+            <LineLayer
+              id="smartRidePickupPolygonLine"
+              style={{
+                lineColor: pickupStrokeColor,
+                lineWidth: pickupStrokeWidth,
+              }}
+            />
+          </ShapeSource>
+
+          {/* Vùng Polygon Trả (Dropoff Zone) — ShapeSource cố định chống crash Fabric */}
+          <ShapeSource id="smartRideDropoffPolygonSource" shape={dropoffPolygonShape}>
+            <FillLayer
+              id="smartRideDropoffPolygonFill"
+              style={{
+                fillColor: dropoffFillColor,
+                fillOpacity: dropoffFillOpacity,
+              }}
+            />
+            <LineLayer
+              id="smartRideDropoffPolygonLine"
+              style={{
+                lineColor: dropoffStrokeColor,
+                lineWidth: dropoffStrokeWidth,
+              }}
+            />
+          </ShapeSource>
 
           {/* Render Markers bằng 2 lớp WebGL CircleLayer (viền trắng + chấm màu) siêu mượt và hợp lệ 100% với VietMap GL */}
           <ShapeSource id="smartRideMarkersSource" shape={markersGeoJson}>

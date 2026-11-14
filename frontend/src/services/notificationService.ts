@@ -19,7 +19,7 @@ function mapNotificationType(rawType?: string): NotificationType {
     case 'TRIP_CANCELLED':
       return 'BOOKING_CANCELLED';
     case 'TRIP_FROZEN':
-      return 'TRIP_REMINDER';
+      return 'TRIP_FROZEN';
     case 'DRIVER_ARRIVING':
       return 'DRIVER_ARRIVING';
     case 'TRIP_STARTED':

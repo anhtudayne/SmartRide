@@ -130,12 +130,33 @@ export class WhatifFilterService {
       { lat: dto.pickup.lat, lng: dto.pickup.lng },
       { lat: dto.dropoff.lat, lng: dto.dropoff.lng },
     );
-    // Vận tốc trung bình ~ 40 km/h = 11.1 m/s, hệ số uốn lượn đường bộ 1.3
-    // Đồng bộ với estimateLegDurationSec trong PhaseDecomposerService
-    const directDurationSec = Math.max(
-      300,
-      Math.round((directDistanceM * 1.3) / 11.1),
-    );
+    let directDurationSec: number;
+    if (trip.routeDetail?.totalDurationMin && trip.routeDetail.totalDurationMin > 0) {
+      const baselineDurationSec = trip.routeDetail.totalDurationMin * 60;
+      if (
+        item.pickupFraction !== undefined &&
+        item.dropoffFraction !== undefined &&
+        item.dropoffFraction > item.pickupFraction
+      ) {
+        const deltaF = Math.max(0.01, Math.min(1.0, item.dropoffFraction - item.pickupFraction));
+        directDurationSec = Math.max(300, Math.round(deltaF * baselineDurationSec));
+      } else {
+        const totalDistM = (trip.routeDetail.totalDistanceKm || 0) * 1000;
+        if (totalDistM > 0) {
+          const ratio = Math.min(1.0, directDistanceM / totalDistM);
+          directDurationSec = Math.max(300, Math.round(ratio * baselineDurationSec));
+        } else {
+          directDurationSec = Math.max(300, baselineDurationSec);
+        }
+      }
+    } else {
+      // Piecewise fallback: nội đô (<= 15km @ 35 km/h, 9.72 m/s, detour 1.3) vs cao tốc (> 15km @ 80 km/h, 22.22 m/s, detour 1.15)
+      if (directDistanceM <= 15000) {
+        directDurationSec = Math.max(60, Math.round((directDistanceM * 1.3) / 9.72));
+      } else {
+        directDurationSec = Math.max(300, Math.round((directDistanceM * 1.15) / 22.22));
+      }
+    }
 
     // 4. Tạo 2 điểm dừng mới cho khách đang tìm kiếm
     // LƯU Ý QUAN TRỌNG:
@@ -233,6 +254,79 @@ export class WhatifFilterService {
       new Date(trip.departureTime).getTime() / 1000,
     );
 
+    const p1StopIndexMap = new Map<string, number>();
+    p1StopIndexMap.set(originStop.id, 0);
+    decomposed.phase1Pickups.forEach((p, idx) =>
+      p1StopIndexMap.set(p.id, idx + 1),
+    );
+    p1StopIndexMap.set(exitStop.id, decomposed.phase1Pickups.length + 1);
+
+    const p3StopIndexMap = new Map<string, number>();
+    p3StopIndexMap.set(entryStop.id, 0);
+    decomposed.phase3Dropoffs.forEach((d, idx) =>
+      p3StopIndexMap.set(d.id, idx + 1),
+    );
+    p3StopIndexMap.set(destinationStop.id, decomposed.phase3Dropoffs.length + 1);
+
+    const baselineDurationSec =
+      (trip.routeDetail?.totalDurationMin || 120) * 60;
+
+    const getFraction = (s: Stop, defaultFraction: number): number => {
+      if (s.routePosition !== undefined && s.routePosition !== null) {
+        return Math.max(0, Math.min(1, s.routePosition / 100000));
+      }
+      if (s.id === 'NEW_PICKUP' && item.pickupFraction !== undefined && item.pickupFraction !== null) {
+        return Math.max(0, Math.min(1, item.pickupFraction));
+      }
+      if (s.id === 'NEW_DROPOFF' && item.dropoffFraction !== undefined && item.dropoffFraction !== null) {
+        return Math.max(0, Math.min(1, item.dropoffFraction));
+      }
+      if (s.id.startsWith('ORIGIN') || s.type === 'ORIGIN' || s.phase === 'PICKUP_ZONE') {
+        return 0;
+      }
+      if (s.id.startsWith('DEST') || s.type === 'DESTINATION' || s.phase === 'DROPOFF_ZONE') {
+        return 1;
+      }
+      return defaultFraction;
+    };
+
+    const getPhysicalLegDurationSec = (from: Stop, to: Stop): number => {
+      // (a) Chặng trong Pha 1 (từ p1Matrix)
+      if (p1StopIndexMap.has(from.id) && p1StopIndexMap.has(to.id)) {
+        const u = p1StopIndexMap.get(from.id)!;
+        const v = p1StopIndexMap.get(to.id)!;
+        const mSec = p1MatrixRes.durationsSec?.[u]?.[v];
+        if (mSec !== undefined && mSec >= 0) return mSec;
+      }
+
+      // (b) Chặng trong Pha 3 (từ p3Matrix)
+      if (p3StopIndexMap.has(from.id) && p3StopIndexMap.has(to.id)) {
+        const u = p3StopIndexMap.get(from.id)!;
+        const v = p3StopIndexMap.get(to.id)!;
+        const mSec = p3MatrixRes.durationsSec?.[u]?.[v];
+        if (mSec !== undefined && mSec >= 0) return mSec;
+      }
+
+      // (c) Chặng hành lang cao tốc G -> (J) -> H
+      const fFrom = getFraction(from, 0);
+      const fTo = getFraction(to, 1);
+      const deltaF = Math.max(0.01, fTo - fFrom);
+
+      if (baselineDurationSec > 0) {
+        return Math.max(300, Math.round(deltaF * baselineDurationSec));
+      }
+
+      const distM = this.haversineDistance(
+        { lat: from.lat, lng: from.lng },
+        { lat: to.lat, lng: to.lng },
+      );
+      if (distM <= 15000) {
+        return Math.max(60, Math.round((distM * 1.3) / 9.72));
+      } else {
+        return Math.max(300, Math.round((distM * 1.15) / 22.22));
+      }
+    };
+
     const routePlan = this.phaseDecomposer.solveAndStitchRoute({
       originStop,
       destinationStop,
@@ -246,23 +340,64 @@ export class WhatifFilterService {
       vehicleCapacity,
       alpha: 0.5,
       startTimeSec: departureTimeSec,
+      getPhysicalLegDurationSec,
     });
 
-    if (!routePlan.feasible) {
+    if (!routePlan.feasible || !routePlan.arrivalsSec || !routePlan.departuresSec) {
       return null;
     }
 
-    // 9. Nghiệm thu 6 ràng buộc cứng C1 - C6
-    const constraintCheck = await this.constraintChecker.checkConstraints({
-      orderedStops: routePlan.orderedStops,
-      vehicleCapacity,
-      isFrozen: trip.isFrozen,
-      arrivalsSec: routePlan.arrivalsSec,
-      departuresSec: routePlan.departuresSec,
-    });
+    // 8b. Backward Scheduling từ Target Arrival Time T_0 (R2)
+    const targetArrivalDate = trip.targetArrivalTime
+      ? new Date(trip.targetArrivalTime)
+      : null;
 
-    if (!constraintCheck.feasible) {
-      return null; // Vi phạm ràng buộc cứng -> Loại
+    let effectiveArrivalsSec = routePlan.arrivalsSec;
+    let effectiveDeparturesSec = routePlan.departuresSec;
+    let backwardDepDate = new Date(trip.departureTime);
+
+    if (targetArrivalDate) {
+      const targetArrivalSec = Math.floor(targetArrivalDate.getTime() / 1000);
+      const totalRouteDurationSec =
+        routePlan.arrivalsSec[routePlan.arrivalsSec.length - 1] - departureTimeSec;
+      const backwardDepSec = targetArrivalSec - totalRouteDurationSec;
+      backwardDepDate = new Date(backwardDepSec * 1000);
+
+      // Nếu giờ xuất phát tính lùi <= thời điểm hiện tại thì chuyến không còn khả thi
+      if (backwardDepDate.getTime() <= Date.now()) {
+        return null;
+      }
+
+      const shiftSec = backwardDepSec - departureTimeSec;
+      effectiveArrivalsSec = routePlan.arrivalsSec.map((sec) => sec + shiftSec);
+      effectiveDeparturesSec = routePlan.departuresSec.map((sec) => sec + shiftSec);
+
+      // 9. Nghiệm thu 6 ràng buộc cứng C1 - C6 + C7 Target Arrival Guarantee
+      const constraintCheck = await this.constraintChecker.checkConstraints({
+        orderedStops: routePlan.orderedStops,
+        vehicleCapacity,
+        isFrozen: trip.isFrozen,
+        arrivalsSec: effectiveArrivalsSec,
+        departuresSec: effectiveDeparturesSec,
+        targetArrivalSec,
+      });
+
+      if (!constraintCheck.feasible) {
+        return null; // Vi phạm ràng buộc cứng -> Loại
+      }
+    } else {
+      // 9. Nghiệm thu 6 ràng buộc cứng C1 - C6 (chuyến cũ không có T_0)
+      const constraintCheck = await this.constraintChecker.checkConstraints({
+        orderedStops: routePlan.orderedStops,
+        vehicleCapacity,
+        isFrozen: trip.isFrozen,
+        arrivalsSec: routePlan.arrivalsSec,
+        departuresSec: routePlan.departuresSec,
+      });
+
+      if (!constraintCheck.feasible) {
+        return null; // Vi phạm ràng buộc cứng -> Loại
+      }
     }
 
     // 10. Tìm vị trí của NEW_PICKUP và NEW_DROPOFF để tính ETA và thời gian trên xe
@@ -273,15 +408,15 @@ export class WhatifFilterService {
       return null;
     }
 
-    // Lấy ETA chuẩn xác trực tiếp từ kết quả arrivalsSec của lộ trình
-    const baseDepMs = new Date(trip.departureTime).getTime();
+    // Lấy ETA chuẩn xác trực tiếp từ kết quả arrivalsSec của lộ trình (đã dịch lùi)
+    const baseDepMs = backwardDepDate.getTime();
     const pickupArrivalMs =
-      routePlan.arrivalsSec && routePlan.arrivalsSec[pickIdx] !== undefined
-        ? routePlan.arrivalsSec[pickIdx] * 1000
+      effectiveArrivalsSec && effectiveArrivalsSec[pickIdx] !== undefined
+        ? effectiveArrivalsSec[pickIdx] * 1000
         : baseDepMs;
     const dropoffArrivalMs =
-      routePlan.arrivalsSec && routePlan.arrivalsSec[dropIdx] !== undefined
-        ? routePlan.arrivalsSec[dropIdx] * 1000
+      effectiveArrivalsSec && effectiveArrivalsSec[dropIdx] !== undefined
+        ? effectiveArrivalsSec[dropIdx] * 1000
         : baseDepMs;
 
     const etaPickup = new Date(pickupArrivalMs);
@@ -315,7 +450,7 @@ export class WhatifFilterService {
       driverRating: 4.8, // Fallback rating nếu chưa có review
       driverCompletedTrips: 15,
       estimatedPickupTime: etaPickup,
-      desiredDepartureTime: new Date(trip.departureTime),
+      desiredDepartureTime: backwardDepDate,
       estimatedArrivalTime: etaDropoff,
       occupiedSeatsAfter: vehicleCapacity - trip.availableSeats + dto.seats,
       vehicleCapacity,

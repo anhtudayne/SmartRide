@@ -7,7 +7,7 @@
  * - useCreateTrip: mutation tạo chuyến
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import {
   tripService,
   RouteOption,
@@ -67,7 +67,9 @@ export function useZonePreview(
     queryKey: lat && lng ? tripKeys.zonePreview(lat, lng, minutes) : ['trips', 'zonePreview', 'disabled'],
     queryFn: () => tripService.getZonePreview(lat!, lng!, minutes, 'car'),
     enabled: lat != null && lng != null && minutes > 0 && (options?.enabled ?? true),
+    placeholderData: keepPreviousData,
     staleTime: 1000 * 60 * 10,
+    retry: 2,
   });
 }
 

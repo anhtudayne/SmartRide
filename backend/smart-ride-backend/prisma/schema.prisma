@@ -410,6 +410,7 @@ model Trip {
   destinationLat      Float            @map("destination_lat")
   destinationLng      Float            @map("destination_lng")
   departureTime       DateTime         @map("departure_time")
+  targetArrivalTime   DateTime?        @map("target_arrival_time")
   estimatedArrival    DateTime?        @map("estimated_arrival")
   availableSeats      Int              @map("available_seats")
   pricePerSeat        Decimal          @map("price_per_seat") @db.Decimal(12, 2)
@@ -428,6 +429,8 @@ model Trip {
   freezeBeforeMin     Int              @default(120) @map("freeze_before_min")
   isFrozen            Boolean          @default(false) @map("is_frozen")
   frozenAt            DateTime?        @map("frozen_at")
+  startedAt           DateTime?        @map("started_at")
+  completedAt         DateTime?        @map("completed_at")
   status              TripStatus       @default(DRAFT)
   driverNote          String?          @map("driver_note")
   createdAt           DateTime         @default(now()) @map("created_at")
@@ -561,12 +564,15 @@ model RouteStop {
   passengerCount   Int?       @map("passenger_count")
   estimatedArrival DateTime?  @map("estimated_arrival")
   actualArrival    DateTime?  @map("actual_arrival")
+  actualDeparture  DateTime?  @map("actual_departure")
   status           StopStatus @default(PENDING)
   createdAt        DateTime   @default(now()) @map("created_at")
 
   trip    Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
   booking Booking? @relation(fields: [bookingId], references: [id])
 
+  @@index([tripId, stopOrder])
+  @@index([tripId, status])
   @@map("route_stops")
 }
 
@@ -582,6 +588,7 @@ model LocationHistory {
 
   trip Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
 
+  @@index([tripId, recordedAt])
   @@map("location_histories")
 }
 

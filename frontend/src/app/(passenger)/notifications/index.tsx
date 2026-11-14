@@ -11,7 +11,9 @@
 
 import React, { useEffect, useCallback } from 'react';
 import { View, Text, FlatList, Pressable, StyleSheet, RefreshControl } from 'react-native';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { CheckCircle } from 'phosphor-react-native';
+import * as Haptics from 'expo-haptics';
 import LottieView from 'lottie-react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -24,6 +26,7 @@ import type { Notification } from '@/types/notification.types';
 
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const {
     notifications,
     unreadCount,
@@ -33,18 +36,37 @@ export default function NotificationsScreen() {
     markAllRead,
   } = useNotificationStore();
 
-  useEffect(() => {
-    fetchNotifications();
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      fetchNotifications();
+    }, [fetchNotifications]),
+  );
 
   const handleNotificationPress = useCallback(
-    (notification: Notification) => {
+    async (notification: Notification) => {
+      Haptics.selectionAsync();
       if (!notification.isRead) {
-        markAsRead(notification.id);
+        await markAsRead(notification.id);
       }
-      // TODO: Navigate based on notification type (Stage 3C/4)
+      if (
+        notification.type === 'TRIP_STARTED' ||
+        notification.type === 'DRIVER_ARRIVING'
+      ) {
+        const refTripId =
+          notification.data?.tripId || notification.data?.referenceId;
+        router.push({
+          pathname: '/(passenger)/trips/live-tracking' as any,
+          params: refTripId ? { tripId: String(refTripId) } : undefined,
+        });
+      } else if (
+        notification.type === 'TRIP_FROZEN' ||
+        notification.type === 'BOOKING_CONFIRMED' ||
+        notification.type === 'TRIP_REMINDER'
+      ) {
+        router.push('/(passenger)/trips' as any);
+      }
     },
-    [markAsRead],
+    [markAsRead, router],
   );
 
   const handleMarkAllRead = useCallback(() => {

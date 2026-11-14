@@ -334,7 +334,17 @@ export class PhaseDecomposerService {
     ];
 
     // 5. Lan truyền thời gian và tính chi phí thực tế toàn tuyến
-    // Mặc định nếu không có getPhysicalLegDurationSec, ta ước lượng thời gian từ kết quả Held-Karp
+    // Mặc định nếu không có getPhysicalLegDurationSec, ta tra cứu từ phase1Matrix, phase3Matrix hoặc estimateLegDurationSec
+    const p1IndexMap = new Map<string, number>();
+    p1IndexMap.set(originStop.id, 0);
+    pickupStops.forEach((s, idx) => p1IndexMap.set(s.id, idx + 1));
+    p1IndexMap.set(exitStop.id, pickupStops.length + 1);
+
+    const p3IndexMap = new Map<string, number>();
+    p3IndexMap.set(entryStop.id, 0);
+    dropoffStops.forEach((s, idx) => p3IndexMap.set(s.id, idx + 1));
+    p3IndexMap.set(destinationStop.id, dropoffStops.length + 1);
+
     let currentTime = startTimeSec;
     let totalDriverDurationSec = 0;
     let totalSeatSeconds = 0;
@@ -351,8 +361,29 @@ export class PhaseDecomposerService {
 
         if (getPhysicalLegDurationSec) {
           legDuration = getPhysicalLegDurationSec(prevStop, currStop);
+        } else if (
+          p1IndexMap.has(prevStop.id) &&
+          p1IndexMap.has(currStop.id)
+        ) {
+          const u = p1IndexMap.get(prevStop.id)!;
+          const v = p1IndexMap.get(currStop.id)!;
+          const matrixSec = phase1Matrix?.[u]?.[v];
+          legDuration =
+            matrixSec !== undefined && matrixSec >= 0
+              ? matrixSec
+              : this.estimateLegDurationSec(prevStop, currStop);
+        } else if (
+          p3IndexMap.has(prevStop.id) &&
+          p3IndexMap.has(currStop.id)
+        ) {
+          const u = p3IndexMap.get(prevStop.id)!;
+          const v = p3IndexMap.get(currStop.id)!;
+          const matrixSec = phase3Matrix?.[u]?.[v];
+          legDuration =
+            matrixSec !== undefined && matrixSec >= 0
+              ? matrixSec
+              : this.estimateLegDurationSec(prevStop, currStop);
         } else {
-          // Ước lượng mặc định từ Euclidean hoặc vận tốc trung bình nếu không truyền hàm
           legDuration = this.estimateLegDurationSec(prevStop, currStop);
         }
 
@@ -390,9 +421,14 @@ export class PhaseDecomposerService {
 
   /**
    * Ước lượng thời gian di chuyển (giây) giữa 2 toạ độ dựa trên khoảng cách Haversine
-   * Vận tốc nội đô: 30 km/h (8.33 m/s), đường cao tốc: 80 km/h (22.2 m/s)
+   * Mô hình phân đoạn (piecewise):
+   * - Nội đô (<= 15 km): 35 km/h (9.72 m/s), hệ số detour 1.3
+   * - Cao tốc / liên tỉnh (> 15 km): 80 km/h (22.22 m/s), hệ số detour 1.15
    */
-  private estimateLegDurationSec(from: Stop, to: Stop): number {
+  public estimateLegDurationSec(
+    from: { lat: number; lng: number },
+    to: { lat: number; lng: number },
+  ): number {
     const lat1 = (from.lat * Math.PI) / 180;
     const lon1 = (from.lng * Math.PI) / 180;
     const lat2 = (to.lat * Math.PI) / 180;
@@ -408,9 +444,16 @@ export class PhaseDecomposerService {
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     const distanceMeters = R * c;
 
-    // Vận tốc trung bình ~ 40 km/h = 11.1 m/s nhân hệ số detour đường xá 1.3
-    const roadDistance = distanceMeters * 1.3;
-    const speedMps = 11.1;
-    return Math.max(60, Math.round(roadDistance / speedMps));
+    if (distanceMeters < 10) return 0;
+
+    if (distanceMeters <= 15000) {
+      // Vận tốc nội đô: 35 km/h = 9.72 m/s, detour 1.3
+      const roadDistance = distanceMeters * 1.3;
+      return Math.max(60, Math.round(roadDistance / 9.72));
+    } else {
+      // Vận tốc cao tốc / liên tỉnh: 80 km/h = 22.22 m/s, detour 1.15
+      const roadDistance = distanceMeters * 1.15;
+      return Math.max(300, Math.round(roadDistance / 22.22));
+    }
   }
 }

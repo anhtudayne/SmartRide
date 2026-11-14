@@ -9,8 +9,10 @@
 
 import { Tabs, usePathname, useSegments } from 'expo-router';
 import CustomTabBar from '@/components/navigation/CustomTabBar';
+import { useNotificationSync } from '@/hooks/useNotificationSync';
 
 export default function PassengerLayout() {
+  useNotificationSync('PASSENGER');
   const segments = useSegments();
   const pathname = usePathname();
   const isSubScreen =

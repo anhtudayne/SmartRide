@@ -12,10 +12,11 @@ export interface ConstraintCheckerInput {
   departuresSec?: number[]; // Thời điểm rời từng điểm dừng (giây từ t0)
   vehicleCapacity: number; // Sức chứa xe Q
   isFrozen?: boolean; // Chuyến đã qua mốc Freeze hay chưa (mặc định false)
-  pickupBudgetSec?: number; // Ngân sách H_A (giây) cho Pha 1
-  dropoffBudgetSec?: number; // Ngân sách H_B (giây) cho Pha 3
+  pickupBudgetSec?: number; // Ngân sách H_A (giây) cho Pha 1 (chỉ áp dụng khi được cung cấp cụ thể)
+  dropoffBudgetSec?: number; // Ngân sách H_B (giây) cho Pha 3 (chỉ áp dụng khi được cung cấp cụ thể)
   rho?: number; // Hệ số detour công bằng (mặc định 1.3)
   sigmaSec?: number; // Đệm thời gian detour công bằng (mặc định 900s = 15 phút)
+  targetArrivalSec?: number; // Target Arrival Time T_0 (giây epoch) bảo đảm T_final <= T_0
 }
 
 @Injectable()
@@ -45,10 +46,10 @@ export class ConstraintCheckerService {
     const rho = input.rho ?? (await this.getConfigNumber('RHO', this.DEFAULT_RHO));
     const sigmaMin = await this.getConfigNumber('SIGMA', this.DEFAULT_SIGMA_SEC / 60);
     const sigmaSec = input.sigmaSec ?? sigmaMin * 60;
-    const hAMin = await this.getConfigNumber('H_A_MIN', this.DEFAULT_H_A_SEC / 60);
-    const pickupBudgetSec = input.pickupBudgetSec ?? hAMin * 60;
-    const hBMin = await this.getConfigNumber('H_B_DEFAULT', this.DEFAULT_H_B_SEC / 60);
-    const dropoffBudgetSec = input.dropoffBudgetSec ?? hBMin * 60;
+    // R2: Loại bỏ hoàn toàn ràng buộc trần 2 tiếng cố định (45-120 phút).
+    // Chỉ kiểm tra khi có ngân sách cụ thể được truyền vào (ví dụ kiểm thử chỉ định riêng)
+    const pickupBudgetSec = input.pickupBudgetSec;
+    const dropoffBudgetSec = input.dropoffBudgetSec;
 
     const { orderedStops, vehicleCapacity, isFrozen = false } = input;
 
@@ -83,15 +84,23 @@ export class ConstraintCheckerService {
         violations,
       );
 
-      // C5: Phase Budget - Thời lượng Pha đón <= H_A, Pha trả <= H_B
-      this.checkPhaseBudgets(
-        orderedStops,
-        input.arrivalsSec,
-        input.departuresSec,
-        pickupBudgetSec,
-        dropoffBudgetSec,
-        violations,
-      );
+      // C5: Phase Budget - Thời lượng Pha đón <= H_A, Pha trả <= H_B (chỉ khi có yêu cầu cụ thể)
+      if (pickupBudgetSec !== undefined || dropoffBudgetSec !== undefined) {
+        this.checkPhaseBudgets(
+          orderedStops,
+          input.arrivalsSec,
+          input.departuresSec,
+          pickupBudgetSec,
+          dropoffBudgetSec,
+          violations,
+        );
+      }
+
+      // C7: Target Arrival Guarantee - Bảo đảm giờ đến đích T_final <= T_0
+      if (input.targetArrivalSec !== undefined && input.arrivalsSec.length > 0) {
+        const finalArrivalSec = input.arrivalsSec[input.arrivalsSec.length - 1];
+        this.checkTargetArrival(finalArrivalSec, input.targetArrivalSec, violations);
+      }
     }
 
     return {
@@ -294,15 +303,21 @@ export class ConstraintCheckerService {
 
   /**
    * C5: Phase Budget (T_1 <= H_A, T_3 <= H_B)
+   * R2: Loại bỏ hoàn toàn ràng buộc trần 2 tiếng cố định; chỉ kiểm tra khi có ngân sách cụ thể.
+   * Nếu pickupBudgetSec hoặc dropoffBudgetSec là undefined, các pha đón/trả co giãn linh hoạt theo địa lý.
    */
-  private checkPhaseBudgets(
+  public checkPhaseBudgets(
     stops: Stop[],
     arrivalsSec: number[],
     departuresSec: number[],
-    pickupBudgetSec: number,
-    dropoffBudgetSec: number,
+    pickupBudgetSec: number | undefined,
+    dropoffBudgetSec: number | undefined,
     violations: ConstraintViolation[],
   ): void {
+    if (pickupBudgetSec === undefined && dropoffBudgetSec === undefined) {
+      return;
+    }
+
     // Tìm các điểm dừng thuộc Pha 1 và Pha 3
     const phase1Indices: number[] = [];
     const phase3Indices: number[] = [];
@@ -316,7 +331,7 @@ export class ConstraintCheckerService {
     });
 
     // Pha 1: từ lúc tài xế xuất phát (index 0) đến lúc đón xong người cuối G
-    if (phase1Indices.length > 0) {
+    if (pickupBudgetSec !== undefined && phase1Indices.length > 0) {
       const startDep = departuresSec[0] || 0;
       const lastPickupIdx = phase1Indices[phase1Indices.length - 1];
       const lastPickupDep = departuresSec[lastPickupIdx];
@@ -336,7 +351,7 @@ export class ConstraintCheckerService {
     }
 
     // Pha 3: từ lúc trả người đầu H đến lúc kết thúc hành trình tại B (last index)
-    if (phase3Indices.length > 0) {
+    if (dropoffBudgetSec !== undefined && phase3Indices.length > 0) {
       const firstDropoffIdx = phase3Indices[0];
       const firstDropoffArr = arrivalsSec[firstDropoffIdx];
       const endArr = arrivalsSec[arrivalsSec.length - 1];
@@ -353,6 +368,26 @@ export class ConstraintCheckerService {
           details: { phase: 'DROPOFF_ZONE' },
         });
       }
+    }
+  }
+
+  /**
+   * C7: Target Arrival Guarantee (T_final <= T_0)
+   * Giờ đến đích cuối cùng không được vượt quá Target Arrival Time của tài xế.
+   * Dung sai tối đa 60 giây do làm tròn giây.
+   */
+  public checkTargetArrival(
+    finalArrivalSec: number,
+    targetArrivalSec: number,
+    violations: ConstraintViolation[],
+  ): void {
+    if (finalArrivalSec > targetArrivalSec + 60) {
+      violations.push({
+        code: 'C7_TARGET_ARRIVAL',
+        message: `Giờ đến đích cuối cùng (${new Date(finalArrivalSec * 1000).toLocaleTimeString('vi-VN')}) vượt quá Target Arrival Time (${new Date(targetArrivalSec * 1000).toLocaleTimeString('vi-VN')})`,
+        actualValue: finalArrivalSec,
+        allowedValue: targetArrivalSec,
+      });
     }
   }
 

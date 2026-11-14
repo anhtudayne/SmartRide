@@ -28,6 +28,7 @@ export interface RouteResult {
   legs: RouteLeg[];
   hasToll?: boolean;
   hasCongestion?: boolean;
+  tollCost?: number;
 }
 
 export interface IsochroneFeature {

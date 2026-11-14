@@ -8,6 +8,7 @@
 export type NotificationType =
   | 'BOOKING_CONFIRMED'
   | 'BOOKING_CANCELLED'
+  | 'TRIP_FROZEN'
   | 'TRIP_REMINDER'
   | 'DRIVER_ARRIVING'
   | 'TRIP_STARTED'

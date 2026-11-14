@@ -82,7 +82,8 @@ export type ConstraintCode =
   | 'C3_TIME_WINDOW'
   | 'C4_DETOUR_FAIRNESS'
   | 'C5_PHASE_BUDGET'
-  | 'C6_LINEAR_ORDER';
+  | 'C6_LINEAR_ORDER'
+  | 'C7_TARGET_ARRIVAL';
 
 export interface ConstraintViolation {
   code: ConstraintCode;

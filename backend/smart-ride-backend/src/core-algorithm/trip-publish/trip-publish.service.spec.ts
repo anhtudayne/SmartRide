@@ -113,6 +113,28 @@ describe('TripPublishService', () => {
       expect(result[0].hasToll).toBe(true);
       expect(mockRouteProvider.route).toHaveBeenCalled();
     });
+
+    it('should throw BadRequestException if origin and destination are identical', async () => {
+      await expect(
+        service.getRouteOptions({
+          originLat: 10.7712,
+          originLng: 106.7231,
+          destinationLat: 10.7712,
+          destinationLng: 106.7231,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should throw BadRequestException if distance between origin and destination is < 100m', async () => {
+      await expect(
+        service.getRouteOptions({
+          originLat: 10.7712,
+          originLng: 106.7231,
+          destinationLat: 10.7715,
+          destinationLng: 106.7233,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('getZonePreview', () => {
@@ -213,6 +235,91 @@ describe('TripPublishService', () => {
           expect.objectContaining({ stopType: 'DESTINATION', phase: 'DROPOFF_ZONE', routePosition: 1 }),
         ]),
       });
+    });
+
+    it('should compute initial departure and save targetArrivalTime when targetArrivalTime is provided (R1)', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.vehicle.findFirst.mockResolvedValue({ id: 10, driverId: 1, isActive: true });
+      mockPrisma.trip.findFirst.mockResolvedValue(null);
+      mockPrisma.trip.create.mockImplementation(({ data }: any) => Promise.resolve({ id: 456, ...data }));
+
+      // Target arrival 48h from now, route duration 7200s (2h)
+      const targetArrivalMs = Date.now() + 48 * 3600 * 1000;
+      const targetArrivalIso = new Date(targetArrivalMs).toISOString();
+      const expectedDepIso = new Date(targetArrivalMs - 7200 * 1000).toISOString();
+
+      const targetDto = {
+        ...validDto,
+        departureTime: undefined,
+        targetArrivalTime: targetArrivalIso,
+        routeDurationSec: 7200,
+      };
+
+      const res = await service.createTrip(1, targetDto);
+
+      expect(res.tripId).toBe(456);
+      expect(res.targetArrivalTime).toBe(targetArrivalIso);
+      expect(res.departureTime).toBe(expectedDepIso);
+
+      // Verify Prisma create called with targetArrivalTime
+      expect(mockPrisma.trip.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          targetArrivalTime: new Date(targetArrivalIso),
+          departureTime: new Date(expectedDepIso),
+          estimatedArrival: new Date(targetArrivalIso),
+        }),
+      });
+
+      // Verify DESTINATION routeStop plannedArrival equals targetArrival
+      expect(mockPrisma.routeStop.createMany).toHaveBeenCalledWith({
+        data: expect.arrayContaining([
+          expect.objectContaining({
+            stopType: 'DESTINATION',
+            plannedArrival: new Date(targetArrivalIso),
+          }),
+        ]),
+      });
+    });
+
+    it('should throw BadRequestException if targetArrivalTime is in the past (R1)', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      const pastTargetDto = {
+        ...validDto,
+        departureTime: undefined,
+        targetArrivalTime: new Date(Date.now() - 3600 * 1000).toISOString(),
+      };
+
+      await expect(service.createTrip(1, pastTargetDto)).rejects.toThrow(
+        'Thời gian đến đích mong muốn phải sau thời điểm hiện tại',
+      );
+    });
+
+    it('should throw BadRequestException if targetArrivalTime minus routeDuration is in the past (R1)', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      // Arrival is in 30 minutes, but route takes 2 hours (departure would be in past)
+      const tightTargetDto = {
+        ...validDto,
+        departureTime: undefined,
+        targetArrivalTime: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        routeDurationSec: 7200,
+      };
+
+      await expect(service.createTrip(1, tightTargetDto)).rejects.toThrow(
+        'Thời gian khởi hành tính toán phải sau thời điểm hiện tại. Vui lòng chọn giờ đến muộn hơn.',
+      );
+    });
+
+    it('should throw BadRequestException if neither targetArrivalTime nor departureTime is provided (R1)', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      const emptyTimeDto = {
+        ...validDto,
+        departureTime: undefined,
+        targetArrivalTime: undefined,
+      };
+
+      await expect(service.createTrip(1, emptyTimeDto)).rejects.toThrow(
+        'Vui lòng nhập thời gian đến đích mong muốn (Target Arrival Time)',
+      );
     });
   });
 });

@@ -7,6 +7,7 @@ import { TripPublishModule } from './trip-publish/trip-publish.module.js';
 import { OptimizationModule } from './optimization/optimization.module.js';
 import { TripSearchModule } from './trip-search/trip-search.module.js';
 import { BookingEngineModule } from './booking-engine/booking-engine.module.js';
+import { SchedulerModule } from './scheduler/scheduler.module.js';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { BookingEngineModule } from './booking-engine/booking-engine.module.js';
     OptimizationModule,
     TripSearchModule,
     BookingEngineModule,
+    SchedulerModule,
   ],
   exports: [
     SystemConfigModule,
@@ -28,6 +30,7 @@ import { BookingEngineModule } from './booking-engine/booking-engine.module.js';
     OptimizationModule,
     TripSearchModule,
     BookingEngineModule,
+    SchedulerModule,
   ],
 })
 export class CoreAlgorithmModule {}

@@ -703,6 +703,8 @@ async function main() {
       entryPointLng: 108.1900,
       allowRoutePickups: true,
       luggagePolicy: LuggagePolicy.ANY,
+      isFrozen: true,
+      frozenAt: new Date(),
       status: TripStatus.PARTIALLY_BOOKED,
       driverNote: 'Đi cao tốc Đà Nẵng - Quảng Ngãi, đón tận nơi TP. Quảng Ngãi, Sơn Tịnh, Tư Nghĩa.',
       routeDetail: {
@@ -977,8 +979,9 @@ async function main() {
       dropoffMode: ServiceMode.DOOR_TO_DOOR,
       estimatedPickupTime: new Date(tomorrow.getTime() + 15 * 60 * 1000),
       estimatedDropoffTime: new Date(tomorrow.getTime() + 130 * 60 * 1000),
+      promisedPickupTime: new Date(tomorrow.getTime() + 15 * 60 * 1000),
       pickupWindowStart: new Date(tomorrow.getTime() + 5 * 60 * 1000),
-      pickupWindowEnd: new Date(tomorrow.getTime() + 30 * 60 * 1000),
+      pickupWindowEnd: new Date(tomorrow.getTime() + 25 * 60 * 1000),
       status: BookingStatus.CONFIRMED,
       bookedAt: new Date(),
     },
@@ -1001,8 +1004,9 @@ async function main() {
       dropoffMode: ServiceMode.DOOR_TO_DOOR,
       estimatedPickupTime: new Date(tomorrow.getTime() + 25 * 60 * 1000),
       estimatedDropoffTime: new Date(tomorrow.getTime() + 140 * 60 * 1000),
+      promisedPickupTime: new Date(tomorrow.getTime() + 25 * 60 * 1000),
       pickupWindowStart: new Date(tomorrow.getTime() + 15 * 60 * 1000),
-      pickupWindowEnd: new Date(tomorrow.getTime() + 40 * 60 * 1000),
+      pickupWindowEnd: new Date(tomorrow.getTime() + 35 * 60 * 1000),
       status: BookingStatus.CONFIRMED,
       bookedAt: new Date(),
     },
@@ -1054,60 +1058,119 @@ async function main() {
     },
   });
 
-  // 8. TẠO CÁC ĐIỂM DỪNG (RouteStop) CHO TRIP 1
+  // 7b. Tạo đầy đủ các điểm dừng PICKUP & DROPOFF (RouteStop 3 pha) cho Trip 1 và Trip 3
   await prisma.routeStop.createMany({
     data: [
+      // Trip 1: Đón khách 1 (Phạm Văn Hùng)
       {
         tripId: trip1.id,
         bookingId: booking1.id,
         stopType: StopType.PICKUP,
         stopOrder: 2,
-        latitude: 15.1500,
-        longitude: 108.7900,
-        address: 'Thị trấn Sơn Tịnh, Quảng Ngãi',
+        latitude: booking1.pickupLat,
+        longitude: booking1.pickupLng,
+        address: booking1.pickupAddress,
         phase: StopPhase.PICKUP_ZONE,
-        passengerCount: 1,
-        plannedArrival: new Date(tomorrow.getTime() + 15 * 60 * 1000),
-        plannedDeparture: new Date(tomorrow.getTime() + 18 * 60 * 1000),
+        passengerCount: booking1.passengerCount,
+        plannedArrival: booking1.promisedPickupTime,
+        plannedDeparture: new Date(booking1.promisedPickupTime.getTime() + 3 * 60 * 1000),
+        estimatedArrival: booking1.estimatedPickupTime,
       },
+      // Trip 1: Đón khách 2 (Nguyễn Thị Mai)
       {
         tripId: trip1.id,
         bookingId: booking2.id,
         stopType: StopType.PICKUP,
         stopOrder: 3,
-        latitude: 15.0800,
-        longitude: 108.7800,
-        address: 'La Hà, Tư Nghĩa, Quảng Ngãi',
+        latitude: booking2.pickupLat,
+        longitude: booking2.pickupLng,
+        address: booking2.pickupAddress,
         phase: StopPhase.PICKUP_ZONE,
-        passengerCount: 1,
-        plannedArrival: new Date(tomorrow.getTime() + 25 * 60 * 1000),
-        plannedDeparture: new Date(tomorrow.getTime() + 28 * 60 * 1000),
+        passengerCount: booking2.passengerCount,
+        plannedArrival: booking2.promisedPickupTime,
+        plannedDeparture: new Date(booking2.promisedPickupTime.getTime() + 3 * 60 * 1000),
+        estimatedArrival: booking2.estimatedPickupTime,
       },
+      // Trip 1: Trả khách 1 (Phạm Văn Hùng)
       {
         tripId: trip1.id,
         bookingId: booking1.id,
         stopType: StopType.DROPOFF,
         stopOrder: 4,
-        latitude: 16.0612,
-        longitude: 108.2215,
-        address: 'Cầu Rồng, Hải Châu, Đà Nẵng',
+        latitude: booking1.dropoffLat,
+        longitude: booking1.dropoffLng,
+        address: booking1.dropoffAddress,
         phase: StopPhase.DROPOFF_ZONE,
-        passengerCount: 1,
-        plannedArrival: new Date(tomorrow.getTime() + 130 * 60 * 1000),
+        passengerCount: booking1.passengerCount,
+        plannedArrival: booking1.estimatedDropoffTime,
+        estimatedArrival: booking1.estimatedDropoffTime,
       },
+      // Trip 1: Trả khách 2 (Nguyễn Thị Mai)
       {
         tripId: trip1.id,
         bookingId: booking2.id,
         stopType: StopType.DROPOFF,
         stopOrder: 5,
-        latitude: 16.0740,
-        longitude: 108.1500,
-        address: 'Đại học Bách Khoa Đà Nẵng',
+        latitude: booking2.dropoffLat,
+        longitude: booking2.dropoffLng,
+        address: booking2.dropoffAddress,
         phase: StopPhase.DROPOFF_ZONE,
-        passengerCount: 1,
-        plannedArrival: new Date(tomorrow.getTime() + 140 * 60 * 1000),
+        passengerCount: booking2.passengerCount,
+        plannedArrival: booking2.estimatedDropoffTime,
+        estimatedArrival: booking2.estimatedDropoffTime,
+      },
+      // Trip 3: Đón khách Nguyễn Văn An
+      {
+        tripId: trip3.id,
+        bookingId: booking4.id,
+        stopType: StopType.PICKUP,
+        stopOrder: 2,
+        latitude: booking4.pickupLat,
+        longitude: booking4.pickupLng,
+        address: booking4.pickupAddress,
+        phase: StopPhase.PICKUP_ZONE,
+        passengerCount: booking4.passengerCount,
+        plannedArrival: booking4.estimatedPickupTime,
+        plannedDeparture: new Date(tomorrow.getTime() + 23 * 60 * 1000),
+        estimatedArrival: booking4.estimatedPickupTime,
+      },
+      // Trip 3: Trả khách Nguyễn Văn An
+      {
+        tripId: trip3.id,
+        bookingId: booking4.id,
+        stopType: StopType.DROPOFF,
+        stopOrder: 3,
+        latitude: booking4.dropoffLat,
+        longitude: booking4.dropoffLng,
+        address: booking4.dropoffAddress,
+        phase: StopPhase.DROPOFF_ZONE,
+        passengerCount: booking4.passengerCount,
+        plannedArrival: booking4.estimatedDropoffTime,
+        estimatedArrival: booking4.estimatedDropoffTime,
       },
     ],
+  });
+
+  // Cập nhật stopOrder chuẩn cho DESTINATION để đảm bảo chuỗi 1..N liên tục (Trip 1 có 6 stops, Trip 3 có 4 stops)
+  await prisma.routeStop.updateMany({
+    where: { tripId: trip1.id, stopType: StopType.DESTINATION },
+    data: { stopOrder: 6 },
+  });
+  await prisma.routeStop.updateMany({
+    where: { tripId: trip3.id, stopType: StopType.DESTINATION },
+    data: { stopOrder: 4 },
+  });
+
+  // 8b. TẠO LỊCH SỬ VỊ TRÍ GPS MẪU (LocationHistory) CHO CHUYẾN HOÀN THÀNH (TRIP 6 - Sprint 6)
+  await prisma.locationHistory.createMany({
+    data: TRAJECTORY_QN_DN.map((pt, idx) => ({
+      tripId: trip6.id,
+      latitude: pt.lat,
+      longitude: pt.lng,
+      speed: idx === 0 || idx === TRAJECTORY_QN_DN.length - 1 ? 0 : 75,
+      heading: 340,
+      recordedAt: new Date(yesterday.getTime() + idx * 10 * 60 * 1000),
+    })),
   });
 
   // 9. TẠO THÔNG BÁO THẬT (Notifications) CHO TÀI XẾ & HÀNH KHÁCH

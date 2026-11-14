@@ -52,6 +52,7 @@ cd /Users/vovantu/HTML_CSS/ReactNative/SmartRide/frontend
 npx expo start -c
 ```
 - Nhấn phím **`i`** để mở iOS Simulator, hoặc **`a`** để mở Android Emulator, hoặc quét mã QR bằng **Expo Go**.
+- **Nếu chạy Development Build trên iPhone thật (Anh Tú SPKT)**: Xem chi tiết hướng dẫn tại file [HUONG_DAN_BUILD_IPHONE.md](file:///Users/vovantu/HTML_CSS/ReactNative/SmartRide/HUONG_DAN_BUILD_IPHONE.md).
 
 ---
 
