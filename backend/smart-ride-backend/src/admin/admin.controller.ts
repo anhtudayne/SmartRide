@@ -142,4 +142,21 @@ export class AdminController {
   uploadImage(@UploadedFile() file: Express.Multer.File) {
     return this.adminService.uploadAdminImage(file);
   }
+
+  @Get('transactions')
+  @ApiOperation({ summary: 'Lấy danh sách lịch sử giao dịch & doanh thu toàn hệ thống' })
+  @ApiResponse({ status: 200, description: 'Danh sách giao dịch tài chính' })
+  getFinancialTransactions(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.adminService.getFinancialTransactions({
+      page: page ? parseInt(page, 10) : 1,
+      limit: limit ? parseInt(limit, 10) : 50,
+      search,
+      status,
+    });
+  }
 }
