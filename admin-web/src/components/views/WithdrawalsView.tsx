@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   RotateCw,
   Search,
@@ -96,17 +96,19 @@ function getBankLogo(bankName?: string, bankBin?: string): string | null {
   return BANK_LOGOS[clean] || BANK_LOGOS[bankName.toLowerCase()] || null;
 }
 
-export const WithdrawalsView: React.FC = () => {
-  const [items, setItems] = useState<WithdrawalItem[]>([]);
-  const [summary, setSummary] = useState<WithdrawalSummary>({
-    pendingCount: 0,
-    pendingAmount: 0,
-    completedCount: 0,
-    completedAmount: 0,
-    rejectedCount: 0,
-    rejectedAmount: 0,
-  });
-  const [isLoading, setIsLoading] = useState(false);
+export interface WithdrawalsViewProps {
+  items: WithdrawalItem[];
+  summary: WithdrawalSummary;
+  isLoading: boolean;
+  onRefresh: () => void;
+}
+
+export const WithdrawalsView: React.FC<WithdrawalsViewProps> = ({
+  items,
+  summary,
+  isLoading,
+  onRefresh,
+}) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED' | 'REJECTED'>('ALL');
 
@@ -148,27 +150,6 @@ export const WithdrawalsView: React.FC = () => {
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
-
-  const loadWithdrawals = async () => {
-    setIsLoading(true);
-    try {
-      const res = await api.get('/admin/withdrawals');
-      if (res.data) {
-        setItems(res.data.items || []);
-        if (res.data.summary) {
-          setSummary(res.data.summary);
-        }
-      }
-    } catch (err) {
-      console.error('Failed to load withdrawals:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadWithdrawals();
-  }, []);
 
   // Filtered items (client-side for real-time responsiveness)
   const filteredItems = items.filter((item) => {
@@ -229,7 +210,7 @@ export const WithdrawalsView: React.FC = () => {
         note: adminNoteInput,
       });
       setConfirmModalItem(null);
-      loadWithdrawals();
+      onRefresh();
     } catch (err: any) {
       alert('Lỗi xác nhận chuyển khoản: ' + (err?.response?.data?.message || err?.message));
     } finally {
@@ -256,7 +237,7 @@ export const WithdrawalsView: React.FC = () => {
         reason: rejectReasonInput.trim(),
       });
       setRejectModalItem(null);
-      loadWithdrawals();
+      onRefresh();
     } catch (err: any) {
       alert('Lỗi từ chối yêu cầu: ' + (err?.response?.data?.message || err?.message));
     } finally {
@@ -279,7 +260,7 @@ export const WithdrawalsView: React.FC = () => {
               variant="secondary"
               size="sm"
               icon={<RotateCw size={13} className={isLoading ? 'spin-anim' : ''} />}
-              onClick={loadWithdrawals}
+              onClick={onRefresh}
               disabled={isLoading}
             >
               Làm mới
@@ -537,7 +518,7 @@ export const WithdrawalsView: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {isLoading ? (
+                {isLoading && items.length === 0 ? (
                   <tr>
                     <td colSpan={7} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>
                       <RotateCw size={24} className="spin-anim" style={{ margin: '0 auto 8px' }} />
