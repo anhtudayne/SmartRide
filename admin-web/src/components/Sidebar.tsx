@@ -1,7 +1,7 @@
 import React from 'react';
-import { FileCheck, Car, Users, LogOut } from 'lucide-react';
+import { FileCheck, Car, Users, LogOut, CreditCard } from 'lucide-react';
 
-export type NavTab = 'verifications' | 'drivers' | 'users';
+export type NavTab = 'verifications' | 'drivers' | 'users' | 'transactions';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -57,6 +57,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="nav-item-left">
             <Users size={16} />
             <span>Người dùng</span>
+          </div>
+        </li>
+
+        <li
+          className={`nav-item ${activeTab === 'transactions' ? 'active' : ''}`}
+          onClick={() => onTabChange('transactions')}
+        >
+          <div className="nav-item-left">
+            <CreditCard size={16} />
+            <span>Giao dịch & Doanh thu</span>
           </div>
         </li>
       </ul>

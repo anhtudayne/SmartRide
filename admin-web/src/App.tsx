@@ -5,6 +5,7 @@ import { LoginView } from './components/LoginView';
 import { VerificationsView } from './components/views/VerificationsView';
 import { DriversView, type DriverAccount } from './components/views/DriversView';
 import { UsersView } from './components/views/UsersView';
+import { TransactionsView, type FinancialTransactionItem, type FinancialSummary } from './components/views/TransactionsView';
 import { InspectionModal } from './components/modals/InspectionModal';
 import { DriverDocsModal } from './components/modals/DriverDocsModal';
 import { TransferModal } from './components/modals/TransferModal';
@@ -20,6 +21,14 @@ export default function App() {
   const [verifications, setVerifications] = useState<any[]>([]);
   const [drivers, setDrivers] = useState<DriverAccount[]>([]);
   const [users, setUsers] = useState<any[]>([]);
+  const [financialSummary, setFinancialSummary] = useState<FinancialSummary>({
+    totalRevenue: 0,
+    totalDriverTopup: 0,
+    paidBookingsCount: 0,
+    totalTransactions: 0,
+  });
+  const [transactions, setTransactions] = useState<FinancialTransactionItem[]>([]);
+  const [isLoadingTransactions, setIsLoadingTransactions] = useState(false);
   const [driverSearch, setDriverSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -53,8 +62,15 @@ export default function App() {
       loadPendingVerifications();
       loadDrivers();
       loadUsers();
+      loadTransactions();
     }
   }, [token]);
+
+  useEffect(() => {
+    if (token && activeTab === 'transactions') {
+      loadTransactions();
+    }
+  }, [activeTab, token]);
 
   // Load image blobs when inspection modal opens
   useEffect(() => {
@@ -125,6 +141,23 @@ export default function App() {
       console.error(err);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const loadTransactions = async () => {
+    setIsLoadingTransactions(true);
+    try {
+      const res = await api.get('/admin/transactions');
+      if (res.data?.summary) {
+        setFinancialSummary(res.data.summary);
+      }
+      if (res.data?.items) {
+        setTransactions(res.data.items);
+      }
+    } catch (err) {
+      console.error('Lỗi tải danh sách giao dịch:', err);
+    } finally {
+      setIsLoadingTransactions(false);
     }
   };
 
@@ -265,6 +298,15 @@ export default function App() {
             onRefresh={() => loadUsers()}
             onOpenOnboard={handleOpenOnboardGeneral}
             onUpgradeUser={handleOpenOnboardForUser}
+          />
+        )}
+
+        {activeTab === 'transactions' && (
+          <TransactionsView
+            summary={financialSummary}
+            items={transactions}
+            isLoading={isLoadingTransactions}
+            onRefresh={loadTransactions}
           />
         )}
       </div>

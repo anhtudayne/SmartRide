@@ -13,20 +13,27 @@
  *   + Nút dẫn trực tiếp tới tab "Chuyến Đi" (/(passenger)/trips)
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  Pressable,
   Image,
   ActivityIndicator,
   Modal,
+  Linking,
+  Alert,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import * as Clipboard from 'expo-clipboard';
+import * as WebBrowser from 'expo-web-browser';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as MediaLibrary from 'expo-media-library/legacy';
 import {
   ArrowLeft,
   ShieldCheck,
@@ -42,6 +49,14 @@ import {
   ArrowRight,
   House,
   WarningCircle,
+  Copy,
+  ArrowSquareOut,
+  X,
+  CreditCard,
+  QrCode,
+  DownloadSimple,
+  DeviceMobile,
+  ArrowUpRight,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -50,8 +65,144 @@ import { vi } from 'date-fns/locale';
 
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing } from '@/constants/spacing';
+import { Spacing, Radius } from '@/constants/spacing';
+import { Shadows } from '@/constants/shadows';
+import { formatCurrency } from '@/utils/formatters';
 import { tripService, TripSearchItem } from '@/services/tripService';
+import { paymentService, type BookingPaymentLinkResponse } from '@/services/paymentService';
+
+interface PaymentAppOption {
+  id: string;
+  name: string;
+  shortName: string;
+  type: 'bank' | 'wallet';
+  appId?: string;
+  scheme?: string;
+  iconUrl: string;
+  color: string;
+  badge?: string;
+}
+
+const PAYMENT_APP_OPTIONS: PaymentAppOption[] = [
+  {
+    id: 'mb',
+    name: 'MB Bank',
+    shortName: 'MB',
+    appId: 'mb',
+    scheme: 'mbmobile://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/mb-android.webp',
+    color: '#002D72',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'vcb',
+    name: 'VCB Digibank',
+    shortName: 'VCB',
+    appId: 'vcb',
+    scheme: 'vcbdigibank://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/vcb-android.webp',
+    color: '#005A36',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'tcb',
+    name: 'Techcombank Mobile',
+    shortName: 'TCB',
+    appId: 'tcb',
+    scheme: 'tcb://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/tcb-android.webp',
+    color: '#D91B24',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'bidv',
+    name: 'BIDV SmartBanking',
+    shortName: 'BIDV',
+    appId: 'bidv',
+    scheme: 'bidvsmartbanking://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/bidv-android.webp',
+    color: '#02533C',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'icb',
+    name: 'VietinBank iPay',
+    shortName: 'Vietin',
+    appId: 'icb',
+    scheme: 'vietinbankipay://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/icb-android.webp',
+    color: '#0065B3',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'acb',
+    name: 'ACB ONE',
+    shortName: 'ACB',
+    appId: 'acb',
+    scheme: 'acbone://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/acb-android.webp',
+    color: '#00529C',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'tpb',
+    name: 'TPBank Mobile',
+    shortName: 'TPBank',
+    appId: 'tpb',
+    scheme: 'tpbank://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/tpb-android.webp',
+    color: '#742D86',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'vpb',
+    name: 'VPBank NEO',
+    shortName: 'VPBank',
+    appId: 'vpb',
+    scheme: 'vpbankneo://',
+    iconUrl: 'https://cdn.vietqr.io/bank-app-icon/vpb-android.webp',
+    color: '#008542',
+    type: 'bank',
+    badge: 'Auto VietQR',
+  },
+  {
+    id: 'momo',
+    name: 'Ví MoMo',
+    shortName: 'MoMo',
+    scheme: 'momo://',
+    iconUrl: 'https://cdn.haitrieu.com/wp-content/uploads/2022/10/Logo-MoMo-Square.png',
+    color: '#A50064',
+    type: 'wallet',
+    badge: 'Ví điện tử',
+  },
+  {
+    id: 'zalopay',
+    name: 'Ví ZaloPay',
+    shortName: 'ZaloPay',
+    scheme: 'zalopay://',
+    iconUrl: 'https://cdn.haitrieu.com/wp-content/uploads/2022/10/Logo-ZaloPay-Square.png',
+    color: '#0068FF',
+    type: 'wallet',
+    badge: 'Ví điện tử',
+  },
+  {
+    id: 'viettelmoney',
+    name: 'Viettel Money',
+    shortName: 'ViettelPay',
+    scheme: 'viettelmoney://',
+    iconUrl: 'https://cdn.haitrieu.com/wp-content/uploads/2022/10/Logo-Viettel-Money.png',
+    color: '#EE0033',
+    type: 'wallet',
+    badge: 'Ví điện tử',
+  },
+];
 
 export default function TripDetailScreen() {
   const router = useRouter();
@@ -83,6 +234,186 @@ export default function TripDetailScreen() {
   );
   const [bookingId, setBookingId] = useState<string>('SR-8924');
   const [confirmedPickupWindow, setConfirmedPickupWindow] = useState<string | null>(null);
+
+  // PayOS VietQR Payment Modal State
+  const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
+  const [paymentData, setPaymentData] = useState<BookingPaymentLinkResponse | null>(null);
+  const [isCheckingPayment, setIsCheckingPayment] = useState<boolean>(false);
+  const [isSavingQR, setIsSavingQR] = useState<boolean>(false);
+  const [showAppChooser, setShowAppChooser] = useState<boolean>(false);
+
+  // Polling PayOS VietQR status every 2.5s while showPaymentModal is open
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval>;
+    if (showPaymentModal && paymentData?.orderCode) {
+      interval = setInterval(async () => {
+        try {
+          const res = await paymentService.checkBookingPaymentStatus(paymentData.orderCode);
+          if (res.status === 'PAID') {
+            clearInterval(interval);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            setShowPaymentModal(false);
+            setPaymentData(null);
+            setBookingSuccessModal(true);
+            Toast.show({
+              type: 'success',
+              text1: 'Thanh toán thành công! 🎉',
+              text2: `Đã xác nhận thanh toán vé ${bookingId} qua VietQR.`,
+              visibilityTime: 4000,
+            });
+          }
+        } catch {
+          // Ignore transient network errors
+        }
+      }, 2500);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [showPaymentModal, paymentData?.orderCode, bookingId]);
+
+  const copyToClipboard = async (text: string, label: string) => {
+    Haptics.selectionAsync();
+    await Clipboard.setStringAsync(text);
+    Toast.show({
+      type: 'success',
+      text1: `Đã sao chép ${label}`,
+      text2: text,
+      visibilityTime: 2000,
+    });
+  };
+
+  const handleSaveQR = async () => {
+    if (!paymentData) return;
+    Haptics.selectionAsync();
+    setIsSavingQR(true);
+    try {
+      const qrUrl =
+        paymentData.qrImageUrl ||
+        `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(
+          paymentData.qrCode || '',
+        )}&size=600x600`;
+
+      const fileUri = `${FileSystem.cacheDirectory}smartride_vietqr_${paymentData.orderCode}.png`;
+      const downloadRes = await FileSystem.downloadAsync(qrUrl, fileUri);
+
+      if (downloadRes.status === 200) {
+        const { status } = await MediaLibrary.requestPermissionsAsync();
+        if (status === 'granted') {
+          await MediaLibrary.saveToLibraryAsync(downloadRes.uri);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          Toast.show({
+            type: 'success',
+            text1: 'Đã lưu mã QR vào Thư viện ảnh! 📸',
+            text2: 'Mở app ngân hàng -> Quét QR -> Chọn ảnh từ thư viện',
+            visibilityTime: 4000,
+          });
+        } else {
+          Toast.show({
+            type: 'error',
+            text1: 'Chưa cấp quyền lưu ảnh',
+            text2: 'Vui lòng cho phép quyền truy cập thư viện để lưu ảnh',
+          });
+        }
+      }
+    } catch (err: any) {
+      console.warn('[SaveQR] Error:', err);
+      Toast.show({
+        type: 'error',
+        text1: 'Lỗi lưu mã QR',
+        text2: err?.message || 'Không thể lưu vào thư viện ảnh',
+      });
+    } finally {
+      setIsSavingQR(false);
+    }
+  };
+
+  const handleOpenBankOrWalletApp = async (app: PaymentAppOption) => {
+    if (!paymentData) return;
+    Haptics.selectionAsync();
+
+    // Tự động sao chép nội dung chuyển khoản vào Clipboard
+    await Clipboard.setStringAsync(paymentData.description);
+    Toast.show({
+      type: 'info',
+      text1: `Đã sao chép nội dung: ${paymentData.description}`,
+      text2: `Đang kết nối tới ${app.name}...`,
+      visibilityTime: 2500,
+    });
+
+    setShowAppChooser(false);
+
+    // 1. Nếu là ngân hàng: Sử dụng Deeplink VietQR chuẩn tự động autofill
+    if (app.type === 'bank' && app.appId) {
+      const vietqrDeeplink = `https://dl.vietqr.io/pay?app=${app.appId}&ba=${paymentData.accountNumber}@${paymentData.bin || '970422'}&am=${paymentData.amount}&tn=${encodeURIComponent(paymentData.description)}&bn=${encodeURIComponent(paymentData.accountName || 'SmartRide')}`;
+      try {
+        await Linking.openURL(vietqrDeeplink);
+        return;
+      } catch (e) {
+        console.warn('[VietQR] Could not open VietQR deeplink:', e);
+      }
+    }
+
+    // 2. Mở theo URL Scheme trực tiếp
+    if (app.scheme) {
+      try {
+        const canOpen = await Linking.canOpenURL(app.scheme);
+        if (canOpen) {
+          await Linking.openURL(app.scheme);
+          return;
+        }
+      } catch (e) {
+        console.warn('[AppChooser] Could not open app scheme:', e);
+      }
+    }
+
+    Alert.alert(
+      'Mở ứng dụng',
+      `Không thể mở trực tiếp ứng dụng ${app.name}. Nội dung chuyển khoản đã được sao chép, bạn hãy mở app thủ công nhé!`,
+      [{ text: 'Đã hiểu' }],
+    );
+  };
+
+  const handleManualCheckPayment = async () => {
+    if (!paymentData?.orderCode) return;
+    setIsCheckingPayment(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      const res = await paymentService.checkBookingPaymentStatus(paymentData.orderCode);
+      if (res.status === 'PAID') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setShowPaymentModal(false);
+        setPaymentData(null);
+        setBookingSuccessModal(true);
+        Toast.show({
+          type: 'success',
+          text1: 'Thanh toán thành công! 🎉',
+          text2: `Đã xác nhận thanh toán vé ${bookingId} qua VietQR.`,
+          visibilityTime: 4000,
+        });
+      } else {
+        Toast.show({
+          type: 'info',
+          text1: 'Đang kiểm tra giao dịch',
+          text2: 'Chưa nhận được giao dịch từ ngân hàng. Vui lòng hoàn tất chuyển khoản và thử lại sau vài giây.',
+        });
+      }
+    } catch (err: any) {
+      Toast.show({
+        type: 'error',
+        text1: 'Lỗi kiểm tra',
+        text2: err?.message || 'Không thể kiểm tra giao dịch',
+      });
+    } finally {
+      setIsCheckingPayment(false);
+    }
+  };
+
+  const handleOpenPayOSBrowser = async () => {
+    if (!paymentData?.checkoutUrl) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    await WebBrowser.openBrowserAsync(paymentData.checkoutUrl);
+  };
 
   if (!trip) {
     return (
@@ -139,8 +470,9 @@ export default function TripDetailScreen() {
         dropoffLng: trip!.dropoff.lng,
       });
 
+      const rawBookingId = res.bookingId || res.id;
       const code =
-        res.bookingCode || `SR-${String(res.bookingId || res.id).padStart(4, '0')}`;
+        res.bookingCode || `SR-${String(rawBookingId).padStart(4, '0')}`;
       setBookingId(code);
 
       const winStart = res.pickupWindowStart || res.etaPickupRange?.[0];
@@ -151,9 +483,27 @@ export default function TripDetailScreen() {
         setConfirmedPickupWindow(`${pickupStart} - ${pickupEnd}`);
       }
 
-      setIsBooking(false);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setBookingSuccessModal(true);
+      // Tạo liên kết thanh toán PayOS VietQR
+      try {
+        const payRes = await paymentService.createBookingPaymentLink(rawBookingId);
+        setPaymentData(payRes);
+        setIsBooking(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setShowPaymentModal(true);
+      } catch (payErr: any) {
+        setIsBooking(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        const errDetail =
+          payErr?.response?.data?.message ||
+          payErr?.message ||
+          'Không thể khởi tạo thanh toán VietQR';
+        Toast.show({
+          type: 'error',
+          text1: 'Lỗi tạo liên kết thanh toán VietQR',
+          text2: typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail),
+          visibilityTime: 5000,
+        });
+      }
     } catch (err: any) {
       setIsBooking(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -448,6 +798,268 @@ export default function TripDetailScreen() {
         </TouchableOpacity>
       </View>
 
+      {/* ─── PayOS VietQR Payment Modal (Exact mirror of Driver Wallet) ─── */}
+      <Modal
+        visible={showPaymentModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowPaymentModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, styles.paymentModalCard]}>
+            <View style={styles.modalHeader}>
+              <View style={styles.payHeaderTitleBox}>
+                <View style={styles.vietqrIconBadge}>
+                  <QrCode size={18} color="#2563EB" weight="bold" />
+                </View>
+                <View>
+                  <Text style={styles.modalTitle}>Thanh toán VietQR</Text>
+                  <Text style={styles.payOrderCodeText}>Đơn hàng #{paymentData?.orderCode}</Text>
+                </View>
+              </View>
+              <Pressable
+                onPress={() => setShowPaymentModal(false)}
+                hitSlop={8}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} />
+              </Pressable>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 480 }}>
+              {/* QR Image Card */}
+              {paymentData && (
+                <View style={styles.qrCodeContainer}>
+                  <Image
+                    source={{
+                      uri:
+                        paymentData.qrImageUrl ||
+                        `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(
+                          paymentData.qrCode || '',
+                        )}&size=350x350`,
+                    }}
+                    style={styles.qrImage}
+                    resizeMode="contain"
+                  />
+                  <Text style={styles.qrScanHint}>
+                    Mở app Ngân hàng bất kỳ để quét mã thanh toán tự động
+                  </Text>
+
+                  {/* Nút lưu mã QR vào thư viện ảnh máy */}
+                  <Pressable
+                    onPress={handleSaveQR}
+                    disabled={isSavingQR}
+                    style={styles.saveQrActionBtn}
+                  >
+                    {isSavingQR ? (
+                      <ActivityIndicator size="small" color="#2563EB" />
+                    ) : (
+                      <View style={styles.btnRowCenter}>
+                        <DownloadSimple size={18} color="#2563EB" weight="bold" />
+                        <Text style={styles.saveQrActionText}>Lưu mã QR vào thư viện ảnh</Text>
+                      </View>
+                    )}
+                  </Pressable>
+                </View>
+              )}
+
+              {/* Status Polling Badge */}
+              <View style={styles.pollingNoticeBox}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.pollingNoticeText}>
+                  Đang chờ bạn chuyển khoản... Hệ thống sẽ tự động xác nhận vé sau 3 - 5 giây.
+                </Text>
+              </View>
+
+              {/* Account Details Box */}
+              {paymentData && (
+                <View style={styles.transferDetailsBox}>
+                  {/* Account Name */}
+                  <View style={styles.transferDetailRow}>
+                    <Text style={styles.detailLabel}>Chủ tài khoản:</Text>
+                    <Text style={styles.detailValueBold}>{paymentData.accountName}</Text>
+                  </View>
+
+                  <View style={styles.dividerThin} />
+
+                  {/* Account Number */}
+                  <View style={styles.transferDetailRow}>
+                    <Text style={styles.detailLabel}>Số tài khoản:</Text>
+                    <View style={styles.copyRow}>
+                      <Text style={[styles.detailValueBold, { color: '#2563EB' }]}>
+                        {paymentData.accountNumber}
+                      </Text>
+                      <Pressable
+                        onPress={() => copyToClipboard(paymentData.accountNumber, 'Số tài khoản')}
+                        style={styles.copyBtn}
+                      >
+                        <Copy size={16} color="#2563EB" weight="bold" />
+                        <Text style={styles.copyBtnText}>Sao chép</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <View style={styles.dividerThin} />
+
+                  {/* Amount */}
+                  <View style={styles.transferDetailRow}>
+                    <Text style={styles.detailLabel}>Số tiền:</Text>
+                    <View style={styles.copyRow}>
+                      <Text style={[styles.detailValueBold, { color: '#008055' }]}>
+                        {paymentData.amount.toLocaleString('vi-VN')} đ
+                      </Text>
+                      <Pressable
+                        onPress={() => copyToClipboard(String(paymentData.amount), 'Số tiền')}
+                        style={styles.copyBtn}
+                      >
+                        <Copy size={16} color="#008055" weight="bold" />
+                        <Text style={[styles.copyBtnText, { color: '#008055' }]}>Sao chép</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <View style={styles.dividerThin} />
+
+                  {/* Content / Description */}
+                  <View style={styles.transferDetailRow}>
+                    <Text style={styles.detailLabel}>Nội dung:</Text>
+                    <View style={styles.copyRow}>
+                      <Text style={[styles.detailValueBold, { color: '#D97706' }]}>
+                        {paymentData.description}
+                      </Text>
+                      <Pressable
+                        onPress={() => copyToClipboard(paymentData.description, 'Nội dung chuyển khoản')}
+                        style={styles.copyBtn}
+                      >
+                        <Copy size={16} color="#D97706" weight="bold" />
+                        <Text style={[styles.copyBtnText, { color: '#D97706' }]}>Sao chép</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              )}
+
+              {/* Action Buttons */}
+              <View style={styles.paymentActionsContainer}>
+                {/* Nút Mở app Ngân hàng / Ví điện tử */}
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setShowAppChooser(true);
+                  }}
+                  style={styles.openBankWalletBtn}
+                >
+                  <DeviceMobile size={18} color="#FFFFFF" weight="bold" />
+                  <Text style={styles.openBankWalletText}>Mở app Ngân hàng / Ví điện tử</Text>
+                </Pressable>
+
+                {paymentData?.checkoutUrl && (
+                  <Pressable
+                    onPress={handleOpenPayOSBrowser}
+                    style={styles.openBrowserBtn}
+                  >
+                    <ArrowSquareOut size={18} color="#2563EB" weight="bold" />
+                    <Text style={styles.openBrowserText}>Mở trang thanh toán PayOS</Text>
+                  </Pressable>
+                )}
+
+                <Pressable
+                  onPress={handleManualCheckPayment}
+                  disabled={isCheckingPayment}
+                  style={[styles.confirmPaidBtn, isCheckingPayment && { opacity: 0.6 }]}
+                >
+                  {isCheckingPayment ? (
+                    <ActivityIndicator color="#FFFFFF" size="small" />
+                  ) : (
+                    <Text style={styles.confirmWithdrawText}>Tôi đã chuyển khoản xong</Text>
+                  )}
+                </Pressable>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ─── App Chooser Modal (Ngân hàng / Ví điện tử) ─── */}
+      <Modal
+        visible={showAppChooser}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowAppChooser(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, styles.appChooserCard]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Chọn ứng dụng thanh toán</Text>
+                <Text style={styles.appChooserSub}>
+                  Hệ thống sẽ tự động điền thông tin hoặc copy nội dung
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => setShowAppChooser(false)}
+                hitSlop={8}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              style={{ maxHeight: 420 }}
+              contentContainerStyle={styles.appGridContainer}
+            >
+              {PAYMENT_APP_OPTIONS.map((app) => (
+                <Pressable
+                  key={app.id}
+                  onPress={() => handleOpenBankOrWalletApp(app)}
+                  style={styles.appItemPressable}
+                >
+                  <View style={styles.appIconContainer}>
+                    <Image
+                      source={{ uri: app.iconUrl }}
+                      style={styles.appRealIcon}
+                      resizeMode="cover"
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <View style={styles.appNameRow}>
+                      <Text style={styles.appNameText}>{app.name}</Text>
+                      {app.badge && (
+                        <View
+                          style={[
+                            styles.appBadgePill,
+                            app.type === 'bank'
+                              ? { backgroundColor: '#E6F9F2' }
+                              : { backgroundColor: '#FDF2F8' },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.appBadgeText,
+                              app.type === 'bank' ? { color: '#008055' } : { color: '#A50064' },
+                            ]}
+                          >
+                            {app.badge}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.appTypeHint}>
+                      {app.type === 'bank'
+                        ? 'Tự động mở và điền thông tin VietQR'
+                        : 'Mở ví và tự động dán nội dung'}
+                    </Text>
+                  </View>
+                  <ArrowUpRight size={16} color={Colors.neutral[400]} />
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
       {/* ─── Success Modal with Navigation to "Chuyến Đi" ─── */}
       <Modal
         visible={bookingSuccessModal}
@@ -465,6 +1077,14 @@ export default function TripDetailScreen() {
             <Text style={styles.successTitle}>Đặt Chuyến Thành Công!</Text>
             <Text style={styles.bookingCodeText}>Mã đặt vé: {bookingId}</Text>
 
+            {/* Paid status badge */}
+            <View style={styles.paidSuccessBadge}>
+              <CheckCircle size={15} color="#008055" weight="fill" />
+              <Text style={styles.paidSuccessBadgeText}>
+                Đã thanh toán {formatCurrency(totalCost)} qua VietQR PayOS
+              </Text>
+            </View>
+
             <View style={styles.etaWindowBanner}>
               <Clock size={16} color="#008055" weight="bold" />
               <Text style={styles.etaWindowBannerText}>
@@ -477,7 +1097,7 @@ export default function TripDetailScreen() {
               <View style={styles.instructionStep}>
                 <Text style={styles.stepNum}>1</Text>
                 <Text style={styles.stepText}>
-                  Vé của bạn đã được <Text style={{ fontWeight: 'bold', color: '#008055' }}>xác nhận tự động (AUTO_ACCEPT)</Text> với tài xế <Text style={{ fontWeight: 'bold' }}>{trip.driver.name}</Text>.
+                  Vé của bạn đã được <Text style={{ fontWeight: 'bold', color: '#008055' }}>thanh toán & xác nhận tự động</Text> với tài xế <Text style={{ fontWeight: 'bold' }}>{trip.driver.name}</Text>. Tiền vé đã được cộng vào ví của tài xế.
                 </Text>
               </View>
 
@@ -1138,5 +1758,293 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.medium,
     fontSize: FontSize.bodySm,
     color: Colors.neutral[600],
+  },
+  // ── PayOS VietQR Payment Modal Styles (Exact mirror of Driver Wallet) ──
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    padding: Spacing.xl,
+  },
+  modalContent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.lg,
+    padding: Spacing.lg,
+    ...Shadows.lg,
+  },
+  paymentModalCard: {
+    maxHeight: '90%',
+    paddingBottom: Spacing.md,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: Spacing.md,
+  },
+  payHeaderTitleBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  vietqrIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: Radius.sm,
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.lg,
+    color: Colors.neutral[900],
+  },
+  payOrderCodeText: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[500],
+    marginTop: 1,
+  },
+  modalCloseBtn: {
+    padding: 4,
+  },
+  qrCodeContainer: {
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    padding: Spacing.md,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    marginTop: Spacing.xs,
+  },
+  qrImage: {
+    width: 240,
+    height: 240,
+  },
+  qrScanHint: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: Colors.neutral[600],
+    marginTop: Spacing.sm,
+    textAlign: 'center',
+  },
+  saveQrActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    marginTop: Spacing.sm,
+    width: '100%',
+  },
+  saveQrActionText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.xs,
+    color: '#2563EB',
+  },
+  btnRowCenter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  pollingNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+    backgroundColor: '#EFF6FF',
+    padding: Spacing.sm,
+    borderRadius: Radius.sm,
+    marginTop: Spacing.sm,
+  },
+  pollingNoticeText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: '#1E40AF',
+    lineHeight: 15,
+  },
+  transferDetailsBox: {
+    backgroundColor: Colors.neutral[50],
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    padding: Spacing.md,
+    marginTop: Spacing.sm,
+  },
+  transferDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  detailLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[600],
+  },
+  detailValueBold: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[900],
+  },
+  copyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.sm,
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: Radius.xs,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+  },
+  copyBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11,
+    color: '#2563EB',
+  },
+  dividerThin: {
+    height: 1,
+    backgroundColor: Colors.neutral[200],
+    marginVertical: 6,
+  },
+  paymentActionsContainer: {
+    marginTop: Spacing.md,
+    gap: Spacing.sm,
+  },
+  openBankWalletBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#008055',
+    height: 46,
+    borderRadius: Radius.md,
+    ...Shadows.sm,
+  },
+  openBankWalletText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: '#FFFFFF',
+  },
+  openBrowserBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    height: 44,
+    borderRadius: Radius.md,
+  },
+  openBrowserText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: '#2563EB',
+  },
+  confirmPaidBtn: {
+    backgroundColor: BRAND_COLOR,
+    height: 46,
+    borderRadius: Radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmWithdrawText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: '#FFFFFF',
+  },
+  appChooserCard: {
+    maxHeight: '85%',
+    paddingBottom: Spacing.md,
+  },
+  appChooserSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  appGridContainer: {
+    gap: Spacing.sm,
+    paddingTop: Spacing.xs,
+  },
+  appItemPressable: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    padding: Spacing.sm,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.neutral[50],
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+  },
+  appIconContainer: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.xs,
+  },
+  appRealIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 10,
+  },
+  appNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  appNameText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[900],
+  },
+  appBadgePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: Radius.full,
+  },
+  appBadgeText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+  },
+  appTypeHint: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  paidSuccessBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#E6F9F2',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radius.chip,
+    marginTop: 4,
+    marginBottom: Spacing.sm,
+  },
+  paidSuccessBadgeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#008055',
   },
 });

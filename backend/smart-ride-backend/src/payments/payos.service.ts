@@ -8,7 +8,12 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PayOS } from '@payos/node';
 import { Redis } from 'ioredis';
-import { TransactionType } from '@prisma/client';
+import {
+  TransactionType,
+  PaymentStatus,
+  BookingStatus,
+  NotificationType,
+} from '@prisma/client';
 
 @Injectable()
 export class PayosService {
@@ -313,6 +318,425 @@ export class PayosService {
   }
 
   /**
+   * Tạo link thanh toán PayOS (VietQR) cho vé đặt chỗ của hành khách
+   */
+  async createBookingPaymentLink(
+    bookingId: number,
+    passengerUserId: number,
+    customReturnUrl?: string,
+    customCancelUrl?: string,
+  ) {
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        payment: true,
+        trip: {
+          include: {
+            driver: {
+              include: { user: true },
+            },
+          },
+        },
+        passenger: true,
+      },
+    });
+
+    if (!booking) {
+      throw new NotFoundException('Không tìm thấy thông tin đặt chỗ');
+    }
+
+    if (booking.passengerId !== passengerUserId) {
+      throw new BadRequestException('Đặt chỗ này không thuộc về tài khoản của bạn');
+    }
+
+    if (booking.payment?.status === PaymentStatus.COMPLETED) {
+      throw new BadRequestException('Chuyến đi này đã được thanh toán thành công');
+    }
+
+    const rawAmount = Math.round(Number(booking.totalPrice));
+    const amount = rawAmount < 2000 ? 2000 : rawAmount; // PayOS yêu cầu tối thiểu 2.000đ
+
+    // Sinh orderCode duy nhất (<= 9007199254740991)
+    const orderCode = Number(
+      Date.now().toString().slice(-6) + Math.floor(Math.random() * 900 + 100).toString(),
+    );
+
+    const returnUrl =
+      customReturnUrl ||
+      this.config.get<string>('PAYOS_RETURN_URL') ||
+      'https://smartride.vn/payment/return';
+    const cancelUrl =
+      customCancelUrl ||
+      this.config.get<string>('PAYOS_CANCEL_URL') ||
+      'https://smartride.vn/payment/cancel';
+
+    // Description giới hạn 25 ký tự không dấu theo chuẩn PayOS
+    const description = `SR B${booking.id} ${orderCode}`.slice(0, 25);
+
+    try {
+      const paymentLink = await this.payos.paymentRequests.create({
+        orderCode,
+        amount,
+        description,
+        cancelUrl,
+        returnUrl,
+        items: [
+          {
+            name: `Ve xe SmartRide #${booking.id}`.slice(0, 50),
+            quantity: booking.passengerCount || 1,
+            price: amount,
+          },
+        ],
+      });
+
+      // Lưu trạng thái vào Redis với TTL 24h
+      try {
+        await this.redis.set(
+          `payos:booking:${orderCode}`,
+          JSON.stringify({
+            bookingId: booking.id,
+            tripId: booking.tripId,
+            driverId: booking.trip.driverId,
+            passengerId: booking.passengerId,
+            amount,
+            orderCode,
+            createdAt: new Date().toISOString(),
+          }),
+          'EX',
+          86400,
+        );
+      } catch (redisErr) {
+        this.logger.warn(`Không thể lưu cache Redis cho booking orderCode ${orderCode}: ${redisErr}`);
+      }
+
+      // Tạo hoặc cập nhật bản ghi Payment trong DB
+      await this.prisma.payment.upsert({
+        where: { bookingId: booking.id },
+        create: {
+          bookingId: booking.id,
+          amount,
+          status: PaymentStatus.PENDING,
+        },
+        update: {
+          amount,
+          status: PaymentStatus.PENDING,
+        },
+      });
+
+      const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(
+        paymentLink.qrCode,
+      )}&size=350x350`;
+
+      return {
+        orderCode: paymentLink.orderCode,
+        bookingId: booking.id,
+        amount: paymentLink.amount,
+        description: paymentLink.description,
+        accountNumber: paymentLink.accountNumber,
+        accountName: paymentLink.accountName,
+        bin: paymentLink.bin,
+        checkoutUrl: paymentLink.checkoutUrl,
+        qrCode: paymentLink.qrCode,
+        qrImageUrl,
+        paymentLinkId: paymentLink.paymentLinkId,
+        status: paymentLink.status,
+      };
+    } catch (err: any) {
+      this.logger.error(`Tạo payment link PayOS cho booking thất bại: ${err?.message || err}`);
+      throw new BadRequestException(
+        err?.message || 'Không thể tạo liên kết thanh toán PayOS cho vé xe. Vui lòng thử lại.',
+      );
+    }
+  }
+
+  /**
+   * Xử lý thanh toán vé xe thành công từ PayOS:
+   * 1. Cập nhật Payment = COMPLETED
+   * 2. Cập nhật Booking = CONFIRMED
+   * 3. Cộng tiền vào ví tài xế
+   * 4. Ghi lịch sử giao dịch WalletTransaction cho tài xế
+   * 5. Gửi thông báo cho hành khách và tài xế
+   */
+  async handleBookingPaymentSuccess(orderCode: number, amountPaid: number, reference?: string) {
+    // 1. Tìm thông tin booking từ Redis hoặc PayOS
+    let bookingId: number | null = null;
+
+    try {
+      const cached = await this.redis.get(`payos:booking:${orderCode}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        bookingId = parsed.bookingId;
+      }
+    } catch (err) {
+      this.logger.warn(`Lỗi đọc Redis cache cho booking orderCode ${orderCode}: ${err}`);
+    }
+
+    if (!bookingId) {
+      try {
+        const paymentInfo: any = await this.payos.paymentRequests.get(orderCode);
+        const desc = paymentInfo?.description || paymentInfo?.transactions?.[0]?.description;
+        if (desc) {
+          // Format description: 'SR B<bookingId> <orderCode>'
+          const parts = desc.trim().split(' ');
+          if (parts.length >= 2 && parts[1].startsWith('B')) {
+            const parsedId = Number(parts[1].slice(1));
+            if (!isNaN(parsedId)) bookingId = parsedId;
+          }
+        }
+      } catch (err) {
+        this.logger.error(`Tra cứu PayOS booking info thất bại cho orderCode ${orderCode}: ${err}`);
+      }
+    }
+
+    if (!bookingId) {
+      throw new NotFoundException(`Không xác định được mã đặt vé cho giao dịch #${orderCode}`);
+    }
+
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        trip: {
+          include: {
+            driver: {
+              include: { wallet: true, user: true },
+            },
+          },
+        },
+        passenger: true,
+        payment: true,
+      },
+    });
+
+    if (!booking) {
+      throw new NotFoundException(`Không tìm thấy đặt vé #${bookingId}`);
+    }
+
+    // Idempotency: Nếu Payment đã COMPLETED thì bỏ qua
+    if (booking.payment?.status === PaymentStatus.COMPLETED) {
+      this.logger.log(`Đặt vé #${bookingId} (Giao dịch #${orderCode}) đã được xử lý thanh toán trước đó.`);
+      return { success: true, booking, alreadyProcessed: true };
+    }
+
+    // 2. Thực hiện transaction ghi nhận thanh toán & cộng tiền vào ví tài xế
+    const result = await this.prisma.$transaction(async (tx) => {
+      // (a) Cập nhật trạng thái Payment
+      const updatedPayment = await tx.payment.upsert({
+        where: { bookingId: booking.id },
+        create: {
+          bookingId: booking.id,
+          amount: amountPaid,
+          status: PaymentStatus.COMPLETED,
+          paidAt: new Date(),
+        },
+        update: {
+          amount: amountPaid,
+          status: PaymentStatus.COMPLETED,
+          paidAt: new Date(),
+        },
+      });
+
+      // (b) Cập nhật trạng thái Booking
+      const updatedBooking = await tx.booking.update({
+        where: { id: booking.id },
+        data: {
+          status: BookingStatus.CONFIRMED,
+          bookedAt: booking.bookedAt || new Date(),
+        },
+      });
+
+      // (c) Đảm bảo ví tài xế tồn tại
+      let driverWallet = booking.trip.driver.wallet;
+      if (!driverWallet) {
+        driverWallet = await tx.driverWallet.create({
+          data: {
+            driverId: booking.trip.driverId,
+            balance: 0,
+            minimumBalance: 50000,
+          },
+        });
+      }
+
+      // (d) Cộng tiền chuyến đi vào ví tài xế
+      const updatedWallet = await tx.driverWallet.update({
+        where: { id: driverWallet.id },
+        data: {
+          balance: { increment: amountPaid },
+        },
+      });
+
+      // (e) Ghi lịch sử giao dịch ví cho tài xế
+      const transaction = await tx.walletTransaction.create({
+        data: {
+          walletId: driverWallet.id,
+          type: TransactionType.TOP_UP,
+          amount: amountPaid,
+          balanceAfter: updatedWallet.balance,
+          description: `Nhận tiền thanh toán vé xe từ ${booking.passenger?.fullname || 'Hành khách'} (Mã vé SR-${String(booking.id).padStart(4, '0')})`,
+          transactionRef: String(orderCode),
+          referenceId: booking.id,
+        },
+      });
+
+      // (f) Gửi thông báo In-app cho 2 bên
+      await tx.notification.createMany({
+        data: [
+          {
+            userId: booking.passengerId,
+            notificationType: NotificationType.BOOKING_CONFIRMED,
+            title: 'Thanh toán vé xe thành công!',
+            body: `Bạn đã thanh toán thành công ${amountPaid.toLocaleString()}đ cho vé xe SR-${String(booking.id).padStart(4, '0')} qua PayOS VietQR.`,
+            referenceId: booking.id,
+          },
+          {
+            userId: booking.trip.driver.userId,
+            notificationType: NotificationType.BOOKING_CONFIRMED,
+            title: 'Cộng tiền vé xe vào ví!',
+            body: `Đã cộng +${amountPaid.toLocaleString()}đ vào ví đối tác từ hành khách ${booking.passenger?.fullname || 'ghép chuyến'} (Vé SR-${String(booking.id).padStart(4, '0')}).`,
+            referenceId: booking.id,
+          },
+        ],
+      });
+
+      return {
+        payment: updatedPayment,
+        booking: updatedBooking,
+        wallet: updatedWallet,
+        transaction,
+      };
+    });
+
+    // Xoá cache Redis
+    try {
+      await this.redis.del(`payos:booking:${orderCode}`);
+    } catch {}
+
+    this.logger.log(
+      `✅ [PAYOS BOOKING SUCCESS] Đã thanh toán +${amountPaid.toLocaleString()}đ cho vé #${booking.id}, cộng ví #${result.wallet.id} của tài xế #${booking.trip.driverId} (OrderCode: ${orderCode})`,
+    );
+
+    return {
+      success: true,
+      ...result,
+      alreadyProcessed: false,
+    };
+  }
+
+  /**
+   * Kiểm tra trạng thái thanh toán vé xe theo orderCode
+   */
+  async checkBookingPaymentStatus(orderCode: number) {
+    // 1. Kiểm tra cache Redis xem bookingId là gì
+    let bookingId: number | null = null;
+    try {
+      const cached = await this.redis.get(`payos:booking:${orderCode}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        bookingId = parsed.bookingId;
+      }
+    } catch {}
+
+    // 2. Nếu có bookingId, kiểm tra xem DB đã ghi COMPLETED chưa
+    if (bookingId) {
+      const payment = await this.prisma.payment.findUnique({
+        where: { bookingId },
+        include: { booking: true },
+      });
+      if (payment && payment.status === PaymentStatus.COMPLETED) {
+        return {
+          status: 'PAID',
+          isProcessed: true,
+          orderCode,
+          amount: Number(payment.amount),
+          bookingId,
+          booking: payment.booking,
+        };
+      }
+    }
+
+    // 3. Tra cứu trực tiếp từ PayOS
+    try {
+      const paymentInfo: any = await this.payos.paymentRequests.get(orderCode);
+
+      if (paymentInfo.status === 'PAID') {
+        const processResult = await this.handleBookingPaymentSuccess(
+          orderCode,
+          paymentInfo.amountPaid || paymentInfo.amount,
+        );
+        return {
+          status: 'PAID',
+          isProcessed: true,
+          orderCode,
+          amount: paymentInfo.amountPaid || paymentInfo.amount,
+          bookingId: processResult.booking?.id || bookingId,
+          booking: processResult.booking,
+        };
+      }
+
+      return {
+        status: paymentInfo.status,
+        isProcessed: false,
+        orderCode,
+        amount: paymentInfo.amount,
+        amountPaid: paymentInfo.amountPaid,
+        bookingId,
+      };
+    } catch (err: any) {
+      this.logger.error(`Lỗi kiểm tra trạng thái PayOS booking orderCode #${orderCode}: ${err?.message}`);
+      throw new BadRequestException('Không thể tra cứu trạng thái thanh toán vé từ PayOS');
+    }
+  }
+
+  /**
+   * Lấy thông tin thanh toán của booking theo bookingId
+   */
+  async getBookingPaymentInfo(bookingId: number) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { bookingId },
+      include: {
+        booking: {
+          include: {
+            passenger: {
+              select: {
+                id: true,
+                fullname: true,
+                account: { select: { phone: true } },
+              },
+            },
+            trip: {
+              include: {
+                driver: {
+                  include: {
+                    user: {
+                      select: {
+                        fullname: true,
+                        account: { select: { phone: true } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!payment) {
+      return null;
+    }
+
+    return {
+      paymentId: payment.id,
+      bookingId: payment.bookingId,
+      amount: Number(payment.amount),
+      status: payment.status,
+      paidAt: payment.paidAt,
+      createdAt: payment.createdAt,
+      booking: (payment as any).booking,
+    };
+  }
+
+  /**
    * Xác thực và xử lý Webhook từ PayOS
    */
   async handleWebhook(webhookBody: any) {
@@ -321,11 +745,35 @@ export class PayosService {
       this.logger.log(`🔔 [PAYOS WEBHOOK] Nhận thông báo giao dịch #${verifiedData.orderCode}`);
 
       if (verifiedData.code === '00') {
-        await this.handlePaymentSuccess(
-          verifiedData.orderCode,
-          verifiedData.amount,
-          verifiedData.reference,
-        );
+        const orderCode = verifiedData.orderCode;
+
+        // Kiểm tra xem là thanh toán đặt vé hay nạp ví tài xế
+        let isBooking = false;
+        try {
+          const bookingCache = await this.redis.get(`payos:booking:${orderCode}`);
+          if (bookingCache) isBooking = true;
+        } catch {}
+
+        if (!isBooking) {
+          const desc = verifiedData.description || '';
+          if (desc.startsWith('SR B')) {
+            isBooking = true;
+          }
+        }
+
+        if (isBooking) {
+          await this.handleBookingPaymentSuccess(
+            orderCode,
+            verifiedData.amount,
+            verifiedData.reference,
+          );
+        } else {
+          await this.handlePaymentSuccess(
+            orderCode,
+            verifiedData.amount,
+            verifiedData.reference,
+          );
+        }
       }
 
       return { success: true };

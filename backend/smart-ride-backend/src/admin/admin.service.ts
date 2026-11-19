@@ -712,4 +712,128 @@ export class AdminService {
       url: result.secure_url,
     };
   }
+
+  /**
+   * Lấy lịch sử giao dịch thanh toán & doanh thu toàn hệ thống cho Admin Web
+   */
+  async getFinancialTransactions(params?: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    status?: string;
+  }) {
+    const page = params?.page || 1;
+    const limit = params?.limit || 50;
+    const skip = (page - 1) * limit;
+
+    // 1. Lấy danh sách Payment của các Booking
+    const [payments, totalPayments] = await Promise.all([
+      this.prisma.payment.findMany({
+        include: {
+          booking: {
+            include: {
+              passenger: {
+                select: {
+                  id: true,
+                  fullname: true,
+                  account: { select: { phone: true, email: true } },
+                },
+              },
+              trip: {
+                include: {
+                  driver: {
+                    include: {
+                      user: {
+                        select: {
+                          id: true,
+                          fullname: true,
+                          account: { select: { phone: true } },
+                        },
+                      },
+                    },
+                  },
+                  vehicle: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.payment.count(),
+    ]);
+
+    // 2. Tính tổng doanh thu vé xe hoàn thành
+    const completedPaymentsAgg = await this.prisma.payment.aggregate({
+      _sum: { amount: true },
+      _count: { id: true },
+      where: { status: 'COMPLETED' },
+    });
+
+    // 3. Tính tổng nạp ví tài xế
+    const driverTopupAgg = await this.prisma.walletTransaction.aggregate({
+      _sum: { amount: true },
+      _count: { id: true },
+      where: { type: 'TOP_UP' },
+    });
+
+    const totalRevenue = Number(completedPaymentsAgg._sum.amount || 0);
+    const totalDriverTopup = Number(driverTopupAgg._sum.amount || 0);
+    const paidBookingsCount = completedPaymentsAgg._count.id || 0;
+
+    const formattedItems = (payments as any[]).map((p) => ({
+      paymentId: p.id,
+      bookingId: p.bookingId,
+      bookingCode: `SR-${String(p.bookingId).padStart(4, '0')}`,
+      amount: Number(p.amount),
+      status: p.status,
+      paidAt: p.paidAt,
+      createdAt: p.createdAt,
+      type: 'BOOKING_PAYMENT',
+      typeLabel: 'Thanh toán vé xe (VietQR)',
+      passenger: p.booking?.passenger
+        ? {
+            id: p.booking.passenger.id,
+            fullname: p.booking.passenger.fullname,
+            phone: p.booking.passenger.account?.phone,
+            email: p.booking.passenger.account?.email,
+          }
+        : null,
+      driver: p.booking?.trip?.driver
+        ? {
+            id: p.booking.trip.driver.id,
+            fullname: p.booking.trip.driver.user?.fullname || 'Tài xế đối tác',
+            phone: p.booking.trip.driver.user?.account?.phone,
+            licensePlate: p.booking.trip.vehicle?.licensePlate,
+            model: `${p.booking.trip.vehicle?.brand || ''} ${p.booking.trip.vehicle?.model || ''}`.trim(),
+          }
+        : null,
+      trip: p.booking
+        ? {
+            tripId: p.booking.tripId,
+            pickupAddress: p.booking.pickupAddress,
+            dropoffAddress: p.booking.dropoffAddress,
+            passengerCount: p.booking.passengerCount,
+          }
+        : null,
+    }));
+
+    return {
+      summary: {
+        totalRevenue,
+        totalDriverTopup,
+        paidBookingsCount,
+        totalTransactions: totalPayments,
+      },
+      pagination: {
+        page,
+        limit,
+        total: totalPayments,
+        totalPages: Math.ceil(totalPayments / limit),
+      },
+      items: formattedItems,
+    };
+  }
 }

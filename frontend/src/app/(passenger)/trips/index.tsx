@@ -655,9 +655,15 @@ export default function PassengerTripsScreen() {
                           {b.passengerCount || 1} ghế đã đặt • Đón tận nơi
                         </Text>
                       </View>
-                      <Text style={styles.totalPrice}>
-                        {formatCurrency(b.totalPrice)}
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                        <Text style={styles.totalPrice}>
+                          {formatCurrency(b.totalPrice)}
+                        </Text>
+                        <View style={styles.paidBadgeInline}>
+                          <CheckCircle size={11} color="#008055" weight="fill" />
+                          <Text style={styles.paidBadgeInlineText}>Đã thanh toán VietQR</Text>
+                        </View>
+                      </View>
                     </View>
 
                     {!isCancelled && !isCompleted && (
@@ -1142,6 +1148,22 @@ const styles = StyleSheet.create({
     fontSize: FontSize.h4,
     color: BRAND_COLOR,
     marginTop: 2,
+  },
+  paidBadgeInline: {
+    backgroundColor: '#E6F9F2',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: Radius.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  paidBadgeInlineText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: '#008055',
   },
   cancelBtn: {
     flexDirection: 'row',

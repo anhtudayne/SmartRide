@@ -1,12 +1,72 @@
-import { Controller, Post, Get, Body, HttpCode, HttpStatus, Query } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import {
+  Controller,
+  Post,
+  Get,
+  Body,
+  HttpCode,
+  HttpStatus,
+  Query,
+  Param,
+  ParseIntPipe,
+} from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiProperty } from '@nestjs/swagger';
+import { IsNumber, IsOptional, IsString } from 'class-validator';
 import { PayosService } from './payos.service.js';
-import { Public } from '../common/decorators/index.js';
+import { Public, CurrentUser, Roles } from '../common/decorators/index.js';
+import { Role } from '@prisma/client';
+
+export class CreateBookingPaymentDto {
+  @ApiProperty({ description: 'ID của booking cần thanh toán', example: 8 })
+  @IsNumber()
+  bookingId: number;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  customReturnUrl?: string;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsString()
+  customCancelUrl?: string;
+}
 
 @ApiTags('PayOS')
 @Controller('payments')
 export class PayosController {
   constructor(private readonly payosService: PayosService) {}
+
+  @Roles(Role.PASSENGER, Role.DRIVER, Role.ADMIN)
+  @ApiBearerAuth('access-token')
+  @Post('booking/create-payment')
+  @ApiOperation({ summary: 'Tạo liên kết thanh toán PayOS (VietQR) cho vé xe của hành khách' })
+  @ApiResponse({ status: 201, description: 'Tạo link thanh toán vé xe thành công' })
+  createBookingPayment(
+    @CurrentUser('userId') userId: number,
+    @Body() dto: CreateBookingPaymentDto,
+  ) {
+    return this.payosService.createBookingPaymentLink(
+      dto.bookingId,
+      userId,
+      dto.customReturnUrl,
+      dto.customCancelUrl,
+    );
+  }
+
+  @Public()
+  @Get('booking/status/:orderCode')
+  @ApiOperation({ summary: 'Kiểm tra trạng thái thanh toán vé xe theo mã đơn PayOS' })
+  @ApiResponse({ status: 200, description: 'Trạng thái thanh toán vé xe' })
+  checkBookingStatus(@Param('orderCode', ParseIntPipe) orderCode: number) {
+    return this.payosService.checkBookingPaymentStatus(orderCode);
+  }
+
+  @Public()
+  @Get('booking/:bookingId')
+  @ApiOperation({ summary: 'Lấy thông tin thanh toán của vé xe theo bookingId' })
+  getBookingPayment(@Param('bookingId', ParseIntPipe) bookingId: number) {
+    return this.payosService.getBookingPaymentInfo(bookingId);
+  }
 
   @Public()
   @Post('payos-webhook')
