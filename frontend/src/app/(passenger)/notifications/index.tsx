@@ -1,28 +1,33 @@
 /**
- * SmartRide — Notifications Screen (Stage 3A)
+ * SmartRide — Notifications Screen
  *
- * Danh sách thông báo với:
- * - FlatList optimized
- * - Mark as read (tap)
- * - Mark all read (header button)
- * - Empty state (Lottie animation)
- * - Stagger entrance animation
+ * Danh sách thông báo chuyên nghiệp:
+ * - Nền trắng sạch, phân nhóm: Hôm nay / Hôm qua / Trước đó
+ * - Header cố định với nút Đọc tất cả
+ * - Chấm unread màu xanh ngọc lục bảo
+ * - Bottom padding chuẩn tránh bị TabBar che khuất
  */
 
-import React, { useEffect, useCallback } from 'react';
-import { View, Text, FlatList, Pressable, StyleSheet, RefreshControl } from 'react-native';
+import React, { useCallback, useMemo } from 'react';
+import { View, Text, SectionList, Pressable, StyleSheet, RefreshControl } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { CheckCircle } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import LottieView from 'lottie-react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
+import { BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { useNotificationStore } from '@/stores/useNotificationStore';
 import NotificationCard from '@/components/notifications/NotificationCard';
+import { getDateGroup } from '@/utils/formatters';
 import type { Notification } from '@/types/notification.types';
+
+interface NotificationSection {
+  title: string;
+  data: Notification[];
+}
 
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
@@ -73,6 +78,29 @@ export default function NotificationsScreen() {
     markAllRead();
   }, [markAllRead]);
 
+  // Nhóm danh sách thông báo theo ngày (Hôm nay / Hôm qua / Trước đó)
+  const sections = useMemo<NotificationSection[]>(() => {
+    if (!notifications || notifications.length === 0) return [];
+
+    const todayList: Notification[] = [];
+    const yesterdayList: Notification[] = [];
+    const earlierList: Notification[] = [];
+
+    notifications.forEach((item) => {
+      const grp = getDateGroup(item.createdAt);
+      if (grp === 'Hôm nay') todayList.push(item);
+      else if (grp === 'Hôm qua') yesterdayList.push(item);
+      else earlierList.push(item);
+    });
+
+    const result: NotificationSection[] = [];
+    if (todayList.length > 0) result.push({ title: 'Hôm nay', data: todayList });
+    if (yesterdayList.length > 0) result.push({ title: 'Hôm qua', data: yesterdayList });
+    if (earlierList.length > 0) result.push({ title: 'Trước đó', data: earlierList });
+
+    return result;
+  }, [notifications]);
+
   const renderItem = useCallback(
     ({ item, index }: { item: Notification; index: number }) => (
       <NotificationCard
@@ -82,6 +110,12 @@ export default function NotificationsScreen() {
       />
     ),
     [handleNotificationPress],
+  );
+
+  const renderSectionHeader = ({ section: { title } }: { section: { title: string } }) => (
+    <View style={styles.sectionHeader}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+    </View>
   );
 
   const keyExtractor = useCallback((item: Notification) => item.id, []);
@@ -115,16 +149,17 @@ export default function NotificationsScreen() {
             ]}
             hitSlop={8}
           >
-            <CheckCircle size={16} color={BRAND_COLOR} weight="fill" />
+            <CheckCircle size={15} color={BRAND_COLOR} weight="fill" />
             <Text style={styles.markAllText}>Đọc tất cả</Text>
           </Pressable>
         )}
       </View>
 
-      {/* ─── Notification List ─── */}
-      <FlatList
-        data={notifications}
+      {/* ─── Grouped Notification List ─── */}
+      <SectionList
+        sections={sections}
         renderItem={renderItem}
+        renderSectionHeader={renderSectionHeader}
         keyExtractor={keyExtractor}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
@@ -148,41 +183,56 @@ export default function NotificationsScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: Colors.neutral[0],
+    backgroundColor: '#FFFFFF',
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.xl,
-    paddingVertical: Spacing.base,
+    paddingHorizontal: Spacing.base,
+    paddingVertical: Spacing.md,
     borderBottomWidth: 1,
-    borderBottomColor: Colors.neutral[100],
+    borderBottomColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.h3,
-    color: Colors.neutral[900],
+    fontSize: FontSize.title,
+    color: '#0F172A',
   },
   markAllButton: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 20,
-    backgroundColor: Colors.primary[50],
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: '#E6F9F2',
   },
   markAllPressed: {
-    backgroundColor: Colors.primary[100],
+    backgroundColor: '#B3EDDA',
   },
   markAllText: {
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.bodySm,
-    color: BRAND_COLOR,
+    fontSize: FontSize.caption,
+    color: '#008055',
+  },
+  sectionHeader: {
+    backgroundColor: '#F8FAF9',
+    paddingHorizontal: Spacing.base,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  sectionTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.caption,
+    color: '#64748B',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
   listContent: {
-    paddingBottom: 100, // Tab bar
+    paddingBottom: 32, // Khoảng đệm an toàn trên tab bar cố định
   },
   listEmpty: {
     flex: 1,
@@ -191,23 +241,24 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: Spacing['2xl'],
+    paddingHorizontal: Spacing.xl,
     gap: Spacing.md,
+    paddingTop: 60,
   },
   emptyLottie: {
-    width: 200,
-    height: 200,
+    width: 180,
+    height: 180,
   },
   emptyTitle: {
     fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.h4,
-    color: Colors.neutral[700],
+    fontSize: FontSize.subtitle,
+    color: '#334155',
     textAlign: 'center',
   },
   emptySubtitle: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodyMd,
-    color: Colors.neutral[500],
+    fontSize: FontSize.body,
+    color: '#64748B',
     textAlign: 'center',
     lineHeight: 22,
   },

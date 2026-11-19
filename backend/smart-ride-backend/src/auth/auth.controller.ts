@@ -15,6 +15,8 @@ import {
   VerifyRegisterOtpDto,
   ResendRegisterOtpDto,
   GoogleAuthDto,
+  ForgotPasswordDto,
+  ResetPasswordDto,
 } from './dto/index.js';
 import { Public } from '../common/decorators/index.js';
 
@@ -52,6 +54,26 @@ export class AuthController {
   @ApiResponse({ status: 400, description: 'Chưa hết 60s cooldown hoặc vượt quá 5 lần/giờ' })
   resendRegisterOtp(@Body() dto: ResendRegisterOtpDto) {
     return this.authService.resendRegisterOtp(dto);
+  }
+
+  @Public()
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Yêu cầu gửi mã OTP đặt lại mật khẩu qua email' })
+  @ApiResponse({ status: 200, description: 'Mã OTP đặt lại mật khẩu đã được gửi' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy tài khoản' })
+  forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.authService.forgotPassword(dto);
+  }
+
+  @Public()
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Xác thực OTP và đặt lại mật khẩu mới' })
+  @ApiResponse({ status: 200, description: 'Đặt lại mật khẩu thành công' })
+  @ApiResponse({ status: 400, description: 'Mã OTP không đúng hoặc hết hạn' })
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.authService.resetPassword(dto);
   }
 
   @Public()

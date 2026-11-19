@@ -691,31 +691,38 @@ export default function DriverProfileScreen() {
               <View style={styles.metaRowInfo}>
                 <Phone size={13} color={Colors.neutral[500]} weight="bold" />
                 <Text style={styles.driverPhone}>{user?.account?.phone || '0904444444'}</Text>
-                <View style={styles.verifiedMiniTag}>
-                  <CheckCircle size={10} color={BRAND_COLOR} weight="fill" />
-                  <Text style={styles.verifiedMiniTagText}>Đã xác minh</Text>
-                </View>
+                <CheckCircle size={14} color="#10B981" weight="fill" />
               </View>
               {user?.account?.email ? (
                 <View style={styles.metaRowInfo}>
                   <EnvelopeSimple size={13} color={Colors.neutral[500]} weight="bold" />
-                  <Text style={styles.driverEmail} numberOfLines={1}>
+                  <Text style={styles.driverEmail} numberOfLines={2}>
                     {user.account.email}
                   </Text>
-                  <View style={styles.verifiedMiniTag}>
-                    <CheckCircle size={10} color={BRAND_COLOR} weight="fill" />
-                    <Text style={styles.verifiedMiniTagText}>Đã xác minh</Text>
-                  </View>
+                  <CheckCircle size={14} color="#10B981" weight="fill" />
                 </View>
               ) : null}
-              <View style={styles.ratingBadgeRow}>
-                <View style={styles.ratingPill}>
-                  <Star size={13} color="#F59E0B" weight="fill" />
-                  <Text style={styles.ratingScore}>{stats?.rating || 5.0}</Text>
-                </View>
-                <Text style={styles.ratingCount}>• {stats?.totalReviews || 0} đánh giá</Text>
-                <Text style={styles.completionBadge}>• Hoàn thành {stats?.completionRate || 100}%</Text>
+            </View>
+          </View>
+
+          {/* 3 KPI Metrics Cân đối */}
+          <View style={styles.kpiContainer}>
+            <View style={styles.kpiCol}>
+              <View style={styles.kpiValueRow}>
+                <Star size={14} color="#F59E0B" weight="fill" />
+                <Text style={styles.kpiValue}>{stats?.rating || 5.0}</Text>
               </View>
+              <Text style={styles.kpiLabel}>Đánh giá sao</Text>
+            </View>
+            <View style={styles.kpiDivider} />
+            <View style={styles.kpiCol}>
+              <Text style={styles.kpiValue}>{stats?.totalReviews || 0}</Text>
+              <Text style={styles.kpiLabel}>Lượt đánh giá</Text>
+            </View>
+            <View style={styles.kpiDivider} />
+            <View style={styles.kpiCol}>
+              <Text style={styles.kpiValue}>{stats?.completionRate || 100}%</Text>
+              <Text style={styles.kpiLabel}>Hoàn thành</Text>
             </View>
           </View>
         </Animated.View>
@@ -752,23 +759,6 @@ export default function DriverProfileScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.actionTitle}>Đổi mật khẩu</Text>
               <Text style={styles.actionDesc}>Bảo mật tài khoản với mật khẩu mới</Text>
-            </View>
-            <CaretRight size={16} color={Colors.neutral[400]} />
-          </Pressable>
-
-          <View style={styles.actionDivider} />
-
-          {/* Xoá tài khoản */}
-          <Pressable
-            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
-            onPress={handleDeleteAccount}
-          >
-            <View style={[styles.actionIconBox, { backgroundColor: '#FEE2E2' }]}>
-              <Trash size={18} color={Colors.error.main} weight="bold" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.actionTitle, { color: Colors.error.main }]}>Xoá tài khoản</Text>
-              <Text style={styles.actionDesc}>Vô hiệu hoá tài khoản tài xế vĩnh viễn</Text>
             </View>
             <CaretRight size={16} color={Colors.neutral[400]} />
           </Pressable>
@@ -1025,6 +1015,24 @@ export default function DriverProfileScreen() {
               <Text style={styles.supportSub}>Hotline: 1900 6868 (Miễn phí cuộc gọi)</Text>
             </View>
             <CaretRight size={18} color={Colors.neutral[400]} />
+          </Pressable>
+        </Animated.View>
+
+        {/* ─── Vùng Nguy Hiểm (Danger Zone: Xoá tài khoản tách riêng) ─── */}
+        <Animated.View entering={FadeInDown.duration(400).delay(320)} style={styles.dangerZoneCard}>
+          <Text style={styles.dangerCardTitle}>VÙNG NGUY HIỂM</Text>
+          <Pressable
+            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
+            onPress={handleDeleteAccount}
+          >
+            <View style={[styles.actionIconBox, { backgroundColor: '#FEE2E2' }]}>
+              <Trash size={18} color={Colors.error.main} weight="bold" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.actionTitle, { color: Colors.error.main }]}>Xoá tài khoản</Text>
+              <Text style={styles.actionDesc}>Vô hiệu hoá tài khoản tài xế vĩnh viễn</Text>
+            </View>
+            <CaretRight size={16} color={Colors.error.main} />
           </Pressable>
         </Animated.View>
 
@@ -1914,38 +1922,71 @@ const styles = StyleSheet.create({
   driverPhone: {
     fontFamily: FontFamily.medium,
     fontSize: FontSize.xs,
-    color: Colors.neutral[500],
-    marginTop: 2,
+    color: Colors.neutral[700],
   },
-  ratingBadgeRow: {
+  driverEmail: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.xs,
+    color: Colors.neutral[600],
+    flexShrink: 1,
+  },
+  metaRowInfo: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 6,
+    marginTop: 4,
   },
-  ratingPill: {
+  kpiContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 3,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: Radius.xs,
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAF9',
+    borderRadius: Radius.chip,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginTop: Spacing.md,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
   },
-  ratingScore: {
+  kpiCol: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kpiValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  kpiValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15,
+    color: '#0F172A',
+  },
+  kpiLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  kpiDivider: {
+    width: 1,
+    height: 24,
+    backgroundColor: '#CBD5E1',
+  },
+  dangerZoneCard: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: Radius.card,
+    padding: Spacing.base,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  dangerCardTitle: {
     fontFamily: FontFamily.bold,
     fontSize: 11,
-    color: '#B45309',
-  },
-  ratingCount: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[500],
-  },
-  completionBadge: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: BRAND_COLOR,
+    color: '#DC2626',
+    letterSpacing: 0.5,
+    marginBottom: Spacing.sm,
   },
   switchModeCard: {
     flexDirection: 'row',
@@ -2622,18 +2663,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 2,
     borderColor: '#FFFFFF',
-  },
-  metaRowInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 3,
-  },
-  driverEmail: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-    flexShrink: 1,
   },
   verifiedMiniTag: {
     flexDirection: 'row',

@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   BadRequestException,
   ConflictException,
+  NotFoundException,
   Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -21,6 +22,8 @@ import {
   VerifyRegisterOtpDto,
   ResendRegisterOtpDto,
   GoogleAuthDto,
+  ForgotPasswordDto,
+  ResetPasswordDto,
 } from './dto/index.js';
 import { Role, AccountStatus } from '@prisma/client';
 
@@ -57,83 +60,92 @@ export class AuthService {
     const normalizedEmail = email.toLowerCase().trim();
     const normalizedPhone = phone.trim();
 
-    // 1. Kiểm tra xem email hoặc SĐT đã thuộc về tài khoản đã xác minh (ACTIVE) chưa
-    const existingActiveAccount = await this.prisma.userAccount.findFirst({
-      where: {
-        OR: [{ email: normalizedEmail }, { phone: normalizedPhone }],
-      },
-      include: { user: true },
-    });
+    // 1. Kiểm tra tài khoản đã tồn tại theo Email hoặc SĐT
+    const [existingByEmail, existingByPhone] = await Promise.all([
+      this.prisma.userAccount.findUnique({
+        where: { email: normalizedEmail },
+        include: { user: true },
+      }),
+      this.prisma.userAccount.findUnique({
+        where: { phone: normalizedPhone },
+        include: { user: true },
+      }),
+    ]);
 
-    if (existingActiveAccount) {
-      // Luồng A2: Email/SĐT đã thuộc tài khoản đã xác minh
-      if (existingActiveAccount.status === AccountStatus.ACTIVE) {
-        if (existingActiveAccount.email === normalizedEmail) {
-          throw new ConflictException(
-            'Email này đã được sử dụng bởi một tài khoản đã xác minh. Vui lòng chuyển sang Đăng nhập.',
-          );
+    // Luồng A2: Email/SĐT đã thuộc tài khoản đã xác minh (ACTIVE)
+    if (existingByEmail && existingByEmail.status === AccountStatus.ACTIVE) {
+      throw new ConflictException(
+        'Email này đã được sử dụng bởi một tài khoản đã xác minh. Vui lòng chuyển sang Đăng nhập.',
+      );
+    }
+    if (existingByPhone && existingByPhone.status === AccountStatus.ACTIVE) {
+      throw new ConflictException(
+        'Số điện thoại này đã được sử dụng bởi một tài khoản đã xác minh. Vui lòng chuyển sang Đăng nhập.',
+      );
+    }
+
+    // Nếu có 2 tài khoản pending khác nhau trùng 1 cái email và 1 cái phone -> dọn dẹp cả 2 để tạo mới
+    if (existingByEmail && existingByPhone && existingByEmail.id !== existingByPhone.id) {
+      await this.prisma.userAccount.delete({ where: { id: existingByEmail.id } });
+      await this.prisma.user.delete({ where: { id: existingByEmail.userId } });
+      await this.prisma.userAccount.delete({ where: { id: existingByPhone.id } });
+      await this.prisma.user.delete({ where: { id: existingByPhone.userId } });
+    } else {
+      const pendingAccount = existingByEmail || existingByPhone;
+      if (pendingAccount) {
+        // Luồng A2.c: Tài khoản đang ở trạng thái CHƯA XÁC MINH (PENDING_VERIFICATION)
+        const diffMinutes =
+          (Date.now() - new Date(pendingAccount.createdAt).getTime()) / (1000 * 60);
+
+        if (diffMinutes > 15) {
+          this.logger.log(`Tài khoản chờ xác minh ${normalizedEmail} đã quá 15 phút -> Xóa tài khoản cũ để tạo lại`);
+          await this.prisma.userAccount.delete({ where: { id: pendingAccount.id } });
+          await this.prisma.user.delete({ where: { id: pendingAccount.userId } });
+        } else {
+          // Tài khoản chưa xác minh trong vòng 15 phút -> Áp dụng quy tắc gửi lại OTP (Luồng A2.c / A2.d)
+          const cooldownTTL = await this.otpService.checkEmailResendCooldown(normalizedEmail);
+          if (cooldownTTL > 0) {
+            throw new BadRequestException(
+              `Vui lòng chờ ${cooldownTTL} giây trước khi yêu cầu gửi lại mã OTP.`,
+            );
+          }
+
+          const isHourlyLimitReached = await this.otpService.checkEmailHourlyLimit(normalizedEmail);
+          if (isHourlyLimitReached) {
+            throw new BadRequestException(
+              'Bạn đã đạt giới hạn 5 lần gửi mã OTP trong 1 giờ. Vui lòng thử lại sau.',
+            );
+          }
+
+          // Cập nhật lại thông tin mới nhất bao gồm cả Email, SĐT và mật khẩu mới
+          const salt = await bcrypt.genSalt(10);
+          const newPasswordHash = await bcrypt.hash(password, salt);
+
+          await this.prisma.$transaction([
+            this.prisma.user.update({
+              where: { id: pendingAccount.userId },
+              data: { fullname: fullname.trim() },
+            }),
+            this.prisma.userAccount.update({
+              where: { id: pendingAccount.id },
+              data: {
+                phone: normalizedPhone,
+                email: normalizedEmail,
+                passwordHash: newPasswordHash,
+              },
+            }),
+          ]);
+
+          // Sinh và gửi mã OTP mới qua email
+          await this.otpService.generateEmailOtp(normalizedEmail);
+
+          return {
+            message: 'Tài khoản đang chờ xác minh. Mã OTP mới đã được gửi tới email của bạn.',
+            email: normalizedEmail,
+            isPendingExisting: true,
+            expiresInMinutes: 10,
+          };
         }
-        if (existingActiveAccount.phone === normalizedPhone) {
-          throw new ConflictException(
-            'Số điện thoại này đã được sử dụng bởi một tài khoản đã xác minh. Vui lòng chuyển sang Đăng nhập.',
-          );
-        }
-      }
-
-      // Luồng A2.c: Tài khoản đang ở trạng thái CHƯA XÁC MINH (PENDING_VERIFICATION)
-      // Kiểm tra xem có quá 15 phút chưa: Nếu quá 15 phút, xóa tài khoản cũ để tạo mới
-      const diffMinutes =
-        (Date.now() - new Date(existingActiveAccount.createdAt).getTime()) / (1000 * 60);
-
-      if (diffMinutes > 15) {
-        this.logger.log(`Tài khoản chờ xác minh ${normalizedEmail} đã quá 15 phút -> Xóa tài khoản cũ để tạo lại`);
-        await this.prisma.userAccount.delete({ where: { id: existingActiveAccount.id } });
-        await this.prisma.user.delete({ where: { id: existingActiveAccount.userId } });
-      } else {
-        // Tài khoản chưa xác minh trong vòng 15 phút -> Áp dụng quy tắc gửi lại OTP (Luồng A2.c / A2.d)
-        // Kiểm tra cooldown 60 giây
-        const cooldownTTL = await this.otpService.checkEmailResendCooldown(normalizedEmail);
-        if (cooldownTTL > 0) {
-          throw new BadRequestException(
-            `Vui lòng chờ ${cooldownTTL} giây trước khi yêu cầu gửi lại mã OTP.`,
-          );
-        }
-
-        // Kiểm tra giới hạn 5 lần/giờ
-        const isHourlyLimitReached = await this.otpService.checkEmailHourlyLimit(normalizedEmail);
-        if (isHourlyLimitReached) {
-          throw new BadRequestException(
-            'Bạn đã đạt giới hạn 5 lần gửi mã OTP trong 1 giờ. Vui lòng thử lại sau.',
-          );
-        }
-
-        // Cập nhật lại thông tin mới nhất và mật khẩu nếu người dùng thay đổi khi gửi lại
-        const salt = await bcrypt.genSalt(10);
-        const newPasswordHash = await bcrypt.hash(password, salt);
-
-        await this.prisma.$transaction([
-          this.prisma.user.update({
-            where: { id: existingActiveAccount.userId },
-            data: { fullname: fullname.trim() },
-          }),
-          this.prisma.userAccount.update({
-            where: { id: existingActiveAccount.id },
-            data: {
-              phone: normalizedPhone,
-              passwordHash: newPasswordHash,
-            },
-          }),
-        ]);
-
-        // Sinh và gửi mã OTP mới qua email (log console)
-        await this.otpService.generateEmailOtp(normalizedEmail);
-
-        return {
-          message: 'Tài khoản đang chờ xác minh. Mã OTP mới đã được gửi tới email của bạn.',
-          email: normalizedEmail,
-          isPendingExisting: true,
-          expiresInMinutes: 10,
-        };
       }
     }
 
@@ -281,6 +293,111 @@ export class AuthService {
       message: 'Mã OTP mới đã được gửi đến email của bạn.',
       email: normalizedEmail,
       expiresInMinutes: 10,
+    };
+  }
+
+  /**
+   * Quên mật khẩu — gửi mã OTP 6 số qua email
+   */
+  async forgotPassword(dto: ForgotPasswordDto) {
+    const rawInput = dto.phoneOrEmail.trim();
+    const normalizedInput = rawInput.toLowerCase();
+
+    // Tìm tài khoản theo Email hoặc SĐT
+    const account = await this.prisma.userAccount.findFirst({
+      where: {
+        OR: [{ email: normalizedInput }, { phone: rawInput }],
+      },
+      include: { user: true },
+    });
+
+    if (!account) {
+      throw new NotFoundException(
+        'Không tìm thấy tài khoản nào khớp với thông tin đã nhập.',
+      );
+    }
+
+    if (account.status !== AccountStatus.ACTIVE) {
+      throw new BadRequestException(
+        'Tài khoản này chưa được kích hoạt hoặc đang bị tạm khóa.',
+      );
+    }
+
+    // Kiểm tra cooldown 60s
+    const cooldownTTL = await this.otpService.checkEmailResendCooldown(account.email);
+    if (cooldownTTL > 0) {
+      throw new BadRequestException(
+        `Vui lòng chờ ${cooldownTTL} giây trước khi yêu cầu gửi lại mã OTP.`,
+      );
+    }
+
+    // Kiểm tra giới hạn 5 lần/giờ
+    const isHourlyLimitReached = await this.otpService.checkEmailHourlyLimit(account.email);
+    if (isHourlyLimitReached) {
+      throw new BadRequestException(
+        'Bạn đã vượt quá giới hạn 5 lần gửi mã OTP trong 1 giờ. Vui lòng thử lại sau.',
+      );
+    }
+
+    // Sinh mã OTP và gửi qua email
+    await this.otpService.generateResetPasswordOtp(account.email);
+
+    return {
+      message: `Mã OTP đặt lại mật khẩu đã được gửi đến email ${account.email}.`,
+      email: account.email,
+      phone: account.phone,
+      expiresInMinutes: 10,
+    };
+  }
+
+  /**
+   * Xác thực OTP và đặt lại mật khẩu mới
+   */
+  async resetPassword(dto: ResetPasswordDto) {
+    const { phoneOrEmail, code, newPassword } = dto;
+    const rawInput = phoneOrEmail.trim();
+    const normalizedInput = rawInput.toLowerCase();
+
+    const account = await this.prisma.userAccount.findFirst({
+      where: {
+        OR: [{ email: normalizedInput }, { phone: rawInput }],
+      },
+    });
+
+    if (!account) {
+      throw new NotFoundException('Không tìm thấy tài khoản để đặt lại mật khẩu.');
+    }
+
+    // Xác thực OTP
+    const verifyResult = await this.otpService.verifyEmailOtp(account.email, code);
+    if (!verifyResult.success) {
+      if (verifyResult.reason === 'EXPIRED') {
+        throw new BadRequestException('Mã OTP đã hết hạn. Vui lòng yêu cầu mã mới.');
+      }
+      if (verifyResult.reason === 'MAX_ATTEMPTS') {
+        throw new BadRequestException(
+          'Bạn đã nhập sai mã OTP quá 5 lần. Mã đã bị vô hiệu, vui lòng gửi lại mã mới.',
+        );
+      }
+      throw new BadRequestException(
+        `Mã OTP không chính xác. Bạn còn ${verifyResult.remainingAttempts} lần thử.`,
+      );
+    }
+
+    // Hash mật khẩu mới
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(newPassword, salt);
+
+    await this.prisma.userAccount.update({
+      where: { id: account.id },
+      data: { passwordHash },
+    });
+
+    this.logger.log(`🔑 Tài khoản ${account.email} đã đặt lại mật khẩu thành công!`);
+
+    return {
+      message: 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập ngay bằng mật khẩu mới.',
+      success: true,
     };
   }
 

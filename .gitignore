@@ -19,3 +19,4 @@ coverage/
 .env.local
 .DS_Store
 doc
+video-trailer

@@ -197,10 +197,10 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    ...Shadows.lg,
-    elevation: 20,
+    borderTopLeftRadius: 16, // 16px vuông vức chuẩn
+    borderTopRightRadius: 16,
+    ...Shadows.md,
+    elevation: 10,
     zIndex: 100,
     overflow: 'hidden',
   },
@@ -211,10 +211,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   handleBar: {
-    width: 44,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: '#D1D5DB',
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#94A3B8', // Tay kéo rõ ràng sắc nét
   },
   defaultHeader: {
     alignItems: 'center',

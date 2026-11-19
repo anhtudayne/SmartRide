@@ -17,7 +17,7 @@ import type { Promotion } from '@/types/notification.types';
 import LottieView from 'lottie-react-native';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const CARD_WIDTH = SCREEN_WIDTH - Spacing.xl * 2;
+const CARD_WIDTH = SCREEN_WIDTH - Spacing.base * 2; // 16px chuẩn hai bên
 
 interface PromotionCarouselProps {
   promotions: Promotion[];
@@ -118,20 +118,19 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.lg,
   },
   listContent: {
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Spacing.base,
     gap: Spacing.md,
   },
   card: {
     width: CARD_WIDTH,
-    borderRadius: Radius.lg,
+    borderRadius: Radius.card, // 12px
     overflow: 'hidden',
   },
   cardPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.98 }],
+    opacity: 0.95,
   },
   gradient: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.card,
   },
   cardRow: {
     flexDirection: 'row',

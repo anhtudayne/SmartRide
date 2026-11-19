@@ -376,18 +376,20 @@ export default function LoginScreen() {
           </View>
         </Animated.View>
 
-        {/* ─── Quick Fill Demo Button ─── */}
-        <Animated.View
-          entering={FadeInDown.delay(280).duration(500)}
-          style={styles.quickFillContainer}
-        >
-          <Pressable onPress={handleQuickFill} style={styles.quickFillButton}>
-            <Lightning size={14} color={BRAND_COLOR} weight="fill" />
-            <Text style={styles.quickFillText}>
-              Điền nhanh tài khoản {selectedRole === 'DRIVER' ? 'Tài xế mẫu' : 'Khách mẫu'}
-            </Text>
-          </Pressable>
-        </Animated.View>
+        {/* ─── Quick Fill Demo Button (Chỉ hiện trong môi trường Development/Debug) ─── */}
+        {__DEV__ && (
+          <Animated.View
+            entering={FadeInDown.delay(280).duration(500)}
+            style={styles.quickFillContainer}
+          >
+            <Pressable onPress={handleQuickFill} style={styles.quickFillButton}>
+              <Lightning size={14} color={BRAND_COLOR} weight="fill" />
+              <Text style={styles.quickFillText}>
+                [DEV] Điền nhanh {selectedRole === 'DRIVER' ? 'Tài xế mẫu' : 'Khách mẫu'}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        )}
 
         {/* ─── Form ─── */}
         <Animated.View
@@ -500,7 +502,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Spacing.base, // 16px chuẩn
   },
   logoContainer: {
     alignItems: 'center',
@@ -525,15 +527,17 @@ const styles = StyleSheet.create({
     color: TEXT_SECONDARY,
     marginTop: Spacing.xs,
   },
-  // Role Switcher Tab
+  // Role Switcher Tab (Segmented Control vuông vức)
   roleContainer: {
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.base,
   },
   roleTabWrapper: {
     flexDirection: 'row',
-    backgroundColor: Colors.neutral[100],
-    borderRadius: Radius.lg,
-    padding: 4,
+    backgroundColor: '#F1F5F9',
+    borderRadius: Radius.input, // 10px
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 3,
     gap: 4,
   },
   roleTab: {
@@ -541,17 +545,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: Radius.md,
-    gap: 8,
+    paddingVertical: 9,
+    borderRadius: Radius.chip, // 8px
+    gap: 6,
   },
   roleTabActive: {
-    backgroundColor: Colors.neutral[0],
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
   },
   roleTabText: {
     fontFamily: FontFamily.medium,

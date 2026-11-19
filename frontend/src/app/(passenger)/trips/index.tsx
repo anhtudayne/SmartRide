@@ -46,6 +46,7 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
+import { formatCurrency } from '@/utils/formatters';
 import { tripService } from '@/services/tripService';
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
@@ -655,7 +656,7 @@ export default function PassengerTripsScreen() {
                         </Text>
                       </View>
                       <Text style={styles.totalPrice}>
-                        {Number(b.totalPrice || 0).toLocaleString('vi-VN')} đ
+                        {formatCurrency(b.totalPrice)}
                       </Text>
                     </View>
 
@@ -971,10 +972,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    flexWrap: 'wrap',
     gap: 8,
   },
   etaTimeCol: {
+    flex: 1,
     gap: 2,
   },
   etaWindowLabel: {
@@ -1000,17 +1001,23 @@ const styles = StyleSheet.create({
   etaQualityBadge: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 8,
+    borderRadius: Radius.chip, // 8px vuông vức
+    maxWidth: '52%',
   },
   etaQualityEstimated: {
     backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
   },
   etaQualityCommitted: {
     backgroundColor: '#D1FAE5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
   etaQualityBadgeText: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.medium,
     fontSize: 10,
+    lineHeight: 14,
   },
   etaQualityEstimatedText: {
     color: '#B45309',
@@ -1140,9 +1147,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: Radius.full,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radius.chip, // 8px vuông vức
     backgroundColor: '#FEF2F2',
     borderWidth: 1,
     borderColor: '#FECACA',

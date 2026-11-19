@@ -2,11 +2,24 @@
  * SmartRide — Forgot Password Screen (Modal)
  *
  * Present as modal (slide from bottom)
- * Form nhập phone/email → gửi link reset
+ * Luồng đặt lại mật khẩu bằng mã OTP gửi về Email/SĐT:
+ * 1. Nhập Email/SĐT -> Nhận mã OTP
+ * 2. Nhập mã OTP + Mật khẩu mới + Xác nhận mật khẩu mới
+ * 3. Hoàn tất -> Đăng nhập lại
  */
 
-import { useCallback, useState } from 'react';
-import { View, Text, Image, StyleSheet, Dimensions, Pressable } from 'react-native';
+import { useCallback, useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  Image,
+  StyleSheet,
+  Dimensions,
+  Pressable,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+} from 'react-native';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 import { useRouter } from 'expo-router';
@@ -22,35 +35,80 @@ import { Spacing, Radius } from '@/constants/spacing';
 import { Button, Input } from '@/components/common';
 import {
   forgotPasswordSchema,
+  resetPasswordSchema,
   type ForgotPasswordFormData,
+  type ResetPasswordFormData,
 } from '@/schemas/auth.schema';
 import { authService } from '@/services/authService';
+
+type Step = 'REQUEST_OTP' | 'VERIFY_OTP' | 'SUCCESS';
 
 export default function ForgotPasswordScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const [step, setStep] = useState<Step>('REQUEST_OTP');
   const [isLoading, setIsLoading] = useState(false);
-  const [isSent, setIsSent] = useState(false);
+  const [targetAccount, setTargetAccount] = useState('');
+  const [countdown, setCountdown] = useState(60);
+  const [canResend, setCanResend] = useState(false);
 
+  // Form 1: Yêu cầu gửi OTP
   const {
-    control,
-    handleSubmit,
-    formState: { errors },
-    getValues,
+    control: requestControl,
+    handleSubmit: handleRequestSubmit,
+    formState: { errors: requestErrors },
+    getValues: getRequestValues,
   } = useForm<ForgotPasswordFormData>({
     resolver: zodResolver(forgotPasswordSchema),
     defaultValues: { phoneOrEmail: '' },
   });
 
-  const onSubmit = useCallback(async (data: ForgotPasswordFormData) => {
+  // Form 2: Xác nhận OTP & Đặt mật khẩu mới
+  const {
+    control: resetControl,
+    handleSubmit: handleResetSubmit,
+    formState: { errors: resetErrors },
+    reset: resetResetForm,
+  } = useForm<ResetPasswordFormData>({
+    resolver: zodResolver(resetPasswordSchema),
+    defaultValues: { code: '', newPassword: '', confirmPassword: '' },
+  });
+
+  // Countdown timer cho nút gửi lại OTP
+  useEffect(() => {
+    if (step !== 'VERIFY_OTP') return;
+
+    if (countdown <= 0) {
+      setCanResend(true);
+      return;
+    }
+
+    const timer = setInterval(() => {
+      setCountdown((prev) => prev - 1);
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [step, countdown]);
+
+  // Xử lý gửi OTP
+  const onRequestOtp = useCallback(async (data: ForgotPasswordFormData) => {
     setIsLoading(true);
     try {
-      await authService.forgotPassword(data.phoneOrEmail);
-      setIsSent(true);
+      const res = await authService.forgotPassword(data.phoneOrEmail);
+      setTargetAccount(res.email || data.phoneOrEmail);
+      setStep('VERIFY_OTP');
+      setCountdown(60);
+      setCanResend(false);
+
+      Toast.show({
+        type: 'success',
+        text1: 'Đã gửi mã OTP!',
+        text2: res.message || 'Vui lòng kiểm tra email của bạn.',
+      });
     } catch (error) {
       Toast.show({
         type: 'error',
-        text1: 'Lỗi',
+        text1: 'Yêu cầu thất bại',
         text2: error instanceof Error ? error.message : 'Có lỗi xảy ra',
       });
     } finally {
@@ -58,8 +116,67 @@ export default function ForgotPasswordScreen() {
     }
   }, []);
 
-  // ─── Success State ───
-  if (isSent) {
+  // Xử lý gửi lại OTP
+  const onResendOtp = useCallback(async () => {
+    if (!canResend) return;
+    setIsLoading(true);
+    try {
+      const input = targetAccount || getRequestValues('phoneOrEmail');
+      const res = await authService.forgotPassword(input);
+      setCountdown(60);
+      setCanResend(false);
+
+      Toast.show({
+        type: 'success',
+        text1: 'Đã gửi lại OTP!',
+        text2: res.message || 'Mã OTP mới đã được gửi.',
+      });
+    } catch (error) {
+      Toast.show({
+        type: 'error',
+        text1: 'Gửi lại thất bại',
+        text2: error instanceof Error ? error.message : 'Có lỗi xảy ra',
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  }, [canResend, targetAccount, getRequestValues]);
+
+  // Xử lý xác thực OTP và đổi mật khẩu mới
+  const onResetPassword = useCallback(
+    async (data: ResetPasswordFormData) => {
+      setIsLoading(true);
+      try {
+        const phoneOrEmail = targetAccount || getRequestValues('phoneOrEmail');
+        const res = await authService.resetPassword({
+          phoneOrEmail,
+          code: data.code,
+          newPassword: data.newPassword,
+        });
+
+        setStep('SUCCESS');
+        Toast.show({
+          type: 'success',
+          text1: 'Thành công!',
+          text2: res.message || 'Mật khẩu đã được cập nhật.',
+        });
+      } catch (error) {
+        Toast.show({
+          type: 'error',
+          text1: 'Đặt lại mật khẩu thất bại',
+          text2: error instanceof Error ? error.message : 'Mã OTP không đúng hoặc có lỗi',
+        });
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [targetAccount, getRequestValues]
+  );
+
+  // ═══════════════════════════════════════════
+  // 3. STEP: SUCCESS
+  // ═══════════════════════════════════════════
+  if (step === 'SUCCESS') {
     return (
       <View
         style={[
@@ -68,7 +185,6 @@ export default function ForgotPasswordScreen() {
           { paddingTop: insets.top + 16 },
         ]}
       >
-        {/* Close button */}
         <Pressable
           onPress={() => router.back()}
           style={styles.closeButtonAbsolute}
@@ -78,31 +194,30 @@ export default function ForgotPasswordScreen() {
         </Pressable>
 
         <Animated.View entering={ZoomIn.springify()} style={styles.successIcon}>
-          <Ionicons name="mail-open-outline" size={56} color={BRAND_COLOR} />
+          <Ionicons name="checkmark-circle-outline" size={64} color={BRAND_COLOR} />
         </Animated.View>
 
         <Animated.Text
-          entering={FadeIn.delay(300).duration(400)}
+          entering={FadeIn.delay(200).duration(400)}
           style={styles.successTitle}
         >
-          Đã gửi link đặt lại!
+          Đặt lại mật khẩu thành công!
         </Animated.Text>
 
         <Animated.Text
-          entering={FadeIn.delay(500).duration(400)}
+          entering={FadeIn.delay(350).duration(400)}
           style={styles.successSubtext}
         >
-          Kiểm tra{' '}
-          <Text style={styles.highlight}>{getValues('phoneOrEmail')}</Text>
-          {'\n'}để đặt lại mật khẩu
+          Mật khẩu tài khoản của bạn đã được cập nhật.{'\n'}
+          Bạn có thể đăng nhập ngay bằng mật khẩu mới.
         </Animated.Text>
 
         <Animated.View
-          entering={FadeIn.delay(700).duration(400)}
+          entering={FadeIn.delay(500).duration(400)}
           style={styles.successButton}
         >
           <Button
-            title="Quay lại đăng nhập"
+            title="Đăng nhập ngay"
             onPress={() => router.back()}
             size="lg"
           />
@@ -111,82 +226,237 @@ export default function ForgotPasswordScreen() {
     );
   }
 
-  // ─── Form State ───
+  // ═══════════════════════════════════════════
+  // 1 & 2. STEPS: REQUEST_OTP / VERIFY_OTP
+  // ═══════════════════════════════════════════
   return (
-    <View style={[styles.container, { paddingTop: insets.top + 16 }]}>
-      {/* Close button */}
-      <Animated.View entering={FadeInDown.delay(50).duration(400)}>
-        <Pressable
-          onPress={() => router.back()}
-          style={styles.closeButton}
-          hitSlop={12}
-        >
-          <Ionicons name="close" size={24} color={Colors.neutral[600]} />
-        </Pressable>
-      </Animated.View>
-
-      {/* Header */}
-      <Animated.View
-        entering={FadeInDown.delay(100).duration(600).springify()}
-        style={styles.headerContainer}
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: Colors.neutral[0] }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContainer,
+          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 24 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
-        <View style={styles.logoContainer}>
-          <Image
-            source={require('@/assets/images/main_logo.png')}
-            style={styles.logo}
-            resizeMode="contain"
-          />
-        </View>
-        <View style={styles.iconCircle}>
-          <Ionicons name="key-outline" size={32} color={BRAND_COLOR} />
-        </View>
-        <Text style={styles.title}>Quên mật khẩu?</Text>
-        <Text style={styles.subtitle}>
-          Nhập số điện thoại hoặc email đã đăng ký, chúng tôi sẽ gửi link đặt
-          lại mật khẩu cho bạn.
-        </Text>
-      </Animated.View>
-
-      {/* Form */}
-      <Animated.View
-        entering={FadeInDown.delay(200).duration(600).springify()}
-        style={styles.formContainer}
-      >
-        <Controller
-          control={control}
-          name="phoneOrEmail"
-          render={({ field: { onChange, value } }) => (
-            <Input
-              label="Số điện thoại hoặc Email"
-              value={value}
-              onChangeText={onChange}
-              error={errors.phoneOrEmail?.message}
-              leftIcon="person-outline"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoFocus
-              returnKeyType="done"
-              containerStyle={styles.inputSpacing}
-            />
+        {/* Top actions bar */}
+        <View style={styles.topBar}>
+          {step === 'VERIFY_OTP' ? (
+            <Pressable
+              onPress={() => {
+                setStep('REQUEST_OTP');
+                resetResetForm();
+              }}
+              style={styles.backButton}
+              hitSlop={12}
+            >
+              <Ionicons name="arrow-back" size={22} color={DARK_BG} />
+              <Text style={styles.backButtonText}>Quay lại</Text>
+            </Pressable>
+          ) : (
+            <View />
           )}
-        />
 
-        <Button
-          title="Gửi link đặt lại"
-          onPress={handleSubmit(onSubmit)}
-          loading={isLoading}
-          size="lg"
-        />
-      </Animated.View>
-    </View>
+          <Pressable
+            onPress={() => router.back()}
+            style={styles.closeButton}
+            hitSlop={12}
+          >
+            <Ionicons name="close" size={24} color={Colors.neutral[600]} />
+          </Pressable>
+        </View>
+
+        {/* ── BƯỚC 1: NHẬP EMAIL/SĐT ĐỂ GỬI MÃ OTP ── */}
+        {step === 'REQUEST_OTP' && (
+          <View>
+            <Animated.View
+              entering={FadeInDown.delay(100).duration(500).springify()}
+              style={styles.headerContainer}
+            >
+              <View style={styles.logoContainer}>
+                <Image
+                  source={require('@/assets/images/main_logo.png')}
+                  style={styles.logo}
+                  resizeMode="contain"
+                />
+              </View>
+              <View style={styles.iconCircle}>
+                <Ionicons name="key-outline" size={32} color={BRAND_COLOR} />
+              </View>
+              <Text style={styles.title}>Quên mật khẩu?</Text>
+              <Text style={styles.subtitle}>
+                Nhập số điện thoại hoặc email đã đăng ký. Chúng tôi sẽ gửi mã OTP
+                xác thực gồm 6 chữ số để bạn đặt lại mật khẩu mới.
+              </Text>
+            </Animated.View>
+
+            <Animated.View
+              entering={FadeInDown.delay(200).duration(500).springify()}
+              style={styles.formContainer}
+            >
+              <Controller
+                control={requestControl}
+                name="phoneOrEmail"
+                render={({ field: { onChange, value } }) => (
+                  <Input
+                    label="Số điện thoại hoặc Email"
+                    value={value}
+                    onChangeText={onChange}
+                    error={requestErrors.phoneOrEmail?.message}
+                    leftIcon="mail-outline"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoFocus
+                    returnKeyType="done"
+                    containerStyle={styles.inputSpacing}
+                  />
+                )}
+              />
+
+              <Button
+                title="Gửi mã OTP"
+                onPress={handleRequestSubmit(onRequestOtp)}
+                loading={isLoading}
+                size="lg"
+              />
+            </Animated.View>
+          </View>
+        )}
+
+        {/* ── BƯỚC 2: NHẬP MÃ OTP VÀ THIẾT LẬP MẬT KHẨU MỚI ── */}
+        {step === 'VERIFY_OTP' && (
+          <View>
+            <Animated.View
+              entering={FadeInDown.delay(100).duration(500).springify()}
+              style={styles.headerContainer}
+            >
+              <View style={styles.iconCircle}>
+                <Ionicons name="shield-checkmark-outline" size={32} color={BRAND_COLOR} />
+              </View>
+              <Text style={styles.title}>Đặt lại mật khẩu</Text>
+              <Text style={styles.subtitle}>
+                Mã OTP xác thực đã được gửi đến:{'\n'}
+                <Text style={styles.highlight}>{targetAccount}</Text>
+              </Text>
+            </Animated.View>
+
+            <Animated.View
+              entering={FadeInDown.delay(200).duration(500).springify()}
+              style={styles.formContainer}
+            >
+              <Controller
+                control={resetControl}
+                name="code"
+                render={({ field: { onChange, value } }) => (
+                  <Input
+                    label="Mã OTP (6 chữ số)"
+                    value={value}
+                    onChangeText={onChange}
+                    error={resetErrors.code?.message}
+                    leftIcon="keypad-outline"
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    autoFocus
+                    containerStyle={styles.inputSpacing}
+                  />
+                )}
+              />
+
+              <Controller
+                control={resetControl}
+                name="newPassword"
+                render={({ field: { onChange, value } }) => (
+                  <View>
+                    <Input
+                      label="Mật khẩu mới"
+                      value={value}
+                      onChangeText={onChange}
+                      error={resetErrors.newPassword?.message}
+                      leftIcon="lock-closed-outline"
+                      secureTextEntry
+                      containerStyle={styles.inputSpacing}
+                    />
+                    {!resetErrors.newPassword && (
+                      <Text style={styles.passwordHint}>
+                        Tối thiểu 8 ký tự, gồm chữ hoa, chữ thường và số
+                      </Text>
+                    )}
+                  </View>
+                )}
+              />
+
+              <Controller
+                control={resetControl}
+                name="confirmPassword"
+                render={({ field: { onChange, value } }) => (
+                  <Input
+                    label="Xác nhận mật khẩu mới"
+                    value={value}
+                    onChangeText={onChange}
+                    error={resetErrors.confirmPassword?.message}
+                    leftIcon="lock-closed-outline"
+                    secureTextEntry
+                    containerStyle={styles.inputSpacing}
+                  />
+                )}
+              />
+
+              {/* Nút gửi lại OTP */}
+              <View style={styles.resendRow}>
+                {canResend ? (
+                  <Pressable onPress={onResendOtp} disabled={isLoading}>
+                    <Text style={styles.resendActionText}>Gửi lại mã OTP</Text>
+                  </Pressable>
+                ) : (
+                  <Text style={styles.resendCountdownText}>
+                    Gửi lại mã sau 0:{countdown < 10 ? `0${countdown}` : countdown}
+                  </Text>
+                )}
+              </View>
+
+              <Button
+                title="Xác nhận đổi mật khẩu"
+                onPress={handleResetSubmit(onResetPassword)}
+                loading={isLoading}
+                size="lg"
+              />
+            </Animated.View>
+          </View>
+        )}
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: Colors.neutral[0],
-    paddingHorizontal: Spacing.xl,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: Spacing.base, // 16px chuẩn
+  },
+  scrollContainer: {
+    paddingHorizontal: Spacing.base, // 16px chuẩn
+    flexGrow: 1,
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Spacing.base,
+  },
+  backButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: Spacing.xs,
+  },
+  backButtonText: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodyMd,
+    color: DARK_BG,
+    marginLeft: Spacing.xs,
   },
   closeButton: {
     width: 40,
@@ -195,8 +465,6 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.neutral[100],
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'flex-end',
-    marginBottom: Spacing.base,
   },
   closeButtonAbsolute: {
     position: 'absolute',
@@ -211,7 +479,7 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   headerContainer: {
-    marginBottom: Spacing['2xl'],
+    marginBottom: Spacing.xl,
   },
   iconCircle: {
     width: 64,
@@ -224,11 +492,11 @@ const styles = StyleSheet.create({
   },
   logoContainer: {
     alignItems: 'center',
-    marginBottom: Spacing.base,
+    marginBottom: Spacing.sm,
   },
   logo: {
     width: SCREEN_WIDTH * 0.45,
-    height: SCREEN_WIDTH * 0.22,
+    height: SCREEN_WIDTH * 0.18,
   },
   title: {
     fontFamily: FontFamily.bold,
@@ -244,10 +512,35 @@ const styles = StyleSheet.create({
     marginTop: Spacing.sm,
   },
   formContainer: {
-    gap: Spacing.xl,
+    gap: Spacing.lg,
   },
   inputSpacing: {
     marginBottom: 0,
+  },
+  passwordHint: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: TEXT_SECONDARY,
+    marginTop: 6,
+    paddingHorizontal: Spacing.xs,
+  },
+  resendRow: {
+    alignItems: 'center',
+    marginVertical: Spacing.xs,
+  },
+  resendCountdownText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_SECONDARY,
+  },
+  resendActionText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: BRAND_COLOR,
+  },
+  highlight: {
+    fontFamily: FontFamily.semiBold,
+    color: DARK_BG,
   },
   // Success state
   successContainer: {
@@ -276,10 +569,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: Spacing.sm,
     lineHeight: 24,
-  },
-  highlight: {
-    fontFamily: FontFamily.semiBold,
-    color: DARK_BG,
   },
   successButton: {
     width: '100%',

@@ -59,6 +59,8 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius, IconSize } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
+import { formatCurrency } from '@/utils/formatters';
+import { StatusChip } from '@/components/common/StatusChip';
 import {
   getDriverWallet,
   withdrawDriverWallet,
@@ -232,6 +234,7 @@ export default function DriverWalletScreen() {
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
   const [showAppChooser, setShowAppChooser] = useState(false);
   const [isSavingQR, setIsSavingQR] = useState(false);
+  const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(5);
 
   const loadWallet = useCallback(async () => {
     try {
@@ -551,7 +554,7 @@ export default function DriverWalletScreen() {
         {/* ─── Digital Partner Card ─── */}
         <Animated.View entering={FadeInDown.duration(400).delay(50)}>
           <LinearGradient
-            colors={['#1A1D2E', '#23293D', '#151824']}
+            colors={['#064E3B', '#047857', '#065F46']}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
             style={styles.cardGradient}
@@ -560,7 +563,7 @@ export default function DriverWalletScreen() {
             <View style={styles.cardTop}>
               <View style={styles.cardBrandRow}>
                 <View style={styles.cardChipIcon}>
-                  <Sparkle size={IconSize.sm} color="#00B37D" weight="fill" />
+                  <Sparkle size={IconSize.sm} color="#A7F3D0" weight="fill" />
                 </View>
                 <Text style={styles.cardBrandName}>SmartRide Partner</Text>
               </View>
@@ -574,8 +577,7 @@ export default function DriverWalletScreen() {
             <View style={styles.cardBalanceContainer}>
               <Text style={styles.balanceLabel}>SỐ DƯ KHẢ DỤNG</Text>
               <Text style={styles.balanceAmount}>
-                {wallet.availableBalance.toLocaleString('vi-VN')}
-                <Text style={styles.currencySymbol}> đ</Text>
+                {formatCurrency(wallet.availableBalance)}
               </Text>
             </View>
 
@@ -584,12 +586,12 @@ export default function DriverWalletScreen() {
               <View>
                 <Text style={styles.cardFooterLabel}>TIỀN CHỜ QUYẾT TOÁN</Text>
                 <Text style={styles.cardFooterValue}>
-                  {wallet.pendingBalance.toLocaleString('vi-VN')} đ
+                  {formatCurrency(wallet.pendingBalance)}
                 </Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={styles.cardFooterLabel}>HẠN MỨC TỐI THIỂU</Text>
-                <Text style={styles.cardFooterValue}>100.000 đ</Text>
+                <Text style={styles.cardFooterValue}>100.000 ₫</Text>
               </View>
             </View>
           </LinearGradient>
@@ -665,34 +667,54 @@ export default function DriverWalletScreen() {
         {/* ─── Weekly Earnings Chart ─── */}
         <Animated.View entering={FadeInDown.duration(400).delay(150)} style={styles.chartCard}>
           <View style={styles.chartHeader}>
-            <View>
+            <View style={{ flex: 1, marginRight: 8 }}>
               <Text style={styles.chartTitle}>Doanh thu tuần này</Text>
-              <Text style={styles.chartSubtitle}>Tổng: 6.620.000 đ • Đạt chỉ tiêu thưởng +15%</Text>
+              <Text style={styles.chartSubtitle}>
+                {selectedDayIndex !== null
+                  ? `${WEEKLY_DATA[selectedDayIndex].day}: ${formatCurrency(WEEKLY_DATA[selectedDayIndex].amount)}`
+                  : 'Tổng: 6.620.000 ₫ • Đạt chỉ tiêu thưởng +15%'}
+              </Text>
             </View>
-            <View style={styles.chartGrowthBadge}>
-              <TrendUp size={IconSize.xs} color={BRAND_COLOR} weight="bold" />
-              <Text style={styles.chartGrowthText}>+18.4%</Text>
-            </View>
+            <StatusChip label="+18.4%" variant="success" size="sm" />
           </View>
 
-          {/* Bars */}
+          {/* Interactive Bars with tap-to-show value */}
           <View style={styles.barsContainer}>
-            {WEEKLY_DATA.map((item, idx) => (
-              <View key={idx} style={styles.barCol}>
-                <View style={styles.barWrapper}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      { height: item.height },
-                      item.active && styles.barFillActive,
-                    ]}
-                  />
-                </View>
-                <Text style={[styles.barLabel, item.active && styles.barLabelActive]}>
-                  {item.day}
-                </Text>
-              </View>
-            ))}
+            {WEEKLY_DATA.map((item, idx) => {
+              const isSelected = selectedDayIndex === idx;
+              return (
+                <Pressable
+                  key={idx}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setSelectedDayIndex(idx);
+                  }}
+                  style={styles.barCol}
+                >
+                  <View style={styles.barWrapper}>
+                    {isSelected && (
+                      <View style={styles.barTooltip}>
+                        <Text style={styles.barTooltipText}>{Math.round(item.amount / 1000)}k</Text>
+                      </View>
+                    )}
+                    <View
+                      style={[
+                        styles.barFill,
+                        { height: item.height },
+                        item.active
+                          ? styles.barFillActive
+                          : isSelected
+                          ? styles.barFillSelected
+                          : styles.barFillInactive,
+                      ]}
+                    />
+                  </View>
+                  <Text style={[styles.barLabel, (item.active || isSelected) && styles.barLabelActive]}>
+                    {item.day}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         </Animated.View>
 
@@ -702,8 +724,7 @@ export default function DriverWalletScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.policyTitle}>Quy định ký quỹ đối tác</Text>
             <Text style={styles.policyText}>
-              Theo điều khoản class diagram ({'DriverWallet.minimum_balance'}), tài xế cần duy trì tối
-              thiểu 100.000 đ trong ví để khấu trừ phí sàn tự động khi hoàn thành các cuốc xe ghép.
+              Tài xế cần duy trì số dư khả dụng tối thiểu 100.000 ₫ trong ví để hệ thống tự động khấu trừ phí nền tảng khi nhận và hoàn thành các chuyến xe ghép.
             </Text>
           </View>
         </Animated.View>
@@ -1336,11 +1357,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
+    borderRadius: Radius.card, // 12px vuông vức
     padding: Spacing.base,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
+    borderColor: '#E2E8F0',
+    ...Shadows.subtle,
   },
   actionBtn: {
     alignItems: 'center',
@@ -1348,9 +1369,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   actionIconBox: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 44,
+    height: 44,
+    borderRadius: Radius.chip, // 8px vuông vức thay vì tròn
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1361,11 +1382,11 @@ const styles = StyleSheet.create({
   },
   chartCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
+    borderRadius: Radius.card, // 12px
     padding: Spacing.base,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
+    borderColor: '#E2E8F0',
+    ...Shadows.subtle,
   },
   chartHeader: {
     flexDirection: 'row',
@@ -1384,26 +1405,12 @@ const styles = StyleSheet.create({
     color: Colors.neutral[500],
     marginTop: 2,
   },
-  chartGrowthBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-  },
-  chartGrowthText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: BRAND_COLOR,
-  },
   barsContainer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-between',
     height: 130,
-    paddingTop: 10,
+    paddingTop: 16,
     paddingHorizontal: 4,
   },
   barCol: {
@@ -1414,17 +1421,36 @@ const styles = StyleSheet.create({
   barWrapper: {
     height: 110,
     justifyContent: 'flex-end',
-    width: 22,
+    width: 24,
     alignItems: 'center',
+    position: 'relative',
+  },
+  barTooltip: {
+    position: 'absolute',
+    top: -18,
+    backgroundColor: '#0F172A',
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    zIndex: 10,
+  },
+  barTooltipText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontFamily: FontFamily.bold,
   },
   barFill: {
     width: 14,
-    borderRadius: 7,
-    backgroundColor: Colors.neutral[200],
+    borderRadius: 4, // Vuông vức, không bo tròn tút đỉnh
   },
   barFillActive: {
     backgroundColor: BRAND_COLOR,
-    width: 16,
+  },
+  barFillSelected: {
+    backgroundColor: '#059669',
+  },
+  barFillInactive: {
+    backgroundColor: '#E2E8F0',
   },
   barLabel: {
     fontFamily: FontFamily.medium,
@@ -1439,11 +1465,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: Spacing.md,
-    backgroundColor: Colors.primary[50],
-    borderRadius: Radius.lg,
+    backgroundColor: '#F0FDF4',
+    borderRadius: Radius.card, // 12px
     padding: Spacing.md,
     borderWidth: 1,
-    borderColor: Colors.primary[100],
+    borderColor: '#B3EDDA',
   },
   policyTitle: {
     fontFamily: FontFamily.bold,
