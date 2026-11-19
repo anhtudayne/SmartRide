@@ -22,7 +22,7 @@ import { AdminService } from './admin.service.js';
 import { VerifyDriverDto } from './dto/verify-driver.dto.js';
 import { OnboardDriverDto } from './dto/onboard-driver.dto.js';
 import { CurrentUser, Roles } from '../common/decorators/index.js';
-import { Role, AccountStatus, DocumentType } from '@prisma/client';
+import { Role, AccountStatus, DocumentType, WithdrawalStatus } from '@prisma/client';
 
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
@@ -158,5 +158,51 @@ export class AdminController {
       search,
       status,
     });
+  }
+
+  @Get('withdrawals')
+  @ApiOperation({ summary: 'Lấy danh sách yêu cầu rút tiền của tài xế' })
+  @ApiResponse({ status: 200, description: 'Danh sách yêu cầu rút tiền' })
+  getWithdrawals(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('status') status?: WithdrawalStatus,
+  ) {
+    return this.adminService.getWithdrawalRequests({
+      page: page ? parseInt(page, 10) : 1,
+      limit: limit ? parseInt(limit, 10) : 20,
+      search,
+      status,
+    });
+  }
+
+  @Post('withdrawals/:id/confirm')
+  @ApiOperation({ summary: 'Xác nhận chuyển khoản và trừ tiền ví tài xế' })
+  @ApiResponse({ status: 200, description: 'Đã giải ngân và cập nhật ví thành công' })
+  confirmWithdrawal(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('userId') adminUserId: number,
+    @Body() body: { transferRef?: string; note?: string },
+  ) {
+    return this.adminService.confirmWithdrawal(id, adminUserId, body);
+  }
+
+  @Post('withdrawals/:id/reject')
+  @ApiOperation({ summary: 'Từ chối yêu cầu rút tiền' })
+  @ApiResponse({ status: 200, description: 'Đã từ chối yêu cầu thành công' })
+  rejectWithdrawal(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('userId') adminUserId: number,
+    @Body() body: { reason: string },
+  ) {
+    return this.adminService.rejectWithdrawal(id, adminUserId, body);
+  }
+
+  @Get('withdrawals/export-bulk')
+  @ApiOperation({ summary: 'Xuất file CSV danh sách chuyển khoản hàng loạt (Bulk Transfer)' })
+  @ApiResponse({ status: 200, description: 'Dữ liệu file bulk transfer' })
+  exportBulkTransfer(@Query('status') status?: WithdrawalStatus) {
+    return this.adminService.exportBulkTransfer(status || 'PENDING');
   }
 }

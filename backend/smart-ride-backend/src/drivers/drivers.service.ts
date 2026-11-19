@@ -126,50 +126,159 @@ export class DriversService {
   }
 
   /**
-   * Rút tiền từ ví tài xế (ghi trực tiếp vào PostgreSQL)
+   * Lấy thông tin tài khoản ngân hàng liên kết của tài xế
    */
-  async withdrawFromWallet(userId: number, amount: number, bankInfo?: string) {
+  async getBankAccount(userId: number) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        bankName: true,
+        bankAccountNumber: true,
+        bankAccountName: true,
+        bankBin: true,
+      },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Không tìm thấy thông tin tài xế');
+    }
+
+    return driver;
+  }
+
+  /**
+   * Cập nhật / liên kết tài khoản ngân hàng của tài xế
+   */
+  async updateBankAccount(
+    userId: number,
+    dto: { bankName: string; bankAccountNumber: string; bankAccountName: string; bankBin?: string },
+  ) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Không tìm thấy thông tin tài xế');
+    }
+
+    const normalizedHolder = (dto.bankAccountName || '')
+      .trim()
+      .toUpperCase();
+
+    const updated = await this.prisma.driver.update({
+      where: { id: driver.id },
+      data: {
+        bankName: dto.bankName.trim(),
+        bankAccountNumber: dto.bankAccountNumber.trim(),
+        bankAccountName: normalizedHolder,
+        bankBin: dto.bankBin?.trim() || null,
+      },
+      select: {
+        id: true,
+        bankName: true,
+        bankAccountNumber: true,
+        bankAccountName: true,
+        bankBin: true,
+      },
+    });
+
+    return {
+      message: 'Cập nhật tài khoản ngân hàng thành công',
+      data: updated,
+    };
+  }
+
+  /**
+   * Tạo yêu cầu rút tiền từ ví tài xế (chờ Admin duyệt & chuyển khoản)
+   */
+  async createWithdrawalRequest(userId: number, amount: number) {
     if (!amount || amount < 50000) {
       throw new BadRequestException('Số tiền rút tối thiểu là 50.000đ');
     }
 
     const driver = await this.prisma.driver.findUnique({
       where: { userId },
-      include: { wallet: true },
+      include: {
+        wallet: true,
+        user: { select: { fullname: true } },
+      },
     });
 
     if (!driver || !driver.wallet) {
       throw new NotFoundException('Không tìm thấy ví tài xế');
     }
 
-    if (Number(driver.wallet.balance) < amount) {
-      throw new BadRequestException('Số dư ví không đủ để thực hiện giao dịch');
+    if (!driver.bankAccountNumber || !driver.bankName) {
+      throw new BadRequestException(
+        'Vui lòng liên kết tài khoản ngân hàng nhận tiền trước khi rút',
+      );
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const updatedWallet = await tx.driverWallet.update({
-        where: { id: driver.wallet!.id },
-        data: {
-          balance: { decrement: amount },
-        },
-      });
+    const currentBalance = Number(driver.wallet.balance);
+    const minBalance = Number(driver.wallet.minimumBalance || 100000);
 
-      const transaction = await tx.walletTransaction.create({
-        data: {
-          walletId: driver.wallet!.id,
-          type: TransactionType.PLATFORM_FEE,
-          amount: -amount,
-          balanceAfter: updatedWallet.balance,
-          description: bankInfo || 'Rút tiền về tài khoản ngân hàng liên kết',
-          transactionRef: `WD-${Date.now()}`,
-        },
-      });
-
-      return {
-        wallet: updatedWallet,
-        transaction,
-      };
+    // Tính tổng số tiền các yêu cầu đang chờ duyệt (PENDING)
+    const pendingWithdrawals = await this.prisma.withdrawalRequest.aggregate({
+      where: {
+        driverId: driver.id,
+        status: 'PENDING',
+      },
+      _sum: { amount: true },
     });
+    const totalPending = Number(pendingWithdrawals._sum.amount || 0);
+
+    const availableToWithdraw = currentBalance - totalPending - minBalance;
+
+    if (amount > availableToWithdraw) {
+      throw new BadRequestException(
+        `Số dư khả dụng không đủ để rút ${amount.toLocaleString('vi-VN')}đ. Số dư ví: ${currentBalance.toLocaleString('vi-VN')}đ, đang chờ duyệt: ${totalPending.toLocaleString('vi-VN')}đ, hạn mức duy trì: ${minBalance.toLocaleString('vi-VN')}đ.`,
+      );
+    }
+
+    const request = await this.prisma.withdrawalRequest.create({
+      data: {
+        driverId: driver.id,
+        amount,
+        bankName: driver.bankName,
+        bankAccount: driver.bankAccountNumber,
+        accountHolder: driver.bankAccountName || driver.user.fullname,
+        bankBin: driver.bankBin,
+        status: 'PENDING',
+      },
+    });
+
+    return {
+      success: true,
+      message: 'Đã gửi yêu cầu rút tiền thành công. Ban quản trị sẽ đối soát và giải ngân sớm nhất.',
+      request,
+    };
+  }
+
+  /**
+   * Lấy lịch sử yêu cầu rút tiền của tài xế
+   */
+  async getDriverWithdrawals(userId: number) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Không tìm thấy thông tin tài xế');
+    }
+
+    return this.prisma.withdrawalRequest.findMany({
+      where: { driverId: driver.id },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+  }
+
+  /**
+   * Rút tiền từ ví tài xế (forward sang tạo yêu cầu rút tiền để Admin duyệt)
+   */
+  async withdrawFromWallet(userId: number, amount: number, bankInfo?: string) {
+    return this.createWithdrawalRequest(userId, amount);
   }
 
   /**

@@ -6,6 +6,7 @@ import { VerificationsView } from './components/views/VerificationsView';
 import { DriversView, type DriverAccount } from './components/views/DriversView';
 import { UsersView } from './components/views/UsersView';
 import { TransactionsView, type FinancialTransactionItem, type FinancialSummary } from './components/views/TransactionsView';
+import { WithdrawalsView } from './components/views/WithdrawalsView';
 import { InspectionModal } from './components/modals/InspectionModal';
 import { DriverDocsModal } from './components/modals/DriverDocsModal';
 import { TransferModal } from './components/modals/TransferModal';
@@ -298,6 +299,8 @@ export default function App() {
             onRefresh={() => loadUsers()}
             onOpenOnboard={handleOpenOnboardGeneral}
             onUpgradeUser={handleOpenOnboardForUser}
+            onOpenTransfer={(driver) => setSelectedDriverForTransfer(driver)}
+            onNavigateToDrivers={() => setActiveTab('drivers')}
           />
         )}
 
@@ -308,6 +311,10 @@ export default function App() {
             isLoading={isLoadingTransactions}
             onRefresh={loadTransactions}
           />
+        )}
+
+        {activeTab === 'withdrawals' && (
+          <WithdrawalsView />
         )}
       </div>
 
@@ -351,6 +358,25 @@ export default function App() {
                   };
                 }
                 return d;
+              }),
+            );
+            setUsers((prev) =>
+              prev.map((u) => {
+                const uId = u.id || u.userId;
+                const targetId = selectedDriverForTransfer.userId;
+                if (uId === targetId) {
+                  return {
+                    ...u,
+                    driver: {
+                      ...u.driver,
+                      wallet: {
+                        ...u.driver?.wallet,
+                        balance: newBalance,
+                      },
+                    },
+                  };
+                }
+                return u;
               }),
             );
           }}

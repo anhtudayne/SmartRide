@@ -131,6 +131,13 @@ enum StopStatus {
 enum TransactionType {
   TOP_UP
   PLATFORM_FEE
+  WITHDRAWAL
+}
+
+enum WithdrawalStatus {
+  PENDING
+  COMPLETED
+  REJECTED
 }
 
 enum NotificationType {
@@ -141,6 +148,7 @@ enum NotificationType {
   RIDE_REQUEST_MATCH
   TRIP_CANCELLED
   REVIEW_REMINDER
+  WALLET_WITHDRAWAL
   SYSTEM
 }
 
@@ -230,16 +238,44 @@ model Driver {
   id                 Int                       @id @default(autoincrement())
   userId             Int                       @unique @map("user_id")
   acceptanceStrategy RequestAcceptanceStrategy @default(AUTO_ACCEPT) @map("acceptance_strategy")
+  bankName           String?                   @map("bank_name")
+  bankAccountNumber  String?                   @map("bank_account_number")
+  bankAccountName    String?                   @map("bank_account_name")
+  bankBin            String?                   @map("bank_bin")
 
-  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  statistics      DriverStatistics?
-  wallet          DriverWallet?
-  operatingRoutes OperatingRoute[]
-  vehicles        Vehicle[]
-  documents       DriverDocument[]
-  trips           Trip[]
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  statistics         DriverStatistics?
+  wallet             DriverWallet?
+  operatingRoutes    OperatingRoute[]
+  vehicles           Vehicle[]
+  documents          DriverDocument[]
+  trips              Trip[]
+  withdrawalRequests WithdrawalRequest[]
 
   @@map("drivers")
+}
+
+// ── WithdrawalRequest (Yêu cầu rút tiền từ ví tài xế) ──────────────────────
+model WithdrawalRequest {
+  id            Int              @id @default(autoincrement()) @map("request_id")
+  driverId      Int              @map("driver_id")
+  amount        Decimal          @db.Decimal(12, 2)
+  bankName      String           @map("bank_name")
+  bankAccount   String           @map("bank_account")
+  accountHolder String           @map("account_holder")
+  bankBin       String?          @map("bank_bin")
+  status        WithdrawalStatus @default(PENDING)
+  adminNote     String?          @map("admin_note")
+  transferRef   String?          @map("transfer_ref")
+  processedAt   DateTime?        @map("processed_at")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId])
+  @@index([status])
+  @@map("withdrawal_requests")
 }
 
 // ── Notification ────────────────────────────────────────────────────────────

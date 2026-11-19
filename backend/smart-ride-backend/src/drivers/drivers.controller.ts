@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, ParseIntPipe } from '@nestjs/common';
+import { Controller, Post, Get, Put, Body, Param, ParseIntPipe } from '@nestjs/common';
 import {
   ApiTags,
   ApiOperation,
@@ -9,6 +9,7 @@ import { DriversService } from './drivers.service.js';
 import { RegisterDriverDto } from './dto/register-driver.dto.js';
 import { CreateDriverDocumentDto } from './dto/create-driver-document.dto.js';
 import { TopUpWalletDto } from './dto/top-up-wallet.dto.js';
+import { UpdateBankAccountDto } from './dto/update-bank-account.dto.js';
 import { CurrentUser } from '../common/decorators/index.js';
 
 @ApiTags('Drivers')
@@ -59,9 +60,43 @@ export class DriversController {
     return this.driversService.addDriverDocument(userId, dto);
   }
 
+  @Get('bank-account')
+  @ApiOperation({ summary: 'Lấy thông tin tài khoản ngân hàng liên kết của tài xế' })
+  @ApiResponse({ status: 200, description: 'Thông tin tài khoản ngân hàng' })
+  getBankAccount(@CurrentUser('userId') userId: number) {
+    return this.driversService.getBankAccount(userId);
+  }
+
+  @Put('bank-account')
+  @ApiOperation({ summary: 'Cập nhật tài khoản ngân hàng liên kết của tài xế' })
+  @ApiResponse({ status: 200, description: 'Cập nhật tài khoản ngân hàng thành công' })
+  updateBankAccount(
+    @CurrentUser('userId') userId: number,
+    @Body() dto: UpdateBankAccountDto,
+  ) {
+    return this.driversService.updateBankAccount(userId, dto);
+  }
+
+  @Post('wallet/withdraw-request')
+  @ApiOperation({ summary: 'Tạo yêu cầu rút tiền từ ví tài xế' })
+  @ApiResponse({ status: 201, description: 'Tạo yêu cầu rút tiền thành công' })
+  createWithdrawRequest(
+    @CurrentUser('userId') userId: number,
+    @Body() body: { amount: number },
+  ) {
+    return this.driversService.createWithdrawalRequest(userId, Number(body.amount));
+  }
+
+  @Get('wallet/withdraw-requests')
+  @ApiOperation({ summary: 'Lấy danh sách yêu cầu rút tiền của tài xế' })
+  @ApiResponse({ status: 200, description: 'Danh sách yêu cầu rút tiền' })
+  getWithdrawRequests(@CurrentUser('userId') userId: number) {
+    return this.driversService.getDriverWithdrawals(userId);
+  }
+
   @Post('wallet/withdraw')
-  @ApiOperation({ summary: 'Rút tiền từ ví tài xế' })
-  @ApiResponse({ status: 201, description: 'Rút tiền thành công' })
+  @ApiOperation({ summary: 'Rút tiền từ ví tài xế (forward sang tạo yêu cầu rút tiền)' })
+  @ApiResponse({ status: 201, description: 'Tạo yêu cầu rút tiền thành công' })
   withdrawWallet(
     @CurrentUser('userId') userId: number,
     @Body() body: { amount: number; bankInfo?: string },

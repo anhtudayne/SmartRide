@@ -189,11 +189,13 @@ export interface WalletInfo {
   balance: number;
   availableBalance: number;
   pendingBalance: number;
+  minimumBalance?: number;
   totalEarned: number;
   totalWithdrawn: number;
   bankName: string;
   bankAccount: string;
   bankHolder: string;
+  bankBin?: string;
   transactions: WalletTransaction[];
   recentTransactions: WalletTransaction[];
 }
@@ -992,23 +994,53 @@ export async function getDriverWallet(): Promise<WalletInfo> {
     .reduce((sum, t) => sum + Math.abs(t.amount), 0);
 
   const balanceNum = Number(wallet?.balance || 0);
+  const minBalance = Number(wallet?.minimumBalance || 100000);
 
   return {
     balance: balanceNum,
     availableBalance: balanceNum,
     pendingBalance: 0,
+    minimumBalance: minBalance,
     totalEarned,
     totalWithdrawn,
-    bankName: 'Vietcombank',
-    bankAccount: '****6789',
-    bankHolder: userName,
+    bankName: driver?.bankName || '',
+    bankAccount: driver?.bankAccountNumber || '',
+    bankHolder: driver?.bankAccountName || userName,
+    bankBin: driver?.bankBin || '',
     transactions,
     recentTransactions: transactions,
   };
 }
 
+export interface DriverBankAccount {
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountName: string;
+  bankBin?: string;
+}
+
+export async function getDriverBankAccount(): Promise<DriverBankAccount> {
+  const res = await api.get('/drivers/bank-account');
+  return res.data?.data ?? res.data;
+}
+
+export async function updateDriverBankAccount(data: DriverBankAccount) {
+  const res = await api.put('/drivers/bank-account', data);
+  return res.data?.data ?? res.data;
+}
+
+export async function requestDriverWithdrawal(amount: number) {
+  const res = await api.post('/drivers/wallet/withdraw-request', { amount });
+  return res.data?.data ?? res.data;
+}
+
+export async function getDriverWithdrawalRequests() {
+  const res = await api.get('/drivers/wallet/withdraw-requests');
+  return res.data?.data ?? res.data;
+}
+
 export async function withdrawDriverWallet(amount: number, bankInfo?: string) {
-  const res = await api.post('/drivers/wallet/withdraw', { amount, bankInfo });
+  const res = await api.post('/drivers/wallet/withdraw-request', { amount });
   return res.data?.data ?? res.data;
 }
 
