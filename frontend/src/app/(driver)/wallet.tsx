@@ -98,21 +98,43 @@ interface PaymentAppOption {
 interface PopularBank {
   name: string;
   shortName: string;
+  code: string;
   bin: string;
+  logoUrl: string;
 }
 
 const POPULAR_BANKS: PopularBank[] = [
-  { name: 'Vietcombank', shortName: 'VCB', bin: '970436' },
-  { name: 'MB Bank', shortName: 'MB', bin: '970422' },
-  { name: 'Techcombank', shortName: 'TCB', bin: '970407' },
-  { name: 'BIDV', shortName: 'BIDV', bin: '970418' },
-  { name: 'VietinBank', shortName: 'Vietin', bin: '970415' },
-  { name: 'ACB', shortName: 'ACB', bin: '970416' },
-  { name: 'TPBank', shortName: 'TPB', bin: '970423' },
-  { name: 'VPBank', shortName: 'VPB', bin: '970432' },
-  { name: 'Agribank', shortName: 'Agribank', bin: '970405' },
-  { name: 'Sacombank', shortName: 'STB', bin: '970403' },
+  { name: 'Vietcombank', shortName: 'VCB', code: 'VCB', bin: '970436', logoUrl: 'https://cdn.vietqr.io/img/VCB.png' },
+  { name: 'MB Bank', shortName: 'MB', code: 'MB', bin: '970422', logoUrl: 'https://cdn.vietqr.io/img/MB.png' },
+  { name: 'Techcombank', shortName: 'TCB', code: 'TCB', bin: '970407', logoUrl: 'https://cdn.vietqr.io/img/TCB.png' },
+  { name: 'BIDV', shortName: 'BIDV', code: 'BIDV', bin: '970418', logoUrl: 'https://cdn.vietqr.io/img/BIDV.png' },
+  { name: 'VietinBank', shortName: 'Vietin', code: 'ICB', bin: '970415', logoUrl: 'https://cdn.vietqr.io/img/ICB.png' },
+  { name: 'ACB', shortName: 'ACB', code: 'ACB', bin: '970416', logoUrl: 'https://cdn.vietqr.io/img/ACB.png' },
+  { name: 'TPBank', shortName: 'TPB', code: 'TPB', bin: '970423', logoUrl: 'https://cdn.vietqr.io/img/TPB.png' },
+  { name: 'VPBank', shortName: 'VPB', code: 'VPB', bin: '970432', logoUrl: 'https://cdn.vietqr.io/img/VPB.png' },
+  { name: 'Agribank', shortName: 'Agribank', code: 'VBA', bin: '970405', logoUrl: 'https://cdn.vietqr.io/img/VBA.png' },
+  { name: 'Sacombank', shortName: 'STB', code: 'STB', bin: '970403', logoUrl: 'https://cdn.vietqr.io/img/STB.png' },
+  { name: 'HDBank', shortName: 'HDB', code: 'HDB', bin: '970437', logoUrl: 'https://cdn.vietqr.io/img/HDB.png' },
+  { name: 'OCB', shortName: 'OCB', code: 'OCB', bin: '970448', logoUrl: 'https://cdn.vietqr.io/img/OCB.png' },
+  { name: 'SHB', shortName: 'SHB', code: 'SHB', bin: '970443', logoUrl: 'https://cdn.vietqr.io/img/SHB.png' },
+  { name: 'VIB', shortName: 'VIB', code: 'VIB', bin: '970441', logoUrl: 'https://cdn.vietqr.io/img/VIB.png' },
 ];
+
+function getBankLogoUrl(bankNameOrBin?: string): string | null {
+  if (!bankNameOrBin) return null;
+  const q = bankNameOrBin.trim().toLowerCase();
+  const bank = POPULAR_BANKS.find(
+    (b) =>
+      b.bin === q ||
+      b.code.toLowerCase() === q ||
+      b.shortName.toLowerCase() === q ||
+      b.name.toLowerCase() === q ||
+      b.name.toLowerCase().includes(q) ||
+      q.includes(b.name.toLowerCase()) ||
+      q.includes(b.shortName.toLowerCase()),
+  );
+  return bank ? bank.logoUrl : null;
+}
 
 const PAYMENT_APP_OPTIONS: PaymentAppOption[] = [
   {
@@ -282,7 +304,9 @@ export default function DriverWalletScreen() {
             setSelectedBank({
               name: data.bankName,
               shortName: data.bankName,
+              code: data.bankName,
               bin: data.bankBin || '',
+              logoUrl: getBankLogoUrl(data.bankName) || 'https://cdn.vietqr.io/img/VCB.png',
             });
           }
         }
@@ -912,7 +936,29 @@ export default function DriverWalletScreen() {
 
             {wallet?.bankAccount ? (
               <View style={styles.bankPreviewBox}>
-                <Bank size={IconSize.md} color={BRAND_COLOR} weight="fill" />
+                <View
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 8,
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 2,
+                    marginRight: 8,
+                  }}
+                >
+                  {getBankLogoUrl(wallet.bankBin || wallet.bankName) ? (
+                    <Image
+                      source={{ uri: getBankLogoUrl(wallet.bankBin || wallet.bankName)! }}
+                      style={{ width: 30, height: 30, resizeMode: 'contain' }}
+                    />
+                  ) : (
+                    <Bank size={IconSize.md} color={BRAND_COLOR} weight="fill" />
+                  )}
+                </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.bankName}>{wallet.bankName}</Text>
                   <Text style={styles.bankNumber}>
@@ -1019,8 +1065,13 @@ export default function DriverWalletScreen() {
             </View>
 
             <Text style={[styles.inputLabel, { marginTop: Spacing.xs }]}>Ngân hàng thụ hưởng</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 8, maxHeight: 40 }}>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginVertical: 8, maxHeight: 48 }}
+              contentContainerStyle={{ paddingVertical: 2, paddingHorizontal: 2 }}
+            >
+              <View style={{ flexDirection: 'row', gap: 8 }}>
                 {POPULAR_BANKS.map((b) => {
                   const isSelected = selectedBank.bin === b.bin;
                   return (
@@ -1031,19 +1082,40 @@ export default function DriverWalletScreen() {
                         setSelectedBank(b);
                       }}
                       style={{
-                        paddingHorizontal: 12,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        paddingHorizontal: 10,
                         paddingVertical: 6,
-                        borderRadius: 8,
-                        backgroundColor: isSelected ? '#E6F9F2' : Colors.neutral[100],
-                        borderWidth: 1,
-                        borderColor: isSelected ? BRAND_COLOR : 'transparent',
+                        borderRadius: 10,
+                        backgroundColor: isSelected ? '#E6F9F2' : '#F8FAFC',
+                        borderWidth: 1.5,
+                        borderColor: isSelected ? BRAND_COLOR : '#E2E8F0',
+                        gap: 6,
                       }}
                     >
+                      <View
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 6,
+                          backgroundColor: '#FFFFFF',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          borderWidth: 0.5,
+                          borderColor: '#E2E8F0',
+                          padding: 2,
+                        }}
+                      >
+                        <Image
+                          source={{ uri: b.logoUrl }}
+                          style={{ width: 20, height: 20, resizeMode: 'contain' }}
+                        />
+                      </View>
                       <Text
                         style={{
                           fontSize: 12,
                           fontFamily: FontFamily.bold,
-                          color: isSelected ? BRAND_COLOR : Colors.neutral[700],
+                          color: isSelected ? BRAND_COLOR : Colors.neutral[800],
                         }}
                       >
                         {b.shortName}
@@ -1053,6 +1125,49 @@ export default function DriverWalletScreen() {
                 })}
               </View>
             </ScrollView>
+
+            {/* Selected Bank Banner */}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: '#F0FDF4',
+                borderWidth: 1,
+                borderColor: '#BBF7D0',
+                borderRadius: Radius.md,
+                padding: 10,
+                marginTop: 2,
+                marginBottom: Spacing.xs,
+                gap: 10,
+              }}
+            >
+              <View
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 8,
+                  backgroundColor: '#FFFFFF',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderWidth: 1,
+                  borderColor: '#DCFCE7',
+                  padding: 3,
+                }}
+              >
+                <Image
+                  source={{ uri: selectedBank.logoUrl }}
+                  style={{ width: 30, height: 30, resizeMode: 'contain' }}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontFamily: FontFamily.bold, fontSize: 13, color: '#166534' }}>
+                  {selectedBank.name}
+                </Text>
+                <Text style={{ fontFamily: FontFamily.medium, fontSize: 11, color: '#15803D' }}>
+                  Mã BIN VietQR: {selectedBank.bin} • {selectedBank.shortName}
+                </Text>
+              </View>
+            </View>
 
             <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>Số tài khoản ngân hàng</Text>
             <View style={styles.withdrawInputWrapper}>

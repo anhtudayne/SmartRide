@@ -47,6 +47,54 @@ export interface WithdrawalSummary {
   rejectedAmount: number;
 }
 
+const BANK_LOGOS: Record<string, string> = {
+  vcb: 'https://cdn.vietqr.io/img/VCB.png',
+  vietcombank: 'https://cdn.vietqr.io/img/VCB.png',
+  '970436': 'https://cdn.vietqr.io/img/VCB.png',
+  mb: 'https://cdn.vietqr.io/img/MB.png',
+  mbbank: 'https://cdn.vietqr.io/img/MB.png',
+  '970422': 'https://cdn.vietqr.io/img/MB.png',
+  tcb: 'https://cdn.vietqr.io/img/TCB.png',
+  techcombank: 'https://cdn.vietqr.io/img/TCB.png',
+  '970407': 'https://cdn.vietqr.io/img/TCB.png',
+  bidv: 'https://cdn.vietqr.io/img/BIDV.png',
+  '970418': 'https://cdn.vietqr.io/img/BIDV.png',
+  icb: 'https://cdn.vietqr.io/img/ICB.png',
+  vietin: 'https://cdn.vietqr.io/img/ICB.png',
+  vietinbank: 'https://cdn.vietqr.io/img/ICB.png',
+  '970415': 'https://cdn.vietqr.io/img/ICB.png',
+  acb: 'https://cdn.vietqr.io/img/ACB.png',
+  '970416': 'https://cdn.vietqr.io/img/ACB.png',
+  tpb: 'https://cdn.vietqr.io/img/TPB.png',
+  tpbank: 'https://cdn.vietqr.io/img/TPB.png',
+  '970423': 'https://cdn.vietqr.io/img/TPB.png',
+  vpb: 'https://cdn.vietqr.io/img/VPB.png',
+  vpbank: 'https://cdn.vietqr.io/img/VPB.png',
+  '970432': 'https://cdn.vietqr.io/img/VPB.png',
+  agribank: 'https://cdn.vietqr.io/img/VBA.png',
+  vba: 'https://cdn.vietqr.io/img/VBA.png',
+  '970405': 'https://cdn.vietqr.io/img/VBA.png',
+  stb: 'https://cdn.vietqr.io/img/STB.png',
+  sacombank: 'https://cdn.vietqr.io/img/STB.png',
+  '970403': 'https://cdn.vietqr.io/img/STB.png',
+  hdbank: 'https://cdn.vietqr.io/img/HDB.png',
+  hdb: 'https://cdn.vietqr.io/img/HDB.png',
+  '970437': 'https://cdn.vietqr.io/img/HDB.png',
+  ocb: 'https://cdn.vietqr.io/img/OCB.png',
+  '970448': 'https://cdn.vietqr.io/img/OCB.png',
+  shb: 'https://cdn.vietqr.io/img/SHB.png',
+  '970443': 'https://cdn.vietqr.io/img/SHB.png',
+  vib: 'https://cdn.vietqr.io/img/VIB.png',
+  '970441': 'https://cdn.vietqr.io/img/VIB.png',
+};
+
+function getBankLogo(bankName?: string, bankBin?: string): string | null {
+  if (bankBin && BANK_LOGOS[bankBin]) return BANK_LOGOS[bankBin];
+  if (!bankName) return null;
+  const clean = bankName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return BANK_LOGOS[clean] || BANK_LOGOS[bankName.toLowerCase()] || null;
+}
+
 export const WithdrawalsView: React.FC = () => {
   const [items, setItems] = useState<WithdrawalItem[]>([]);
   const [summary, setSummary] = useState<WithdrawalSummary>({
@@ -541,8 +589,16 @@ export const WithdrawalsView: React.FC = () => {
 
                       {/* Thông tin ngân hàng */}
                       <td style={{ padding: '14px 16px', verticalAlign: 'middle' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <Building size={14} color="#6366F1" />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          {getBankLogo(item.bankName, item.bankBin) ? (
+                            <img
+                              src={getBankLogo(item.bankName, item.bankBin)!}
+                              alt=""
+                              style={{ width: '22px', height: '22px', objectFit: 'contain', borderRadius: '4px' }}
+                            />
+                          ) : (
+                            <Building size={14} color="#6366F1" />
+                          )}
                           <span style={{ fontWeight: 600, fontSize: '13px', color: '#1E293B' }}>{item.bankName}</span>
                           {item.bankBin && (
                             <span style={{ fontSize: '10px', background: '#EEF2FF', color: '#4F46E5', padding: '1px 5px', borderRadius: '4px' }}>
@@ -795,9 +851,18 @@ export const WithdrawalsView: React.FC = () => {
                   <span style={{ color: '#64748B' }}>Số dư ví hiện tại:</span>
                   <span style={{ fontWeight: 600, color: '#059669' }}>{formatVND(confirmModalItem.walletBalance)}</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ color: '#64748B' }}>Ngân hàng thụ hưởng:</span>
-                  <span style={{ fontWeight: 600, color: '#0F172A' }}>{confirmModalItem.bankName}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {getBankLogo(confirmModalItem.bankName, confirmModalItem.bankBin) && (
+                      <img
+                        src={getBankLogo(confirmModalItem.bankName, confirmModalItem.bankBin)!}
+                        alt=""
+                        style={{ width: '20px', height: '20px', objectFit: 'contain' }}
+                      />
+                    )}
+                    <span style={{ fontWeight: 600, color: '#0F172A' }}>{confirmModalItem.bankName}</span>
+                  </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#64748B' }}>Số tài khoản:</span>
