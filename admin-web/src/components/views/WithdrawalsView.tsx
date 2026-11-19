@@ -11,6 +11,7 @@ import {
   Building,
   AlertTriangle,
   FileSpreadsheet,
+  ShieldCheck,
 } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { Button } from '../ui/Button';
@@ -151,12 +152,7 @@ export const WithdrawalsView: React.FC = () => {
   const loadWithdrawals = async () => {
     setIsLoading(true);
     try {
-      const res = await api.get('/admin/withdrawals', {
-        params: {
-          search: searchQuery || undefined,
-          status: statusFilter !== 'ALL' ? statusFilter : undefined,
-        },
-      });
+      const res = await api.get('/admin/withdrawals');
       if (res.data) {
         setItems(res.data.items || []);
         if (res.data.summary) {
@@ -172,12 +168,25 @@ export const WithdrawalsView: React.FC = () => {
 
   useEffect(() => {
     loadWithdrawals();
-  }, [statusFilter]);
+  }, []);
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    loadWithdrawals();
-  };
+  // Filtered items (client-side for real-time responsiveness)
+  const filteredItems = items.filter((item) => {
+    if (statusFilter !== 'ALL' && item.status !== statusFilter) {
+      return false;
+    }
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.trim().toLowerCase();
+    return (
+      item.requestCode.toLowerCase().includes(q) ||
+      item.driverName.toLowerCase().includes(q) ||
+      (item.driverPhone || '').toLowerCase().includes(q) ||
+      item.bankAccount.toLowerCase().includes(q) ||
+      item.bankName.toLowerCase().includes(q) ||
+      item.accountHolder.toLowerCase().includes(q) ||
+      (item.transferRef || '').toLowerCase().includes(q)
+    );
+  });
 
   // Download Bulk Transfer CSV
   const handleExportBulkTransfer = async () => {
@@ -256,7 +265,7 @@ export const WithdrawalsView: React.FC = () => {
   };
 
   return (
-    <div className="view-container">
+    <>
       <PageHeader
         title="Yêu cầu Rút tiền & Giải ngân"
         description="Quản lý duyệt yêu cầu rút tiền từ ví tài xế, tự động khấu trừ ví và hỗ trợ xuất file Bulk Transfer chuyển khoản hàng loạt qua ngân hàng."
@@ -269,7 +278,7 @@ export const WithdrawalsView: React.FC = () => {
             <Button
               variant="secondary"
               size="sm"
-              icon={<RotateCw size={14} className={isLoading ? 'spin-anim' : ''} />}
+              icon={<RotateCw size={13} className={isLoading ? 'spin-anim' : ''} />}
               onClick={loadWithdrawals}
               disabled={isLoading}
             >
@@ -289,242 +298,253 @@ export const WithdrawalsView: React.FC = () => {
       />
 
       <div className="content-body">
-        {/* KPI Summary Cards */}
-        <div className="stats-grid" style={{ marginBottom: '24px' }}>
+        {/* ── KPI Cards ── */}
+        <div className="stats-grid">
           {/* Card 1: Chờ xử lý */}
           <div
-            className="kpi-card"
             style={{
-              borderLeft: '4px solid #F59E0B',
-              backgroundColor: '#FFFDF5',
+              backgroundColor: '#FFFFFF',
+              borderRadius: 'var(--radius-sm)',
+              padding: '18px 20px',
+              border: statusFilter === 'PENDING' ? '2px solid #F59E0B' : '1px solid var(--color-border)',
+              boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
               cursor: 'pointer',
+              transition: 'all 0.15s ease',
             }}
-            onClick={() => setStatusFilter('PENDING')}
+            onClick={() => setStatusFilter(statusFilter === 'PENDING' ? 'ALL' : 'PENDING')}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <span className="kpi-label" style={{ color: '#B45309' }}>
-                  Chờ giải ngân & chuyển khoản
-                </span>
-                <div className="kpi-value" style={{ color: '#92400E', marginTop: '6px' }}>
-                  {formatVND(summary.pendingAmount)}
-                </div>
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <span style={{ fontSize: '13px', color: 'var(--color-text-muted)', fontWeight: 500 }}>
+                Chờ giải ngân & chuyển khoản
+              </span>
               <div
                 style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '8px',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: 'var(--radius-sm)',
                   backgroundColor: '#FEF3C7',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: '#D97706',
                 }}
               >
-                <Clock size={18} />
+                <Clock size={18} color="#D97706" />
               </div>
             </div>
-            <div style={{ fontSize: '12px', color: '#B45309', marginTop: '10px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <div style={{ fontSize: '24px', fontWeight: 700, color: '#D97706', letterSpacing: '-0.5px' }}>
+              {formatVND(summary.pendingAmount)}
+            </div>
+            <div style={{ fontSize: '12px', color: '#B45309', marginTop: '4px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '4px' }}>
               <strong>{summary.pendingCount}</strong> yêu cầu đang chờ Admin chuyển khoản
             </div>
           </div>
 
-          {/* Card 2: Đã giải ngân */}
+          {/* Card 2: Đã giải ngân (Hero Card matching TransactionsView) */}
           <div
-            className="kpi-card"
             style={{
-              borderLeft: '4px solid #10B981',
-              backgroundColor: '#F0FDF4',
+              background: 'linear-gradient(135deg, #064E3B 0%, #047857 100%)',
+              borderRadius: 'var(--radius-sm)',
+              padding: '18px 20px',
+              color: '#FFFFFF',
+              boxShadow: '0 2px 8px rgba(4, 120, 87, 0.15)',
+              border: '1px solid #059669',
               cursor: 'pointer',
+              transition: 'all 0.15s ease',
             }}
-            onClick={() => setStatusFilter('COMPLETED')}
+            onClick={() => setStatusFilter(statusFilter === 'COMPLETED' ? 'ALL' : 'COMPLETED')}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <span className="kpi-label" style={{ color: '#047857' }}>
-                  Đã giải ngân thành công
-                </span>
-                <div className="kpi-value" style={{ color: '#065F46', marginTop: '6px' }}>
-                  {formatVND(summary.completedAmount)}
-                </div>
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <span style={{ fontSize: '13px', opacity: 0.9, fontWeight: 500 }}>
+                Đã giải ngân thành công
+              </span>
               <div
                 style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '8px',
-                  backgroundColor: '#D1FAE5',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: 'var(--radius-sm)',
+                  backgroundColor: 'rgba(255, 255, 255, 0.2)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: '#059669',
                 }}
               >
-                <CheckCircle2 size={18} />
+                <CheckCircle2 size={18} color="#FFFFFF" />
               </div>
             </div>
-            <div style={{ fontSize: '12px', color: '#047857', marginTop: '10px' }}>
-              <strong>{summary.completedCount}</strong> yêu cầu đã hoàn tất trừ ví
+            <div style={{ fontSize: '24px', fontWeight: 700, letterSpacing: '-0.5px' }}>
+              {formatVND(summary.completedAmount)}
+            </div>
+            <div style={{ fontSize: '12px', opacity: 0.85, marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <ShieldCheck size={14} /> {summary.completedCount} yêu cầu đã hoàn tất trừ ví
             </div>
           </div>
 
           {/* Card 3: Từ chối */}
           <div
-            className="kpi-card"
             style={{
-              borderLeft: '4px solid #64748B',
-              backgroundColor: '#F8FAFC',
+              backgroundColor: '#FFFFFF',
+              borderRadius: 'var(--radius-sm)',
+              padding: '18px 20px',
+              border: statusFilter === 'REJECTED' ? '2px solid #EF4444' : '1px solid var(--color-border)',
+              boxShadow: '0 1px 2px rgba(0, 0, 0, 0.04)',
               cursor: 'pointer',
+              transition: 'all 0.15s ease',
             }}
-            onClick={() => setStatusFilter('REJECTED')}
+            onClick={() => setStatusFilter(statusFilter === 'REJECTED' ? 'ALL' : 'REJECTED')}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <span className="kpi-label" style={{ color: '#475569' }}>
-                  Yêu cầu bị từ chối
-                </span>
-                <div className="kpi-value" style={{ color: '#334155', marginTop: '6px' }}>
-                  {summary.rejectedCount} <span style={{ fontSize: '15px', fontWeight: 500 }}>lượt</span>
-                </div>
-              </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <span style={{ fontSize: '13px', color: 'var(--color-text-muted)', fontWeight: 500 }}>
+                Yêu cầu bị từ chối
+              </span>
               <div
                 style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '8px',
-                  backgroundColor: '#E2E8F0',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: 'var(--radius-sm)',
+                  backgroundColor: '#FEE2E2',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: '#64748B',
                 }}
               >
-                <XCircle size={18} />
+                <XCircle size={18} color="#DC2626" />
               </div>
             </div>
-            <div style={{ fontSize: '12px', color: '#64748B', marginTop: '10px' }}>
+            <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--color-text)', letterSpacing: '-0.5px' }}>
+              {summary.rejectedCount} <span style={{ fontSize: '14px', fontWeight: 500, color: 'var(--color-text-muted)' }}>lượt</span>
+            </div>
+            <div style={{ fontSize: '12px', color: '#991B1B', marginTop: '4px', fontWeight: 500 }}>
               Tổng tiền từ chối: {formatVND(summary.rejectedAmount)}
             </div>
           </div>
         </div>
 
-        {/* Card Data Table */}
-        <div className="card" style={{ padding: '0', overflow: 'hidden' }}>
-          {/* Toolbar */}
-          <div
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              padding: '16px 20px',
-              borderBottom: '1px solid #E2E8F0',
-              gap: '12px',
-              backgroundColor: '#FFFFFF',
-            }}
-          >
-            {/* Filter Tabs */}
-            <div style={{ display: 'flex', gap: '6px', background: '#F1F5F9', padding: '4px', borderRadius: '8px' }}>
-              {[
-                { id: 'ALL', label: 'Tất cả' },
-                { id: 'PENDING', label: `Chờ duyệt (${summary.pendingCount})` },
-                { id: 'COMPLETED', label: `Đã giải ngân (${summary.completedCount})` },
-                { id: 'REJECTED', label: `Từ chối (${summary.rejectedCount})` },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setStatusFilter(tab.id as any)}
-                  style={{
-                    border: 'none',
-                    padding: '6px 14px',
-                    borderRadius: '6px',
-                    fontSize: '13px',
-                    fontWeight: statusFilter === tab.id ? 600 : 500,
-                    backgroundColor: statusFilter === tab.id ? '#FFFFFF' : 'transparent',
-                    color: statusFilter === tab.id ? '#0F172A' : '#64748B',
-                    boxShadow: statusFilter === tab.id ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  {tab.label}
-                </button>
-              ))}
+        {/* ── Enterprise Card: Header with Toolbar & Data Table ── */}
+        <div className="card">
+          <div className="card-header">
+            <div className="card-title-group">
+              <h2 className="card-title-text">Danh sách Yêu cầu Rút tiền</h2>
+              <span className="count-badge">{filteredItems.length} yêu cầu</span>
             </div>
 
-            {/* Search */}
-            <form onSubmit={handleSearchSubmit} style={{ display: 'flex', gap: '8px', minWidth: '320px' }}>
-              <div style={{ position: 'relative', flex: 1 }}>
-                <Search
-                  size={15}
-                  style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }}
-                />
+            <div className="card-toolbar">
+              {/* Search input field */}
+              <div className="search-input-wrapper">
+                <span className="search-icon-left">
+                  <Search size={14} />
+                </span>
                 <input
                   type="text"
+                  className="search-input-field"
                   placeholder="Tìm theo mã YC, tài xế, SĐT, STK..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '7px 12px 7px 32px',
-                    fontSize: '13px',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '6px',
-                    outline: 'none',
-                  }}
                 />
                 {searchQuery && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      loadWithdrawals();
-                    }}
-                    style={{
-                      position: 'absolute',
-                      right: '8px',
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      background: 'none',
-                      border: 'none',
-                      cursor: 'pointer',
-                      color: '#94A3B8',
-                    }}
+                    className="search-clear-btn"
+                    onClick={() => setSearchQuery('')}
+                    title="Xóa tìm kiếm"
                   >
-                    <X size={14} />
+                    <X size={13} />
                   </button>
                 )}
               </div>
-              <Button type="submit" variant="secondary" size="sm">
-                Tìm
-              </Button>
-            </form>
+
+              {/* Status Filter Tabs */}
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('ALL')}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: statusFilter === 'ALL' ? '1px solid #00B37D' : '1px solid var(--color-border)',
+                    background: statusFilter === 'ALL' ? '#E6F9F2' : '#FFFFFF',
+                    color: statusFilter === 'ALL' ? '#008055' : 'var(--color-text-muted)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Tất cả ({items.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('PENDING')}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: statusFilter === 'PENDING' ? '1px solid #F59E0B' : '1px solid var(--color-border)',
+                    background: statusFilter === 'PENDING' ? '#FFFBEB' : '#FFFFFF',
+                    color: statusFilter === 'PENDING' ? '#92400E' : 'var(--color-text-muted)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Chờ duyệt ({summary.pendingCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('COMPLETED')}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: statusFilter === 'COMPLETED' ? '1px solid #10B981' : '1px solid var(--color-border)',
+                    background: statusFilter === 'COMPLETED' ? '#ECFDF5' : '#FFFFFF',
+                    color: statusFilter === 'COMPLETED' ? '#065F46' : 'var(--color-text-muted)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Đã giải ngân ({summary.completedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('REJECTED')}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: statusFilter === 'REJECTED' ? '1px solid #EF4444' : '1px solid var(--color-border)',
+                    background: statusFilter === 'REJECTED' ? '#FEF2F2' : '#FFFFFF',
+                    color: statusFilter === 'REJECTED' ? '#991B1B' : 'var(--color-text-muted)',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Từ chối ({summary.rejectedCount})
+                </button>
+              </div>
+            </div>
           </div>
 
-          {/* Table */}
-          <div style={{ overflowX: 'auto' }}>
-            <table className="enterprise-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          {/* ── Table Enterprise ── */}
+          <div className="table-responsive">
+            <table className="table-enterprise">
               <thead>
-                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textAlign: 'left' }}>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569' }}>MÃ YC / NGÀY TẠO</th>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569' }}>TÀI XẾ YÊU CẦU</th>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569' }}>TÀI KHOẢN NGÂN HÀNG NHẬN</th>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569' }}>SỐ TIỀN RÚT</th>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569' }}>NỘI DUNG CHUYỂN KHOẢN</th>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569' }}>TRẠNG THÁI</th>
-                  <th style={{ padding: '12px 16px', fontSize: '12px', fontWeight: 600, color: '#475569', textAlign: 'right' }}>THAO TÁC</th>
+                <tr>
+                  <th style={{ width: '130px' }}>Mã YC / Ngày tạo</th>
+                  <th>Tài xế yêu cầu</th>
+                  <th>Tài khoản ngân hàng nhận</th>
+                  <th style={{ width: '140px' }}>Số tiền rút</th>
+                  <th>Nội dung chuyển khoản</th>
+                  <th style={{ width: '130px' }}>Trạng thái</th>
+                  <th style={{ textAlign: 'right', minWidth: '170px' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '40px', color: '#64748B' }}>
+                    <td colSpan={7} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>
                       <RotateCw size={24} className="spin-anim" style={{ margin: '0 auto 8px' }} />
                       <div>Đang tải dữ liệu yêu cầu rút tiền...</div>
                     </td>
                   </tr>
-                ) : items.length === 0 ? (
+                ) : filteredItems.length === 0 ? (
                   <tr>
                     <td colSpan={7} style={{ padding: '40px' }}>
                       <EmptyState
@@ -532,29 +552,24 @@ export const WithdrawalsView: React.FC = () => {
                         description={
                           searchQuery
                             ? 'Không tìm thấy kết quả phù hợp với từ khoá tìm kiếm.'
-                            : 'Hiện tại chưa có yêu cầu rút tiền nào từ các đối tác tài xế.'
+                            : 'Hiện tại chưa có yêu cầu rút tiền nào trong danh mục này.'
                         }
                       />
                     </td>
                   </tr>
                 ) : (
-                  items.map((item) => (
-                    <tr
-                      key={item.id}
-                      style={{
-                        borderBottom: '1px solid #F1F5F9',
-                        transition: 'background-color 0.15s ease',
-                      }}
-                      className="hover-row"
-                    >
+                  filteredItems.map((item) => (
+                    <tr key={item.id}>
                       {/* Mã YC & Thời gian */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle' }}>
-                        <div style={{ fontWeight: 600, fontSize: '13px', color: '#0F172A' }}>{item.requestCode}</div>
-                        <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>{formatDateTime(item.createdAt)}</div>
+                      <td>
+                        <div style={{ fontWeight: 600, color: 'var(--color-text)' }}>{item.requestCode}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', marginTop: '2px' }}>
+                          {formatDateTime(item.createdAt)}
+                        </div>
                       </td>
 
                       {/* Tài xế */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle' }}>
+                      <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                           <div
                             style={{
@@ -569,6 +584,7 @@ export const WithdrawalsView: React.FC = () => {
                               fontSize: '12px',
                               color: '#334155',
                               overflow: 'hidden',
+                              flexShrink: 0,
                             }}
                           >
                             {item.driverAvatar ? (
@@ -578,8 +594,8 @@ export const WithdrawalsView: React.FC = () => {
                             )}
                           </div>
                           <div>
-                            <div style={{ fontWeight: 600, fontSize: '13px', color: '#0F172A' }}>{item.driverName}</div>
-                            <div style={{ fontSize: '12px', color: '#64748B' }}>{item.driverPhone || '—'}</div>
+                            <div style={{ fontWeight: 600, color: 'var(--color-text)' }}>{item.driverName}</div>
+                            <div style={{ fontSize: '12px', color: 'var(--color-text-muted)' }}>{item.driverPhone || '—'}</div>
                             <div style={{ fontSize: '11px', color: '#059669', marginTop: '1px' }}>
                               Ví: <strong>{formatVND(item.walletBalance)}</strong>
                             </div>
@@ -587,8 +603,8 @@ export const WithdrawalsView: React.FC = () => {
                         </div>
                       </td>
 
-                      {/* Thông tin ngân hàng */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle' }}>
+                      {/* Thông tin ngân hàng nhận */}
+                      <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           {getBankLogo(item.bankName, item.bankBin) ? (
                             <img
@@ -599,44 +615,44 @@ export const WithdrawalsView: React.FC = () => {
                           ) : (
                             <Building size={14} color="#6366F1" />
                           )}
-                          <span style={{ fontWeight: 600, fontSize: '13px', color: '#1E293B' }}>{item.bankName}</span>
+                          <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>{item.bankName}</span>
                           {item.bankBin && (
-                            <span style={{ fontSize: '10px', background: '#EEF2FF', color: '#4F46E5', padding: '1px 5px', borderRadius: '4px' }}>
+                            <span style={{ fontSize: '10px', background: '#EEF2FF', color: '#4F46E5', padding: '1px 5px', borderRadius: '4px', fontWeight: 600 }}>
                               {item.bankBin}
                             </span>
                           )}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '3px' }}>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 600, fontSize: '13px', color: '#0F172A' }}>
+                          <span style={{ fontFamily: 'var(--font-mono, monospace)', fontWeight: 600, fontSize: '13px', color: 'var(--color-text)' }}>
                             {item.bankAccount}
                           </span>
                           <button
                             type="button"
                             onClick={() => copyToClipboard(item.bankAccount, `acc-${item.id}`)}
                             title="Sao chép số tài khoản"
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: '#64748B' }}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: 'var(--color-text-muted)' }}
                           >
                             {copiedId === `acc-${item.id}` ? <Check size={12} color="#10B981" /> : <Copy size={12} />}
                           </button>
                         </div>
-                        <div style={{ fontSize: '11px', color: '#64748B', textTransform: 'uppercase', marginTop: '2px' }}>
+                        <div style={{ fontSize: '11px', color: 'var(--color-text-muted)', textTransform: 'uppercase', marginTop: '1px', fontWeight: 500 }}>
                           {item.accountHolder}
                         </div>
                       </td>
 
                       {/* Số tiền */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle' }}>
+                      <td>
                         <div style={{ fontWeight: 700, fontSize: '15px', color: '#DC2626' }}>
                           -{formatVND(item.amount)}
                         </div>
                       </td>
 
                       {/* Nội dung chuyển khoản */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle', maxWidth: '220px' }}>
+                      <td style={{ maxWidth: '240px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <span
                             style={{
-                              fontFamily: 'monospace',
+                              fontFamily: 'var(--font-mono, monospace)',
                               fontSize: '11px',
                               background: '#F1F5F9',
                               padding: '3px 6px',
@@ -651,7 +667,7 @@ export const WithdrawalsView: React.FC = () => {
                             type="button"
                             onClick={() => copyToClipboard(item.transferContent, `cnt-${item.id}`)}
                             title="Sao chép nội dung chuyển khoản"
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: '#64748B', flexShrink: 0 }}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', color: 'var(--color-text-muted)', flexShrink: 0 }}
                           >
                             {copiedId === `cnt-${item.id}` ? <Check size={12} color="#10B981" /> : <Copy size={12} />}
                           </button>
@@ -664,22 +680,23 @@ export const WithdrawalsView: React.FC = () => {
                       </td>
 
                       {/* Trạng thái */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle' }}>
+                      <td>
                         {item.status === 'PENDING' && (
                           <span
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '4px',
-                              padding: '4px 10px',
-                              borderRadius: '12px',
-                              fontSize: '12px',
+                              padding: '3px 8px',
+                              borderRadius: 'var(--radius-sm)',
+                              fontSize: '11.5px',
                               fontWeight: 600,
-                              backgroundColor: '#FEF3C7',
-                              color: '#B45309',
+                              backgroundColor: '#FFFBEB',
+                              color: '#92400E',
+                              border: '1px solid #FDE68A',
                             }}
                           >
-                            <Clock size={12} />
+                            <Clock size={11} />
                             Chờ duyệt
                           </span>
                         )}
@@ -689,15 +706,16 @@ export const WithdrawalsView: React.FC = () => {
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '4px',
-                              padding: '4px 10px',
-                              borderRadius: '12px',
-                              fontSize: '12px',
+                              padding: '3px 8px',
+                              borderRadius: 'var(--radius-sm)',
+                              fontSize: '11.5px',
                               fontWeight: 600,
-                              backgroundColor: '#D1FAE5',
+                              backgroundColor: '#ECFDF5',
                               color: '#065F46',
+                              border: '1px solid #A7F3D0',
                             }}
                           >
-                            <CheckCircle2 size={12} />
+                            <CheckCircle2 size={11} />
                             Đã giải ngân
                           </span>
                         )}
@@ -707,47 +725,48 @@ export const WithdrawalsView: React.FC = () => {
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '4px',
-                              padding: '4px 10px',
-                              borderRadius: '12px',
-                              fontSize: '12px',
+                              padding: '3px 8px',
+                              borderRadius: 'var(--radius-sm)',
+                              fontSize: '11.5px',
                               fontWeight: 600,
-                              backgroundColor: '#FEE2E2',
+                              backgroundColor: '#FEF2F2',
                               color: '#991B1B',
+                              border: '1px solid #FECACA',
                             }}
                             title={item.adminNote || 'Từ chối yêu cầu'}
                           >
-                            <XCircle size={12} />
+                            <XCircle size={11} />
                             Đã từ chối
                           </span>
                         )}
                       </td>
 
                       {/* Thao tác */}
-                      <td style={{ padding: '14px 16px', verticalAlign: 'middle', textAlign: 'right' }}>
+                      <td style={{ textAlign: 'right' }}>
                         {item.status === 'PENDING' ? (
                           <div style={{ display: 'inline-flex', gap: '6px', justifyContent: 'flex-end' }}>
                             <Button
                               variant="primary"
                               size="sm"
-                              icon={<Check size={14} />}
+                              icon={<Check size={13} />}
                               onClick={() => openConfirmModal(item)}
-                              style={{ backgroundColor: '#059669', borderColor: '#059669', padding: '6px 12px' }}
+                              style={{ backgroundColor: '#059669', borderColor: '#059669', padding: '5px 10px', fontSize: '12px' }}
                             >
                               Xác nhận đã chuyển
                             </Button>
                             <Button
                               variant="danger-outline"
                               size="sm"
-                              icon={<X size={14} />}
+                              icon={<X size={13} />}
                               onClick={() => openRejectModal(item)}
-                              style={{ color: '#DC2626', borderColor: '#FECACA' }}
+                              style={{ padding: '5px 10px', fontSize: '12px' }}
                             >
                               Từ chối
                             </Button>
                           </div>
                         ) : item.status === 'COMPLETED' ? (
-                          <span style={{ fontSize: '11px', color: '#64748B' }}>
-                            Duyệt lúc {formatDateTime(item.processedAt)}
+                          <span style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                            Duyệt lúc: {formatDateTime(item.processedAt)}
                           </span>
                         ) : (
                           <span style={{ fontSize: '11px', color: '#991B1B' }}>
@@ -781,18 +800,19 @@ export const WithdrawalsView: React.FC = () => {
           <div
             style={{
               backgroundColor: '#FFFFFF',
-              borderRadius: '12px',
+              borderRadius: 'var(--radius-sm, 8px)',
               maxWidth: '520px',
               width: '100%',
               boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
               overflow: 'hidden',
+              border: '1px solid var(--color-border)',
             }}
           >
             {/* Header */}
             <div
               style={{
                 padding: '16px 20px',
-                borderBottom: '1px solid #E2E8F0',
+                borderBottom: '1px solid var(--color-border)',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -801,14 +821,14 @@ export const WithdrawalsView: React.FC = () => {
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <CheckCircle2 size={18} color="#059669" />
-                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: '#0F172A' }}>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--color-text)' }}>
                   Xác nhận đã giải ngân & Trừ ví tài xế
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setConfirmModalItem(null)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B' }}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)' }}
               >
                 <X size={18} />
               </button>
@@ -820,7 +840,7 @@ export const WithdrawalsView: React.FC = () => {
                 style={{
                   backgroundColor: '#ECFDF5',
                   border: '1px solid #A7F3D0',
-                  borderRadius: '8px',
+                  borderRadius: 'var(--radius-sm, 6px)',
                   padding: '12px 16px',
                   marginBottom: '16px',
                 }}
@@ -834,7 +854,8 @@ export const WithdrawalsView: React.FC = () => {
               <div
                 style={{
                   backgroundColor: '#F8FAFC',
-                  borderRadius: '8px',
+                  borderRadius: 'var(--radius-sm, 6px)',
+                  border: '1px solid var(--color-border)',
                   padding: '14px',
                   marginBottom: '16px',
                   display: 'flex',
@@ -844,15 +865,17 @@ export const WithdrawalsView: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#64748B' }}>Tài xế:</span>
-                  <span style={{ fontWeight: 600, color: '#0F172A' }}>{confirmModalItem.driverName} ({confirmModalItem.driverPhone})</span>
+                  <span style={{ color: 'var(--color-text-muted)' }}>Tài xế:</span>
+                  <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>
+                    {confirmModalItem.driverName} ({confirmModalItem.driverPhone})
+                  </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#64748B' }}>Số dư ví hiện tại:</span>
+                  <span style={{ color: 'var(--color-text-muted)' }}>Số dư ví hiện tại:</span>
                   <span style={{ fontWeight: 600, color: '#059669' }}>{formatVND(confirmModalItem.walletBalance)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: '#64748B' }}>Ngân hàng thụ hưởng:</span>
+                  <span style={{ color: 'var(--color-text-muted)' }}>Ngân hàng thụ hưởng:</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     {getBankLogo(confirmModalItem.bankName, confirmModalItem.bankBin) && (
                       <img
@@ -861,20 +884,24 @@ export const WithdrawalsView: React.FC = () => {
                         style={{ width: '20px', height: '20px', objectFit: 'contain' }}
                       />
                     )}
-                    <span style={{ fontWeight: 600, color: '#0F172A' }}>{confirmModalItem.bankName}</span>
+                    <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>{confirmModalItem.bankName}</span>
                   </div>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#64748B' }}>Số tài khoản:</span>
-                  <span style={{ fontWeight: 700, fontFamily: 'monospace', color: '#0F172A' }}>{confirmModalItem.bankAccount}</span>
+                  <span style={{ color: 'var(--color-text-muted)' }}>Số tài khoản:</span>
+                  <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono, monospace)', color: 'var(--color-text)' }}>
+                    {confirmModalItem.bankAccount}
+                  </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#64748B' }}>Tên người thụ hưởng:</span>
-                  <span style={{ fontWeight: 600, color: '#0F172A', textTransform: 'uppercase' }}>{confirmModalItem.accountHolder}</span>
+                  <span style={{ color: 'var(--color-text-muted)' }}>Tên người thụ hưởng:</span>
+                  <span style={{ fontWeight: 600, color: 'var(--color-text)', textTransform: 'uppercase' }}>
+                    {confirmModalItem.accountHolder}
+                  </span>
                 </div>
-                <div style={{ height: '1px', backgroundColor: '#E2E8F0', margin: '4px 0' }} />
+                <div style={{ height: '1px', backgroundColor: 'var(--color-border)', margin: '4px 0' }} />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: '#0F172A', fontWeight: 600 }}>Số tiền cần chuyển:</span>
+                  <span style={{ color: 'var(--color-text)', fontWeight: 600 }}>Số tiền cần chuyển:</span>
                   <span style={{ fontWeight: 700, fontSize: '18px', color: '#DC2626' }}>
                     {formatVND(confirmModalItem.amount)}
                   </span>
@@ -895,8 +922,8 @@ export const WithdrawalsView: React.FC = () => {
                     width: '100%',
                     padding: '8px 12px',
                     fontSize: '13px',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '6px',
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 'var(--radius-sm, 6px)',
                     outline: 'none',
                   }}
                 />
@@ -916,8 +943,8 @@ export const WithdrawalsView: React.FC = () => {
                     width: '100%',
                     padding: '8px 12px',
                     fontSize: '13px',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '6px',
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 'var(--radius-sm, 6px)',
                     outline: 'none',
                   }}
                 />
@@ -928,7 +955,7 @@ export const WithdrawalsView: React.FC = () => {
             <div
               style={{
                 padding: '14px 20px',
-                borderTop: '1px solid #E2E8F0',
+                borderTop: '1px solid var(--color-border)',
                 display: 'flex',
                 justifyContent: 'flex-end',
                 gap: '8px',
@@ -969,18 +996,19 @@ export const WithdrawalsView: React.FC = () => {
           <div
             style={{
               backgroundColor: '#FFFFFF',
-              borderRadius: '12px',
+              borderRadius: 'var(--radius-sm, 8px)',
               maxWidth: '460px',
               width: '100%',
               boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
               overflow: 'hidden',
+              border: '1px solid var(--color-border)',
             }}
           >
             {/* Header */}
             <div
               style={{
                 padding: '16px 20px',
-                borderBottom: '1px solid #E2E8F0',
+                borderTop: '1px solid var(--color-border)',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -989,14 +1017,14 @@ export const WithdrawalsView: React.FC = () => {
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <AlertTriangle size={18} color="#DC2626" />
-                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: '#991B1B' }}>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#991B1B' }}>
                   Từ chối yêu cầu rút tiền
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setRejectModalItem(null)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B' }}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)' }}
               >
                 <X size={18} />
               </button>
@@ -1004,7 +1032,7 @@ export const WithdrawalsView: React.FC = () => {
 
             {/* Body */}
             <div style={{ padding: '20px' }}>
-              <p style={{ fontSize: '13px', color: '#475569', marginTop: 0, marginBottom: '14px' }}>
+              <p style={{ fontSize: '13px', color: 'var(--color-text-muted)', marginTop: 0, marginBottom: '14px' }}>
                 Bạn đang từ chối yêu cầu rút <strong>{formatVND(rejectModalItem.amount)}</strong> của tài xế <strong>{rejectModalItem.driverName}</strong>. Số dư trong ví của tài xế sẽ được giữ nguyên.
               </p>
 
@@ -1021,8 +1049,8 @@ export const WithdrawalsView: React.FC = () => {
                     width: '100%',
                     padding: '8px 12px',
                     fontSize: '13px',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '6px',
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 'var(--radius-sm, 6px)',
                     outline: 'none',
                     resize: 'vertical',
                   }}
@@ -1034,7 +1062,7 @@ export const WithdrawalsView: React.FC = () => {
             <div
               style={{
                 padding: '14px 20px',
-                borderTop: '1px solid #E2E8F0',
+                borderTop: '1px solid var(--color-border)',
                 display: 'flex',
                 justifyContent: 'flex-end',
                 gap: '8px',
@@ -1056,6 +1084,6 @@ export const WithdrawalsView: React.FC = () => {
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };
