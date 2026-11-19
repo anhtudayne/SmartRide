@@ -154,21 +154,20 @@ export default function SearchBarButton({
 
 const styles = StyleSheet.create({
   wrapper: {
-    paddingHorizontal: Spacing.xl,
-    marginBottom: Spacing.lg,
+    paddingHorizontal: Spacing.base, // 16px chuẩn
+    marginBottom: Spacing.base,
   },
   card: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: Radius.lg,
-    paddingTop: 14,
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.card, // 12px vuông vức
+    paddingTop: 12,
     paddingBottom: 12,
     paddingHorizontal: 14,
     borderWidth: 1,
-    borderColor: Colors.neutral[200], // Viền mỏng nhẹ thanh lịch
-    // Đổ bóng cực nhẹ, đè êm ái trên nền không bị nổi cộm cao
-    shadowColor: '#000',
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
+    shadowOpacity: 0.04,
     shadowRadius: 3,
     elevation: 1,
     overflow: 'hidden',
@@ -189,40 +188,39 @@ const styles = StyleSheet.create({
   pinWrapper: {
     width: 32,
     height: 32,
-    borderRadius: 16,
-    backgroundColor: Colors.primary[50], // Soft Emerald (#E6F9F2)
+    borderRadius: Radius.chip, // 8px
+    backgroundColor: '#E6F9F2',
     alignItems: 'center',
     justifyContent: 'center',
   },
   titleText: {
     fontFamily: FontFamily.semiBold,
     fontSize: 16,
-    color: Colors.neutral[900],
+    color: '#0F172A',
     letterSpacing: -0.2,
   },
   bookForOtherBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: Colors.primary[50], // Soft Emerald
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: Radius.full,
+    backgroundColor: '#E6F9F2',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.chip, // 8px
     borderWidth: 1,
-    borderColor: Colors.primary[100],
+    borderColor: '#B3EDDA',
   },
   bookForOtherPressed: {
-    backgroundColor: Colors.primary[100],
-    transform: [{ scale: 0.96 }],
+    backgroundColor: '#B3EDDA',
   },
   bookForOtherText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 13,
-    color: Colors.primary[700],
+    fontSize: 12,
+    color: '#008055',
   },
   divider: {
     height: 1,
-    backgroundColor: Colors.neutral[100],
+    backgroundColor: '#F1F5F9',
     marginTop: 10,
     marginBottom: 10,
   },
@@ -234,20 +232,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: Colors.neutral[100], // Soft neutral
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: Radius.full,
+    backgroundColor: '#F8FAF9',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.chip, // 8px
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
   },
   chipPressed: {
-    backgroundColor: Colors.neutral[200],
-    transform: [{ scale: 0.96 }],
+    backgroundColor: '#E6F9F2',
   },
   chipText: {
     fontFamily: FontFamily.medium,
-    fontSize: 13,
-    color: Colors.neutral[800],
+    fontSize: 12,
+    color: '#334155',
   },
 });

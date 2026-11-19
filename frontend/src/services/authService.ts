@@ -240,14 +240,67 @@ export const authService = {
   },
 
   /**
-   * Quên mật khẩu
+   * Quên mật khẩu — gửi mã OTP về email/SĐT
    */
-  async forgotPassword(phoneOrEmail: string): Promise<{ message: string }> {
-    if (/^0\d{9}$/.test(phoneOrEmail.trim())) {
-      await this.requestOtp(phoneOrEmail.trim());
+  async forgotPassword(
+    phoneOrEmail: string,
+  ): Promise<{ message: string; email?: string; phone?: string; expiresInMinutes?: number }> {
+    try {
+      const res = await api.post<any>('/auth/forgot-password', {
+        phoneOrEmail: phoneOrEmail.trim(),
+      });
+
+      let payload = res.data;
+      while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+        payload = payload.data;
+      }
+
+      return {
+        message: payload?.message || 'Mã OTP đã được gửi đến email của bạn.',
+        email: payload?.email,
+        phone: payload?.phone,
+        expiresInMinutes: payload?.expiresInMinutes || 10,
+      };
+    } catch (err: any) {
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Gửi mã OTP thất bại.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
     }
-    return {
-      message: `Hướng dẫn đặt lại mật khẩu đã được gửi tới ${phoneOrEmail}`,
-    };
+  },
+
+  /**
+   * Đặt lại mật khẩu mới với mã OTP
+   */
+  async resetPassword(data: {
+    phoneOrEmail: string;
+    code: string;
+    newPassword: string;
+  }): Promise<{ message: string }> {
+    try {
+      const res = await api.post<any>('/auth/reset-password', {
+        phoneOrEmail: data.phoneOrEmail.trim(),
+        code: data.code.trim(),
+        newPassword: data.newPassword,
+      });
+
+      let payload = res.data;
+      while (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+        payload = payload.data;
+      }
+
+      return {
+        message: payload?.message || 'Đặt lại mật khẩu thành công!',
+      };
+    } catch (err: any) {
+      const serverMessage =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        'Đặt lại mật khẩu thất bại.';
+      throw new Error(Array.isArray(serverMessage) ? serverMessage.join(', ') : String(serverMessage));
+    }
   },
 };

@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
+import { MailService } from '../common/mail/mail.service.js';
 
 @Injectable()
 export class OtpService {
@@ -10,7 +11,10 @@ export class OtpService {
   private readonly maxAttempts: number;
   private readonly lockMinutes: number;
 
-  constructor(private config: ConfigService) {
+  constructor(
+    private config: ConfigService,
+    @Optional() private mailService?: MailService,
+  ) {
     this.redis = new Redis({
       host: config.get<string>('REDIS_HOST', 'localhost'),
       port: config.get<number>('REDIS_PORT', 6379),
@@ -200,8 +204,63 @@ export class OtpService {
       await this.redis.expire(hourlyKey, 3600);
     }
 
-    // Log console (Mock dịch vụ gửi email)
+    // Log console (Mock dịch vụ gửi email phục vụ dev nhanh)
     this.logger.log(`\n========================================================\n📧 [MOCK EMAIL SERVICE] OTP gửi tới: ${normalizedEmail}\n🔢 MÃ OTP: ${code}\n⏳ Hiệu lực: 10 phút\n========================================================\n`);
+
+    // Gửi email thật qua SMTP
+    if (this.mailService) {
+      try {
+        await this.mailService.sendOtpEmail(normalizedEmail, code, 10);
+      } catch (err: any) {
+        this.logger.error(
+          `❌ [SMTP ERROR] Gửi OTP qua email tới ${normalizedEmail} thất bại: ${err?.message}`,
+        );
+      }
+    }
+
+    return code;
+  }
+
+  /**
+   * Sinh mã OTP 6 số cho Đặt lại mật khẩu (hiệu lực 10 phút)
+   */
+  async generateResetPasswordOtp(email: string): Promise<string> {
+    const normalizedEmail = email.toLowerCase().trim();
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+
+    // Lưu mã OTP với thời hạn 10 phút
+    await this.redis.setex(
+      this.emailOtpKey(normalizedEmail),
+      10 * 60,
+      code,
+    );
+
+    // Reset bộ đếm số lần nhập sai
+    await this.redis.del(this.emailOtpAttemptsKey(normalizedEmail));
+
+    // Cooldown 60s trước khi được gửi lại
+    await this.redis.setex(this.emailOtpResendKey(normalizedEmail), 60, '1');
+
+    // Tăng số lần gửi trong giờ (hết hạn sau 3600s)
+    const hourlyKey = this.emailOtpHourlyCountKey(normalizedEmail);
+    const current = await this.redis.incr(hourlyKey);
+    if (current === 1) {
+      await this.redis.expire(hourlyKey, 3600);
+    }
+
+    // Log console
+    this.logger.log(`\n========================================================\n🔑 [RESET PASSWORD OTP] OTP đặt lại mật khẩu gửi tới: ${normalizedEmail}\n🔢 MÃ OTP: ${code}\n⏳ Hiệu lực: 10 phút\n========================================================\n`);
+
+    // Gửi email thật qua SMTP
+    if (this.mailService) {
+      try {
+        await this.mailService.sendResetPasswordOtpEmail(normalizedEmail, code, 10);
+      } catch (err: any) {
+        this.logger.error(
+          `❌ [SMTP ERROR] Gửi OTP đặt lại mật khẩu tới ${normalizedEmail} thất bại: ${err?.message}`,
+        );
+      }
+    }
 
     return code;
   }

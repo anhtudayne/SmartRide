@@ -534,7 +534,7 @@ export default function CreateTripScreen() {
           <View style={{ width: 40 }} />
         </View>
 
-        {/* Stepper Progress */}
+        {/* Stepper Progress có nhãn ngắn căn đều */}
         <View style={styles.stepperRow}>
           {STEPS.map((step, idx) => {
             const isActive = idx === currentStep;
@@ -542,23 +542,35 @@ export default function CreateTripScreen() {
             const StepIcon = step.icon;
             return (
               <View key={idx} style={styles.stepItem}>
-                <Animated.View
-                  style={[
-                    styles.stepDot,
-                    isDone && styles.stepDotDone,
-                    isActive && styles.stepDotActive,
-                  ]}
-                >
-                  {isDone ? (
-                    <Check size={12} color="#fff" weight="bold" />
-                  ) : (
-                    <StepIcon
-                      size={14}
-                      color={isActive ? '#fff' : Colors.neutral[400]}
-                      weight={isActive ? 'fill' : 'regular'}
-                    />
-                  )}
-                </Animated.View>
+                <View style={styles.stepItemCol}>
+                  <Animated.View
+                    style={[
+                      styles.stepDot,
+                      isDone && styles.stepDotDone,
+                      isActive && styles.stepDotActive,
+                    ]}
+                  >
+                    {isDone ? (
+                      <Check size={12} color="#fff" weight="bold" />
+                    ) : (
+                      <StepIcon
+                        size={13}
+                        color={isActive ? '#fff' : Colors.neutral[400]}
+                        weight={isActive ? 'fill' : 'regular'}
+                      />
+                    )}
+                  </Animated.View>
+                  <Text
+                    style={[
+                      styles.stepLabel,
+                      isActive && styles.stepLabelActive,
+                      isDone && styles.stepLabelDone,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {step.label}
+                  </Text>
+                </View>
                 {idx < STEPS.length - 1 && (
                   <View style={[styles.stepLine, isDone && styles.stepLineDone]} />
                 )}
@@ -741,7 +753,7 @@ function Step1Location({ control, setValue, originAddr, destAddr }: any) {
         {originAddr ? (
           <View style={stepStyles.selectedBadge}>
             <CheckCircle size={14} color={Colors.success.main} weight="fill" />
-            <Text style={stepStyles.selectedText} numberOfLines={1}>{originAddr}</Text>
+            <Text style={stepStyles.selectedText} numberOfLines={2}>{originAddr}</Text>
           </View>
         ) : null}
       </View>
@@ -765,7 +777,7 @@ function Step1Location({ control, setValue, originAddr, destAddr }: any) {
         {destAddr ? (
           <View style={stepStyles.selectedBadge}>
             <CheckCircle size={14} color={Colors.success.main} weight="fill" />
-            <Text style={stepStyles.selectedText} numberOfLines={1}>{destAddr}</Text>
+            <Text style={stepStyles.selectedText} numberOfLines={2}>{destAddr}</Text>
           </View>
         ) : null}
       </View>
@@ -2050,10 +2062,11 @@ const styles = StyleSheet.create({
     color: TEXT_SECONDARY, marginTop: 2,
   },
   stepperRow: {
-    flexDirection: 'row', alignItems: 'center',
-    justifyContent: 'center', marginTop: 16,
+    flexDirection: 'row', alignItems: 'flex-start',
+    justifyContent: 'space-between', marginTop: 14,
   },
-  stepItem: { flexDirection: 'row', alignItems: 'center' },
+  stepItem: { flexDirection: 'row', alignItems: 'flex-start', flex: 1 },
+  stepItemCol: { alignItems: 'center', width: 46 },
   stepDot: {
     width: 28, height: 28, borderRadius: 14,
     backgroundColor: Colors.neutral[200],
@@ -2061,9 +2074,24 @@ const styles = StyleSheet.create({
   },
   stepDotActive: { backgroundColor: BRAND_COLOR },
   stepDotDone: { backgroundColor: Colors.success.main },
+  stepLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 10,
+    color: TEXT_SECONDARY,
+    marginTop: 4,
+    textAlign: 'center',
+  },
+  stepLabelActive: {
+    fontFamily: FontFamily.semiBold,
+    color: BRAND_COLOR,
+  },
+  stepLabelDone: {
+    color: Colors.success.dark,
+  },
   stepLine: {
-    width: 32, height: 2,
-    backgroundColor: Colors.neutral[200], marginHorizontal: 4,
+    flex: 1, height: 2,
+    backgroundColor: Colors.neutral[200], marginHorizontal: 2,
+    marginTop: 13,
   },
   stepLineDone: { backgroundColor: Colors.success.main },
   scrollContent: { paddingHorizontal: 20, paddingTop: 20 },
@@ -2074,16 +2102,16 @@ const styles = StyleSheet.create({
     ...Shadows.sm,
   },
   secondaryBtn: {
-    flex: 0.4, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    height: 50, borderRadius: Radius.md,
+    flex: 0.38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    height: 48, borderRadius: Radius.button,
     borderWidth: 1.5, borderColor: BRAND_COLOR, gap: 6,
   },
   secondaryBtnText: {
     fontFamily: FontFamily.semiBold, fontSize: FontSize.bodyMd, color: BRAND_COLOR,
   },
   primaryBtn: {
-    flex: 0.6, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    height: 50, borderRadius: Radius.md,
+    flex: 0.62, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    height: 48, borderRadius: Radius.button,
     backgroundColor: BRAND_COLOR, gap: 6,
   },
   primaryBtnDisabled: { backgroundColor: Colors.neutral[300] },

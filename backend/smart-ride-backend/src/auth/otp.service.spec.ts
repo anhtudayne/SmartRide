@@ -154,4 +154,52 @@ describe('OtpService', () => {
       expect(remaining).toBe(2);
     });
   });
+
+  describe('generateEmailOtp & MailService integration', () => {
+    it('should generate email otp and call mailService.sendOtpEmail when provided', async () => {
+      const mockMailService = {
+        sendOtpEmail: vi.fn().mockResolvedValue({ messageId: 'test-msg-id' }),
+      };
+
+      const configService = {
+        get: vi.fn(),
+      } as unknown as ConfigService;
+
+      const serviceWithMail = new OtpService(configService, mockMailService as any);
+
+      mockRedis.incr.mockResolvedValue(1);
+
+      const code = await serviceWithMail.generateEmailOtp('test@smartride.vn');
+
+      expect(code).toBeDefined();
+      expect(code).toHaveLength(6);
+      expect(mockRedis.setex).toHaveBeenCalledWith(
+        'email_otp:test@smartride.vn',
+        600,
+        code,
+      );
+      expect(mockMailService.sendOtpEmail).toHaveBeenCalledWith(
+        'test@smartride.vn',
+        code,
+        10,
+      );
+    });
+
+    it('should not fail if mailService throws an error', async () => {
+      const mockMailService = {
+        sendOtpEmail: vi.fn().mockRejectedValue(new Error('SMTP Connection Refused')),
+      };
+
+      const configService = {
+        get: vi.fn(),
+      } as unknown as ConfigService;
+
+      const serviceWithMail = new OtpService(configService, mockMailService as any);
+      mockRedis.incr.mockResolvedValue(1);
+
+      const code = await serviceWithMail.generateEmailOtp('test@smartride.vn');
+      expect(code).toBeDefined();
+      expect(code).toHaveLength(6);
+    });
+  });
 });

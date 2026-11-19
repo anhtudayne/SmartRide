@@ -540,14 +540,16 @@ export default function OtpVerifyScreen() {
         />
       </Animated.View>
 
-      {/* Hint */}
-      <Animated.View
-        entering={FadeInDown.delay(500).duration(600).springify()}
-        style={styles.hintContainer}
-      >
-        <Ionicons name="information-circle-outline" size={16} color={Colors.neutral[400]} />
-        <Text style={styles.hintText}>Gợi ý: Mã OTP test là 123456</Text>
-      </Animated.View>
+      {/* Hint (Chỉ hiện trong môi trường Development) */}
+      {__DEV__ && (
+        <Animated.View
+          entering={FadeInDown.delay(500).duration(600).springify()}
+          style={styles.hintContainer}
+        >
+          <Ionicons name="information-circle-outline" size={16} color={Colors.neutral[400]} />
+          <Text style={styles.hintText}>[DEV] Gợi ý: Mã OTP test là 123456</Text>
+        </Animated.View>
+      )}
     </View>
   );
 }
@@ -555,14 +557,14 @@ export default function OtpVerifyScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: Colors.neutral[0],
-    paddingHorizontal: Spacing.xl,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: Spacing.base, // 16px chuẩn
   },
   backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: Colors.neutral[100],
+    width: 38,
+    height: 38,
+    borderRadius: Radius.chip, // 8px gọn gàng
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: Spacing.base,
@@ -603,19 +605,19 @@ const styles = StyleSheet.create({
   },
   otpInput: {
     flex: 1,
-    height: 56,
-    borderWidth: 2,
-    borderColor: Colors.neutral[300],
-    borderRadius: Radius.md,
+    height: 52,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    borderRadius: Radius.input, // 10px vuông vức
     textAlign: 'center',
     fontFamily: FontFamily.bold,
-    fontSize: 24,
+    fontSize: 22,
     color: DARK_BG,
-    backgroundColor: Colors.neutral[50],
+    backgroundColor: '#F8FAF9',
   },
   otpInputFilled: {
     borderColor: BRAND_COLOR,
-    backgroundColor: Colors.primary[50],
+    backgroundColor: '#E6F9F2',
   },
   resendContainer: {
     alignItems: 'center',

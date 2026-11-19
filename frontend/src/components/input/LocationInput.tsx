@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
+import { Radius, BRAND_COLOR, BRAND_DARK, BRAND_SOFT, BORDER_COLOR } from '@/constants';
 import { geoService, PlaceSuggestion } from '@/services/geoService';
 import {
   useAutocomplete,
@@ -200,10 +201,10 @@ export const LocationInput: React.FC<LocationInputProps> = ({
             style={styles.actionRow}
             onPress={handleUseCurrentLocation}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#E8F2FF' }]}>
-              <Ionicons name="navigate" size={18} color="#0066FF" />
+            <View style={[styles.actionIconBox, { backgroundColor: BRAND_SOFT }]}>
+              <Ionicons name="navigate" size={18} color={BRAND_COLOR} />
             </View>
-            <Text style={styles.actionText}>Sử dụng vị trí hiện tại</Text>
+            <Text style={[styles.actionText, { color: BRAND_DARK }]}>Sử dụng vị trí hiện tại</Text>
           </TouchableOpacity>
 
           {onPressMapPicker && (
@@ -214,10 +215,10 @@ export const LocationInput: React.FC<LocationInputProps> = ({
                 onPressMapPicker();
               }}
             >
-              <View style={[styles.actionIconBox, { backgroundColor: '#EAF8EE' }]}>
-                <Ionicons name="map" size={18} color="#28A745" />
+              <View style={[styles.actionIconBox, { backgroundColor: BRAND_SOFT }]}>
+                <Ionicons name="map" size={18} color={BRAND_COLOR} />
               </View>
-              <Text style={styles.actionText}>Chọn điểm trên bản đồ</Text>
+              <Text style={[styles.actionText, { color: BRAND_DARK }]}>Chọn điểm trên bản đồ</Text>
             </TouchableOpacity>
           )}
 
@@ -241,7 +242,7 @@ export const LocationInput: React.FC<LocationInputProps> = ({
                       </Text>
                     )}
                   </View>
-                  <Text style={styles.suggestionAddress} numberOfLines={1}>
+                  <Text style={styles.suggestionAddress} numberOfLines={2}>
                     {item.address}
                   </Text>
                 </View>
@@ -267,12 +268,12 @@ const styles = StyleSheet.create({
   inputBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F5F6F8',
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.input,
     paddingHorizontal: 12,
     height: 48,
     borderWidth: 1,
-    borderColor: '#E2E5EA',
+    borderColor: BORDER_COLOR,
   },
   searchIcon: {
     marginRight: 8,
@@ -288,16 +289,16 @@ const styles = StyleSheet.create({
   },
   dropdown: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 12,
+    borderRadius: Radius.card,
     marginTop: 6,
     maxHeight: 280,
     borderWidth: 1,
-    borderColor: '#E2E5EA',
+    borderColor: BORDER_COLOR,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 10,
-    elevation: 6,
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 4,
     overflow: 'hidden',
   },
   actionRow: {
@@ -311,7 +312,7 @@ const styles = StyleSheet.create({
   actionIconBox: {
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: Radius.chip,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 10,

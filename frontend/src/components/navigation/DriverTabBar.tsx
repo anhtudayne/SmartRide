@@ -1,20 +1,16 @@
 /**
- * SmartRide — Driver Custom Tab Bar Component
+ * SmartRide — Fixed Bottom Navigation Bar (Driver)
  *
- * Đồng bộ chuẩn phong cách Facebook Floating Pill như của Passenger:
- * - Floating Pill Container bo tròn 36px, bóng mờ thanh lịch
- * - Capsule highlight dạng viên thuốc mềm màu Emerald (#E6F9F2) ôm trọn icon active
- * - Phosphor Icons cao cấp chuyên dụng cho Tài xế:
- *   + Hoạt động (Dashboard): Gauge
- *   + Chuyến xe (Trips): SteeringWheel
- *   + Đăng chuyến (Publish): PlusCircle
- *   + Thu nhập (Wallet): Wallet
- *   + Tài khoản (Profile): Avatar tròn có viền
- * - Haptic feedback khi chạm
+ * Chuẩn thiết kế mới cho phân hệ Tài xế:
+ * - Cố định đáy màn hình (Fixed Bottom Bar), nền trắng tinh (#FFFFFF)
+ * - Viền trên mảnh 1px (#E2E8F0)
+ * - Tôn trọng SafeAreaInsets đáy
+ * - Trạng thái chọn: Icon và Text chuyển sang màu Brand (#00B37D), không dùng capsule/pill lớn
+ * - Trạng thái chưa chọn: Màu xám trung tính (#64748B)
  */
 
 import React from 'react';
-import { View, Text, Pressable, StyleSheet, Platform, Image } from 'react-native';
+import { View, Text, Pressable, StyleSheet, Image } from 'react-native';
 import {
   Gauge,
   SteeringWheel,
@@ -22,10 +18,9 @@ import {
   Wallet,
   UserCircle,
 } from 'phosphor-react-native';
-import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
+import { BRAND_COLOR } from '@/constants/colors';
 import { FontFamily } from '@/constants/typography';
 import { useAuthStore } from '@/stores/useAuthStore';
 
@@ -65,8 +60,11 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
   const user = useAuthStore((s) => s.user);
 
   const currentRouteName = state.routes[state.index]?.name;
-  // Ẩn Tab Bar khi đang ở màn hình Đăng chuyến hoặc Đang chạy chuyến để lộ toàn bộ nút bấm
-  if (currentRouteName === 'publish' || currentRouteName === 'active-trip' || (currentRouteName && !VISIBLE_TABS.includes(currentRouteName))) {
+  if (
+    currentRouteName === 'publish' ||
+    currentRouteName === 'active-trip' ||
+    (currentRouteName && !VISIBLE_TABS.includes(currentRouteName))
+  ) {
     return null;
   }
 
@@ -75,193 +73,155 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
     (route) => route.key === state.routes[state.index]?.key,
   );
 
-  const containerContent = (
-    <View style={styles.tabRow}>
-      {visibleRoutes.map((route, index) => {
-        const isFocused = activeTabIndex === index;
-        const config = DRIVER_TABS[route.name];
-
-        if (!config) return null;
-
-        const IconComponent = config.icon;
-        const isProfileTab = route.name === 'profile';
-
-        const handlePress = () => {
-          const event = navigation.emit({
-            type: 'tabPress',
-            target: route.key,
-            canPreventDefault: true,
-          });
-
-          if (!isFocused && !event.defaultPrevented) {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            navigation.navigate(route.name);
-          }
-        };
-
-        return (
-          <Pressable
-            key={route.key}
-            onPress={handlePress}
-            style={styles.tabButton}
-            accessibilityRole="button"
-            accessibilityState={isFocused ? { selected: true } : {}}
-            accessibilityLabel={config.label}
-          >
-            {/* ─── Facebook-Style Capsule Highlight ─── */}
-            <View style={[styles.iconCapsule, isFocused && !isProfileTab && styles.iconCapsuleActive]}>
-              {isProfileTab ? (
-                <View
-                  style={[
-                    styles.profileAvatarBorder,
-                    isFocused ? styles.profileBorderActive : styles.profileBorderInactive,
-                  ]}
-                >
-                  {user?.avatarUrl ? (
-                    <Image source={{ uri: user.avatarUrl }} style={styles.profileAvatar} />
-                  ) : (
-                    <View style={styles.avatarFallback}>
-                      <Text style={styles.avatarInitial}>
-                        {(user?.fullname || 'TX').charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-              ) : (
-                <IconComponent
-                  size={24}
-                  color={isFocused ? BRAND_COLOR : Colors.neutral[900]}
-                  weight={isFocused ? 'fill' : 'bold'}
-                />
-              )}
-            </View>
-
-            {/* ─── Label ─── */}
-            <Text
-              style={[
-                styles.label,
-                isFocused ? styles.labelActive : styles.labelInactive,
-              ]}
-              numberOfLines={1}
-            >
-              {config.label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-
-  // Đảm bảo không bị Android Navigation Bar hoặc iOS Home Indicator che khuất
-  const bottomOffset = Platform.OS === 'ios' ? Math.max(insets.bottom, 12) : 12;
-
   return (
     <View
       style={[
-        styles.outerContainer,
+        styles.fixedBar,
         {
-          bottom: bottomOffset,
+          paddingBottom: Math.max(insets.bottom, 8),
         },
       ]}
     >
-      {Platform.OS === 'ios' ? (
-        <BlurView intensity={95} tint="light" style={styles.pillContainer}>
-          {containerContent}
-        </BlurView>
-      ) : (
-        <View style={styles.pillContainer}>{containerContent}</View>
-      )}
+      <View style={styles.tabRow}>
+        {visibleRoutes.map((route, index) => {
+          const isFocused = activeTabIndex === index;
+          const config = DRIVER_TABS[route.name];
+
+          if (!config) return null;
+
+          const IconComponent = config.icon;
+          const isProfileTab = route.name === 'profile';
+
+          const handlePress = () => {
+            const event = navigation.emit({
+              type: 'tabPress',
+              target: route.key,
+              canPreventDefault: true,
+            });
+
+            if (!isFocused && !event.defaultPrevented) {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              navigation.navigate(route.name);
+            }
+          };
+
+          return (
+            <Pressable
+              key={route.key}
+              onPress={handlePress}
+              style={styles.tabButton}
+              accessibilityRole="button"
+              accessibilityState={isFocused ? { selected: true } : {}}
+              accessibilityLabel={config.label}
+            >
+              <View style={styles.iconContainer}>
+                {isProfileTab ? (
+                  <View
+                    style={[
+                      styles.avatarBorder,
+                      isFocused && styles.avatarBorderActive,
+                    ]}
+                  >
+                    {user?.avatarUrl ? (
+                      <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
+                    ) : (
+                      <View style={styles.avatarFallback}>
+                        <Text style={styles.avatarInitial}>
+                          {(user?.fullname || 'TX').charAt(0).toUpperCase()}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                ) : (
+                  <IconComponent
+                    size={22}
+                    color={isFocused ? BRAND_COLOR : '#64748B'}
+                    weight={isFocused ? 'fill' : 'regular'}
+                  />
+                )}
+              </View>
+
+              <Text
+                style={[
+                  styles.label,
+                  isFocused ? styles.labelActive : styles.labelInactive,
+                ]}
+                numberOfLines={1}
+              >
+                {config.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  outerContainer: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    elevation: 10,
-    zIndex: 100,
-  },
-  pillContainer: {
-    borderRadius: 36,
-    overflow: 'hidden',
-    backgroundColor: Platform.OS === 'ios' ? 'rgba(255, 255, 255, 0.96)' : '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 0, 0, 0.06)',
+  fixedBar: {
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    paddingTop: 8,
   },
   tabRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingVertical: 8,
-    paddingHorizontal: 4,
+    height: 48,
   },
   tabButton: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
+    gap: 4,
   },
-  iconCapsule: {
-    position: 'relative',
-    minWidth: 50,
-    height: 32,
-    borderRadius: 16,
+  iconContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'transparent',
-    paddingHorizontal: 10,
+    height: 24,
+    width: 32,
   },
-  iconCapsuleActive: {
-    backgroundColor: Colors.primary[50], // Soft Emerald (#E6F9F2)
-  },
-  profileAvatarBorder: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 2,
+  avatarBorder: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#94A3B8',
     overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
-  profileBorderActive: {
+  avatarBorderActive: {
     borderColor: BRAND_COLOR,
   },
-  profileBorderInactive: {
-    borderColor: Colors.neutral[800],
-  },
-  profileAvatar: {
+  avatarImage: {
     width: '100%',
     height: '100%',
-    borderRadius: 14,
   },
   avatarFallback: {
     width: '100%',
     height: '100%',
-    backgroundColor: Colors.primary[100],
+    backgroundColor: '#E6F9F2',
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarInitial: {
     fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: Colors.primary[800],
+    fontSize: 10,
+    color: '#008055',
   },
   label: {
-    fontSize: 10,
-    letterSpacing: -0.1,
+    fontSize: 11,
+    lineHeight: 14,
   },
   labelActive: {
-    fontFamily: FontFamily.bold,
-    color: Colors.primary[800],
+    fontFamily: FontFamily.semiBold,
+    color: BRAND_COLOR,
+    fontWeight: '600',
   },
   labelInactive: {
-    fontFamily: FontFamily.medium,
-    color: Colors.neutral[600],
+    fontFamily: FontFamily.regular,
+    color: '#64748B',
+    fontWeight: '400',
   },
 });

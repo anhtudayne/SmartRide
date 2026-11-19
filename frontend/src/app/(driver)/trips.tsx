@@ -39,24 +39,26 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
+import { formatCurrency, formatDateTime } from '@/utils/formatters';
+import { StatusChip } from '@/components/common/StatusChip';
 import { getDriverTrips, freezeDriverTrip, type DriverTrip } from '@/services/driverService';
 
 type TripTab = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED';
 
-function getTripStatusBadge(rawStatus: string) {
+function getTripStatusBadge(rawStatus: string): { label: string; variant: 'success' | 'warning' | 'info' | 'neutral' } {
   switch (rawStatus) {
     case 'FULL':
-      return { label: 'FULL • Đủ ghế', bg: '#DBEAFE', text: '#1D4ED8' };
+      return { label: 'Đã hết ghế', variant: 'info' };
     case 'PARTIALLY_BOOKED':
-      return { label: 'PARTIALLY_BOOKED • Đã có khách', bg: '#E6F9F2', text: '#008055' };
+      return { label: 'Đã có khách', variant: 'warning' };
     case 'IN_PROGRESS':
-      return { label: 'IN_PROGRESS • Đang chạy', bg: '#FEF3C7', text: '#B45309' };
+      return { label: 'Đang di chuyển', variant: 'info' };
     case 'COMPLETED':
-      return { label: 'COMPLETED • Hoàn thành', bg: '#F3F4F6', text: '#374151' };
+      return { label: 'Đã hoàn tất', variant: 'neutral' };
     case 'OPEN_FOR_BOOKING':
     case 'PUBLISHED':
     default:
-      return { label: 'OPEN_FOR_BOOKING • Đang mở', bg: '#ECFDF5', text: '#059669' };
+      return { label: 'Đang mở đặt chỗ', variant: 'success' };
   }
 }
 
@@ -126,17 +128,17 @@ export default function DriverTripsScreen() {
       />
 
       <View style={styles.headerRow}>
-        <View>
-          <Text style={styles.headerTitle}>Chuyến xe của tôi</Text>
-          <Text style={styles.headerSubtitle}>
-            Chạm vào chuyến đi để xem lộ trình 3 pha chi tiết
+        <View style={{ flex: 1, marginRight: 8 }}>
+          <Text style={styles.headerTitle} numberOfLines={1}>Chuyến xe của tôi</Text>
+          <Text style={styles.headerSubtitle} numberOfLines={1}>
+            Chạm vào chuyến đi để xem chi tiết lộ trình
           </Text>
         </View>
         <Pressable
           onPress={() => router.push('/(driver)/publish' as any)}
           style={styles.addTripBtn}
         >
-          <Plus size={16} color={Colors.neutral[0]} weight="bold" />
+          <Plus size={16} color="#FFFFFF" weight="bold" />
           <Text style={styles.addTripText}>Tạo chuyến</Text>
         </Pressable>
       </View>
@@ -212,16 +214,12 @@ export default function DriverTripsScreen() {
               >
                 <View style={styles.tripCard}>
                   <Pressable onPress={() => handleOpenTripDetail(trip.id)}>
-                    {/* Row 1: Trạng thái chuyến + 100% AUTO_ACCEPT */}
+                    {/* Row 1: Trạng thái chuyến + Tự động nhận khách */}
                     <View style={styles.statusRow}>
-                      <View style={[styles.statusBadge, { backgroundColor: badge.bg }]}>
-                        <Text style={[styles.statusBadgeText, { color: badge.text }]}>
-                          {badge.label}
-                        </Text>
-                      </View>
+                      <StatusChip label={badge.label} variant={badge.variant} size="sm" />
                       <View style={styles.autoAcceptPill}>
                         <Sparkle size={11} color="#008055" weight="fill" />
-                        <Text style={styles.autoAcceptPillText}>AUTO_ACCEPT</Text>
+                        <Text style={styles.autoAcceptPillText}>Tự động nhận khách</Text>
                       </View>
                     </View>
 
@@ -229,7 +227,7 @@ export default function DriverTripsScreen() {
                     <View style={styles.cardHeader}>
                       <View style={styles.timeTag}>
                         <Clock size={14} color={BRAND_COLOR} weight="bold" />
-                        <Text style={styles.timeText}>{trip.departureTime}</Text>
+                        <Text style={styles.timeText}>{formatDateTime(trip.departureTime)}</Text>
                       </View>
                       <View style={styles.seatsTag}>
                         <Users size={14} color={Colors.primary[700]} weight="fill" />
@@ -277,15 +275,33 @@ export default function DriverTripsScreen() {
                     {/* Tóm tắt nhanh lộ trình 3 pha RouteStop */}
                     <View style={styles.threePhasePreviewBox}>
                       <View style={styles.threePhaseHeader}>
-                        <NavigationArrow size={15} color={BRAND_COLOR} weight="bold" />
+                        <NavigationArrow size={14} color={BRAND_COLOR} weight="bold" />
                         <Text style={styles.threePhaseTitle}>
                           Lộ trình 3 pha ({trip.routeStops.length} điểm dừng tối ưu):
                         </Text>
                       </View>
-                      <Text style={styles.threePhaseSummaryText}>
-                        S → {pickupStopsCount} điểm đón Pha 1 (G) → Cao tốc ({trip.distance}) →{' '}
-                        {dropoffStopsCount} điểm trả Pha 3 (H) → B
-                      </Text>
+                      <View style={styles.phaseStepsRow}>
+                        <View style={styles.phaseStepItem}>
+                          <Text style={styles.phaseStepBadge}>Pha 1</Text>
+                          <Text style={styles.phaseStepDesc} numberOfLines={1}>
+                            {pickupStopsCount} điểm đón
+                          </Text>
+                        </View>
+                        <Text style={styles.phaseArrow}>→</Text>
+                        <View style={styles.phaseStepItem}>
+                          <Text style={styles.phaseStepBadge}>Pha 2</Text>
+                          <Text style={styles.phaseStepDesc} numberOfLines={1}>
+                            Cao tốc ({trip.distance})
+                          </Text>
+                        </View>
+                        <Text style={styles.phaseArrow}>→</Text>
+                        <View style={styles.phaseStepItem}>
+                          <Text style={styles.phaseStepBadge}>Pha 3</Text>
+                          <Text style={styles.phaseStepDesc} numberOfLines={1}>
+                            {dropoffStopsCount} điểm trả
+                          </Text>
+                        </View>
+                      </View>
                     </View>
                   </Pressable>
 
@@ -336,14 +352,14 @@ export default function DriverTripsScreen() {
                     </View>
                   )}
 
-                  {/* Footer: Doanh thu + Nút Xem chi tiết lộ trình 3 pha / Bắt đầu */}
+                  {/* Footer: Doanh thu + Nút Xem chi tiết lộ trình / Bắt đầu */}
                   <View style={styles.cardFooter}>
-                    <View>
+                    <View style={{ flex: 1, marginRight: 6 }}>
                       <Text style={styles.earnLabel}>
-                        Dự thu ({trip.pricePerSeat.toLocaleString('vi-VN')}đ/ghế)
+                        Giá {formatCurrency(trip.pricePerSeat)}/ghế
                       </Text>
                       <Text style={styles.earnValue}>
-                        {trip.estimatedEarnings.toLocaleString('vi-VN')}đ
+                        {formatCurrency(trip.estimatedEarnings)}
                       </Text>
                     </View>
 
@@ -364,8 +380,8 @@ export default function DriverTripsScreen() {
                               );
                               Toast.show({
                                 type: 'success',
-                                text1: 'Đã chốt lịch (Freeze) thành công!',
-                                text2: 'Đã khóa lộ trình & gửi thông báo In-App cho hành khách',
+                                text1: 'Đã chốt chuyến thành công!',
+                                text2: 'Đã khoá lộ trình & gửi thông báo cho hành khách',
                               });
                               await loadTrips();
                             } catch (err: any) {
@@ -383,9 +399,9 @@ export default function DriverTripsScreen() {
                             freezingTripId === trip.id && { opacity: 0.6 },
                           ]}
                         >
-                          <LockKey size={13} color="#B45309" weight="bold" />
+                          <LockKey size={13} color="#92400E" weight="bold" />
                           <Text style={styles.quickFreezeText}>
-                            {freezingTripId === trip.id ? 'Đang chốt...' : 'Freeze'}
+                            {freezingTripId === trip.id ? 'Đang chốt...' : 'Chốt chuyến'}
                           </Text>
                         </Pressable>
                       )}
@@ -407,8 +423,8 @@ export default function DriverTripsScreen() {
                         onPress={() => handleOpenTripDetail(trip.id)}
                         style={styles.manageBtn}
                       >
-                        <Text style={styles.manageText}>Chi tiết lộ trình 3 pha</Text>
-                        <CaretRight size={14} color={Colors.neutral[0]} weight="bold" />
+                        <Text style={styles.manageText}>Chi tiết</Text>
+                        <CaretRight size={13} color="#FFFFFF" weight="bold" />
                       </Pressable>
                     </View>
                   </View>
@@ -440,13 +456,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Spacing.base,
     paddingTop: Spacing.md,
     marginBottom: Spacing.md,
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.h2,
+    fontSize: FontSize.h3,
     color: Colors.neutral[900],
   },
   headerSubtitle: {
@@ -458,33 +474,38 @@ const styles = StyleSheet.create({
   addTripBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     backgroundColor: BRAND_COLOR,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: Radius.full,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: Radius.chip, // 8px vuông vức
+    flexShrink: 0,
   },
   addTripText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[0],
+    fontSize: 13,
+    color: '#FFFFFF',
   },
   tabContainer: {
     flexDirection: 'row',
-    backgroundColor: Colors.neutral[100],
-    borderRadius: Radius.lg,
-    marginHorizontal: Spacing.xl,
-    padding: 4,
+    backgroundColor: '#F1F5F9',
+    borderRadius: Radius.input, // 10px
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginHorizontal: Spacing.base,
+    padding: 3,
     marginBottom: Spacing.base,
   },
   tabBtn: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 7,
     alignItems: 'center',
-    borderRadius: Radius.md,
+    borderRadius: Radius.chip,
   },
   tabBtnActive: {
-    backgroundColor: Colors.neutral[0],
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     ...Shadows.xs,
   },
   tabText: {
@@ -493,21 +514,22 @@ const styles = StyleSheet.create({
     color: Colors.neutral[600],
   },
   tabTextActive: {
-    fontFamily: FontFamily.bold,
+    fontFamily: FontFamily.semiBold,
     color: BRAND_COLOR,
   },
   scrollContent: {
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Spacing.base,
+    paddingBottom: 40,
   },
   tripCard: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: Radius.lg,
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.card, // 12px
     padding: Spacing.base,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
     marginBottom: Spacing.base,
     gap: 11,
-    ...Shadows.xs,
+    ...Shadows.subtle,
   },
   statusRow: {
     flexDirection: 'row',
@@ -638,10 +660,35 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#008055',
   },
-  threePhaseSummaryText: {
+  phaseStepsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  phaseStepItem: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  phaseStepBadge: {
+    fontFamily: FontFamily.bold,
+    fontSize: 9,
+    color: '#047857',
+    backgroundColor: '#D1FAE5',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  phaseStepDesc: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[700],
+    fontSize: 10,
+    color: '#334155',
+  },
+  phaseArrow: {
+    fontSize: 10,
+    color: '#94A3B8',
+    marginHorizontal: 2,
   },
   passengerSection: {
     backgroundColor: Colors.neutral[50],
@@ -713,9 +760,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   navIconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 32,
+    height: 32,
+    borderRadius: Radius.chip, // 8px
     backgroundColor: '#E6F9F2',
     alignItems: 'center',
     justifyContent: 'center',
@@ -723,16 +770,16 @@ const styles = StyleSheet.create({
   manageBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingVertical: 8,
-    paddingHorizontal: 13,
+    gap: 3,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
     backgroundColor: BRAND_COLOR,
-    borderRadius: Radius.full,
+    borderRadius: Radius.chip, // 8px vuông vức
   },
   manageText: {
     fontFamily: FontFamily.bold,
-    fontSize: 12,
-    color: Colors.neutral[0],
+    fontSize: 11,
+    color: '#FFFFFF',
   },
   quickFreezeBtn: {
     flexDirection: 'row',
@@ -740,10 +787,10 @@ const styles = StyleSheet.create({
     gap: 4,
     backgroundColor: '#FEF3C7',
     borderWidth: 1,
-    borderColor: '#F59E0B',
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: Radius.full,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: Radius.chip, // 8px
   },
   quickFreezeText: {
     fontFamily: FontFamily.bold,

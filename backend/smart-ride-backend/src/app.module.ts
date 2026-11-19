@@ -47,6 +47,13 @@ import { CoreAlgorithmModule } from './core-algorithm/core-algorithm.module.js';
         MATRIX_PROVIDER: Joi.string().valid('osrm', 'vietmap').default('osrm'),
         ROUTE_PROVIDER: Joi.string().valid('vietmap', 'osrm').default('vietmap'),
         GEO_PROVIDER: Joi.string().valid('vietmap').default('vietmap'),
+        // Mail SMTP Config
+        SMTP_HOST: Joi.string().default('smtp.gmail.com'),
+        SMTP_USER: Joi.string().allow('').optional(),
+        SMTP_PORT: Joi.number().default(465),
+        SMTP_PASSWORD: Joi.string().allow('').optional(),
+        EMAIL_FROM_ADDRESS: Joi.string().allow('').optional(),
+        EMAIL_FROM_NAME: Joi.string().allow('').optional(),
       }),
     }),
 

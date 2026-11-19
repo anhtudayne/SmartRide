@@ -133,6 +133,8 @@ const Input = React.memo<InputProps>(({
         <View style={styles.inputWrapper}>
           {/* Floating label */}
           <Animated.Text
+            numberOfLines={1}
+            ellipsizeMode="tail"
             style={[
               styles.label,
               labelAnimatedStyle,

@@ -1,7 +1,11 @@
 /**
  * SmartRide — Card Component
  *
- * Reusable card wrapper with shadow, padding, radius
+ * Card wrapper hiện đại:
+ * - Nền trắng tinh (#FFFFFF)
+ * - Bo góc vuông vức 12px (Radius.card)
+ * - Viền mảnh 1px (#E2E8F0) chống nhòe
+ * - Shadow cực nhẹ chuẩn thiết kế
  */
 
 import React from 'react';
@@ -24,15 +28,17 @@ interface CardProps {
   shadow?: keyof typeof Shadows;
   padding?: number;
   noPadding?: boolean;
+  bordered?: boolean;
 }
 
 const Card = React.memo<CardProps>(({
   children,
   onPress,
   style,
-  shadow = 'sm',
+  shadow = 'subtle',
   padding,
   noPadding = false,
+  bordered = true,
 }) => {
   const scale = useSharedValue(1);
 
@@ -42,7 +48,7 @@ const Card = React.memo<CardProps>(({
 
   const handlePressIn = () => {
     if (onPress) {
-      scale.value = withSpring(0.98, { damping: 15, stiffness: 300 });
+      scale.value = withSpring(0.985, { damping: 15, stiffness: 300 });
     }
   };
 
@@ -54,7 +60,8 @@ const Card = React.memo<CardProps>(({
 
   const cardStyle: ViewStyle[] = [
     styles.card,
-    Shadows[shadow],
+    Shadows[shadow] || Shadows.subtle,
+    bordered ? styles.bordered : undefined,
     noPadding ? undefined : { padding: padding ?? Spacing.base },
     style,
   ].filter(Boolean) as ViewStyle[];
@@ -79,9 +86,13 @@ Card.displayName = 'Card';
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: Radius.md,
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.card, // 12px
     overflow: 'hidden',
+  },
+  bordered: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
 });
 

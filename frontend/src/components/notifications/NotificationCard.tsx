@@ -1,10 +1,11 @@
 /**
  * SmartRide — NotificationCard Component
  *
- * Card hiển thị 1 thông báo trong Notifications Screen.
- * - Unread: bg primary.50 + border-left Emerald
- * - Read: bg white, no border accent
- * - Icon tương ứng theo type (Phosphor Icons)
+ * Card hiển thị 1 thông báo trong Notifications Screen:
+ * - Nền trắng (#FFFFFF) cho cả đã đọc và chưa đọc (bỏ nền xanh toàn bộ)
+ * - Chưa đọc: Tiêu đề đậm + chấm xanh ngọc lục bảo (8px) nổi bật
+ * - Đã đọc: Chữ thường, nền sạch sẽ
+ * - Icon hình vuông bo góc 8px (Radius.chip) với màu ngữ nghĩa
  */
 
 import React from 'react';
@@ -13,74 +14,74 @@ import {
   CheckCircle,
   MapTrifold,
   Gift,
-  Warning,
   Bell,
   Car,
   Star,
-  Gear,
   XCircle,
   ShieldCheck,
+  Info,
 } from 'phosphor-react-native';
 import Animated, { FadeInRight } from 'react-native-reanimated';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
+import { BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
+import { formatTime, formatDateTime } from '@/utils/formatters';
 import type { Notification, NotificationType } from '@/types/notification.types';
 
-// ─── Icon + Color mapping per notification type ───
+// ─── Semantic icons & colors per notification type ───
 const TYPE_CONFIG: Record<
   NotificationType,
   { icon: any; color: string; bg: string }
 > = {
   BOOKING_CONFIRMED: {
     icon: CheckCircle,
-    color: Colors.success.dark,
-    bg: Colors.success.light,
+    color: '#065F46',
+    bg: '#ECFDF5',
   },
   BOOKING_CANCELLED: {
     icon: XCircle,
-    color: Colors.error.dark,
-    bg: Colors.error.light,
+    color: '#991B1B',
+    bg: '#FEF2F2',
   },
   TRIP_FROZEN: {
     icon: ShieldCheck,
-    color: Colors.success.dark,
-    bg: Colors.success.light,
+    color: '#065F46',
+    bg: '#ECFDF5',
   },
   TRIP_REMINDER: {
     icon: Bell,
-    color: Colors.warning.dark,
-    bg: Colors.warning.light,
+    color: '#92400E',
+    bg: '#FFFBEB',
   },
   DRIVER_ARRIVING: {
     icon: Car,
-    color: Colors.primary[700],
-    bg: Colors.primary[50],
+    color: '#008055',
+    bg: '#E6F9F2',
   },
   TRIP_STARTED: {
     icon: MapTrifold,
-    color: Colors.info.dark,
-    bg: Colors.info.light,
+    color: '#1E40AF',
+    bg: '#EFF6FF',
   },
   TRIP_COMPLETED: {
     icon: CheckCircle,
-    color: Colors.primary[600],
-    bg: Colors.primary[50],
+    color: '#008055',
+    bg: '#E6F9F2',
   },
   PROMOTION: {
     icon: Gift,
-    color: Colors.warning.dark,
-    bg: Colors.warning.light,
+    color: '#92400E',
+    bg: '#FFFBEB',
   },
   SYSTEM: {
-    icon: Gear,
-    color: Colors.neutral[600],
-    bg: Colors.neutral[100],
+    icon: Info,
+    color: '#475569',
+    bg: '#F1F5F9',
   },
   REVIEW_RECEIVED: {
     icon: Star,
-    color: Colors.rating,
-    bg: '#FFF8E1',
+    color: '#F59E0B',
+    bg: '#FFFBEB',
   },
 };
 
@@ -97,62 +98,62 @@ export default function NotificationCard({
 }: NotificationCardProps) {
   const config = TYPE_CONFIG[notification.type] || TYPE_CONFIG.SYSTEM;
   const IconComponent = config.icon;
+  const isUnread = !notification.isRead;
 
   return (
-    <Animated.View entering={FadeInRight.duration(400).delay(index * 60)}>
+    <Animated.View entering={FadeInRight.duration(350).delay(Math.min(index * 40, 300))}>
       <Pressable
         onPress={() => onPress(notification)}
         style={({ pressed }) => [
           styles.container,
-          !notification.isRead && styles.unread,
           pressed && styles.pressed,
         ]}
       >
-        {/* Unread accent bar */}
-        {!notification.isRead && <View style={styles.unreadBar} />}
-
-        {/* Icon */}
+        {/* Semantic Icon with square crisp radius */}
         <View style={[styles.iconContainer, { backgroundColor: config.bg }]}>
-          <IconComponent size={22} color={config.color} weight="fill" />
+          <IconComponent size={20} color={config.color} weight="fill" />
         </View>
 
         {/* Content */}
         <View style={styles.content}>
-          <Text
-            style={[styles.title, !notification.isRead && styles.titleUnread]}
-            numberOfLines={1}
-          >
-            {notification.title}
-          </Text>
+          <View style={styles.headerRow}>
+            <Text
+              style={[styles.title, isUnread && styles.titleUnread]}
+              numberOfLines={2}
+            >
+              {notification.title}
+            </Text>
+            {isUnread && <View style={styles.unreadDot} />}
+          </View>
+
           <Text style={styles.body} numberOfLines={3}>
             {notification.body}
           </Text>
-          <Text style={styles.time}>{formatTimeAgo(notification.createdAt)}</Text>
-        </View>
 
-        {/* Unread dot */}
-        {!notification.isRead && <View style={styles.unreadDot} />}
+          <Text style={styles.time}>{formatNotificationTime(notification.createdAt)}</Text>
+        </View>
       </Pressable>
     </Animated.View>
   );
 }
 
-// ─── Helpers ───
+function formatNotificationTime(dateString: string): string {
+  try {
+    const d = new Date(dateString);
+    if (isNaN(d.getTime())) return '';
+    const now = new Date();
+    const isToday =
+      d.getDate() === now.getDate() &&
+      d.getMonth() === now.getMonth() &&
+      d.getFullYear() === now.getFullYear();
 
-function formatTimeAgo(dateString: string): string {
-  const now = Date.now();
-  const date = new Date(dateString).getTime();
-  const diff = now - date;
-
-  const minutes = Math.floor(diff / 60000);
-  const hours = Math.floor(diff / 3600000);
-  const days = Math.floor(diff / 86400000);
-
-  if (minutes < 1) return 'Vừa xong';
-  if (minutes < 60) return `${minutes} phút trước`;
-  if (hours < 24) return `${hours} giờ trước`;
-  if (days < 7) return `${days} ngày trước`;
-  return new Date(dateString).toLocaleDateString('vi-VN');
+    if (isToday) {
+      return `Hôm nay, ${formatTime(d)}`;
+    }
+    return formatDateTime(d);
+  } catch {
+    return dateString;
+  }
 }
 
 const styles = StyleSheet.create({
@@ -160,66 +161,62 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     paddingVertical: Spacing.md,
-    paddingHorizontal: Spacing.xl,
-    paddingLeft: Spacing.xl,
-    gap: Spacing.md,
-    backgroundColor: Colors.neutral[0],
-    position: 'relative',
+    paddingHorizontal: Spacing.base, // 16px chuẩn
+    backgroundColor: '#FFFFFF', // Nền trắng sạch
     borderBottomWidth: 1,
-    borderBottomColor: Colors.neutral[100],
-  },
-  unread: {
-    backgroundColor: Colors.primary[50],
+    borderBottomColor: '#F1F5F9',
   },
   pressed: {
-    backgroundColor: Colors.neutral[100],
-  },
-  unreadBar: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: 3,
-    backgroundColor: BRAND_COLOR,
+    backgroundColor: '#F8FAF9',
   },
   iconContainer: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 38,
+    height: 38,
+    borderRadius: Radius.chip, // 8px vuông vức
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
+    marginRight: Spacing.md,
   },
   content: {
     flex: 1,
-    gap: 4,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 3,
   },
   title: {
+    flex: 1,
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.bodyMd,
-    color: Colors.neutral[800],
+    fontSize: FontSize.body,
+    color: '#334155',
+    lineHeight: 20,
   },
   titleUnread: {
     fontFamily: FontFamily.semiBold,
-    color: Colors.neutral[900],
-  },
-  body: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[600],
-    lineHeight: 18,
-  },
-  time: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[400],
-    marginTop: 2,
+    color: '#0F172A',
+    fontWeight: '600',
   },
   unreadDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
     backgroundColor: BRAND_COLOR,
-    marginTop: 8,
+    alignSelf: 'center',
+  },
+  body: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: '#64748B',
+    lineHeight: 18,
+  },
+  time: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: '#94A3B8',
+    marginTop: 6,
   },
 });

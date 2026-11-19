@@ -835,7 +835,7 @@ export default function ProfileScreen() {
                       </View>
                     )}
                   </View>
-                  <Text style={styles.infoValue} numberOfLines={1} ellipsizeMode="tail">
+                  <Text style={styles.infoValue} numberOfLines={2}>
                     {displayEmail}
                   </Text>
                 </View>

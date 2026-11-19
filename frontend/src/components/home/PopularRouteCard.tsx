@@ -13,6 +13,7 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
+import { formatCurrency } from '@/utils/formatters';
 import type { PopularRoute } from '@/types/notification.types';
 
 interface PopularRouteCardProps {
@@ -53,7 +54,7 @@ export default function PopularRouteCard({ route, index, onPress }: PopularRoute
 
             <View style={styles.metaRow}>
               <Text style={styles.price}>
-                Từ {route.minPrice.toLocaleString('vi-VN')}đ
+                Từ {formatCurrency(route.minPrice)}
               </Text>
               <View style={styles.dividerDot} />
               <View style={styles.tripCountRow}>
@@ -73,15 +74,15 @@ export default function PopularRouteCard({ route, index, onPress }: PopularRoute
 
 const styles = StyleSheet.create({
   wrapper: {
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Spacing.base, // 16px chuẩn
     marginBottom: Spacing.md,
   },
   container: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.card, // 12px
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.08)',
-    ...Shadows.sm,
+    ...Shadows.subtle,
   },
   pressed: {
     transform: [{ scale: 0.98 }],
