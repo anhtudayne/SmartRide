@@ -12,14 +12,14 @@
 Quá trình kiểm thử hệ thống SmartRide hướng tới các mục tiêu cụ thể:
 1. **Xác minh tính đúng đắn của logic nghiệp vụ:** Đảm bảo các thuật toán cốt lõi (thuật toán tối ưu ghép chuyến Held-Karp, tính toán ma trận khoảng cách VietMap/Mapbox, giải thuật phân rã chặng hành trình) hoạt động chính xác với độ trễ thấp.
 2. **Đảm bảo tính toàn vẹn của dữ liệu và bảo mật:** Kiểm tra cơ chế xác thực JWT, bảo vệ Endpoint bằng Role-based Access Control (RBAC), bảo vệ ảnh tài liệu cá nhân qua cơ chế cấp Token bảo mật.
-3. **Đánh giá trải nghiệm người dùng trên các giao diện:** Đảm bảo giao diện Quản trị viên (Admin Portal) hoạt động mượt mà, phản hồi đúng các tương tác kiểm tra hồ sơ, tiếp nhận quầy và điều chỉnh số dư ví.
+3. **Đánh giá trải nghiệm người dùng trên các giao diện:** Đảm bảo giao diện Quản trị viên (Admin Portal) hoạt động mượt mà, phản hồi đúng các tương tác kiểm tra hồ sơ, tiếp nhận quầy, quản lý ví và luồng giải ngân rút tiền.
 4. **Đo lường năng lực chịu tải và độ ổn định:** Kiểm tra khả năng phục vụ đồng thời của hệ thống dưới áp lực lưu lượng lớn khi có nhiều người dùng cùng tìm kiếm và đặt chuyến.
 
 ### 5.1.2. Chiến lược kiểm thử theo mô hình Kim tự tháp (Test Pyramid)
 Nhóm phát triển áp dụng mô hình Kim tự tháp Kiểm thử chuẩn công nghiệp:
 - **Tầng 1 (Đáy tháp) - Kiểm thử đơn vị (Unit & Integration Testing):** Sử dụng framework **Vitest** kết hợp `@nestjs/testing` để kiểm thử độc lập các Service, Controller và thuật toán thuật toán tối ưu với 20 Test Suites chuyên sâu.
-- **Tầng 2 (Thân tháp) - Kiểm thử tích hợp tự động API (API Automation Testing):** Sử dụng **Postman & Newman** để tự động hoá toàn bộ vòng đời kiểm thử các REST API Endpoint.
-- **Tầng 3 (Đỉnh tháp) - Kiểm thử đầu cuối giao diện (E2E UI Testing):** Sử dụng framework hiện đại **Playwright** để giả lập hành vi người dùng trên trình duyệt thật đối với SmartRide Admin Portal.
+- **Tầng 2 (Thân tháp) - Kiểm thử tích hợp tự động API (API Automation Testing):** Sử dụng **Postman & Newman** để tự động hoá toàn bộ vòng đời kiểm thử 21 REST API Endpoint (43 Assertions).
+- **Tầng 3 (Đỉnh tháp) - Kiểm thử đầu cuối giao diện (E2E UI Testing):** Sử dụng framework hiện đại **Playwright** để giả lập hành vi người dùng trên trình duyệt thật đối với SmartRide Admin Portal (27 Test Cases bao phủ toàn bộ 5 phân hệ).
 - **Tầng bổ trợ - Kiểm thử hiệu năng (Performance Testing):** Sử dụng công cụ **k6** để giả lập lưu lượng tải từ 20 đến 100 người dùng đồng thời.
 
 ---
@@ -74,23 +74,29 @@ Hệ thống Backend đã được kiểm thử toàn diện qua 20 bộ kiểm 
 | `TC-API-AUTH-04` | Người dùng | Lấy thông tin cá nhân qua Bearer Token | `GET /api/users/me` | HTTP 200, trả về đầy đủ hồ sơ User | **PASS** |
 | `TC-API-GEO-01` | Bản đồ | Tìm kiếm gợi ý địa điểm Autocomplete | `GET /api/geo/autocomplete` | HTTP 200, danh sách địa chỉ gợi ý | **PASS** |
 | `TC-API-TRIP-01` | Chuyến đi | Lấy danh sách tuyến đường phổ biến | `GET /api/trips/popular-routes`| HTTP 200, mảng các tuyến liên tỉnh | **PASS** |
-| `TC-API-TRIP-02` | Chuyến đi | Tìm kiếm chuyến xe phù hợp tuyến | `POST /api/trip-search/search`| HTTP 200, danh sách chuyến còn ghế | **PASS** |
+| `TC-API-TRIP-02` | Chuyến đi | Tìm kiếm chuyến xe phù hợp tuyến | `POST /api/v1/trips/search` | HTTP 200, danh sách chuyến còn ghế | **PASS** |
 | `TC-API-TRIP-03` | Chuyến đi | Tài xế xem danh sách chuyến của mình | `GET /api/trips/my-trips` | HTTP 200, danh sách chuyến tài xế | **PASS** |
 | `TC-API-BOOK-01` | Đặt vé | Hành khách xem lịch sử vé đã đặt | `GET /api/bookings/me` | HTTP 200, danh sách Booking hợp lệ | **PASS** |
-| `TC-API-WALL-01` | Tài chính | Xem số dư ví và hồ sơ tài xế | `GET /api/drivers/me` | HTTP 200, đối tượng Wallet có Balance | **PASS** |
-| `TC-API-WALL-02` | Tài chính | Khởi tạo đơn nạp tiền VietQR PayOS | `POST /api/drivers/wallet/topup`| HTTP 200/201, trả về mã PayOS QR | **PASS** |
-| `TC-API-ADM-01` | Quản trị | Lấy danh sách hồ sơ PENDING | `GET /api/admin/verifications/pending` | HTTP 200, mảng hồ sơ chờ duyệt | **PASS** |
-| `TC-API-ADM-02` | Quản trị | Lấy danh sách đối tác tài xế | `GET /api/admin/drivers` | HTTP 200, dữ liệu phân trang tài xế | **PASS** |
-| `TC-API-ADM-03` | Quản trị | Lấy danh sách người dùng hệ thống | `GET /api/admin/users` | HTTP 200, dữ liệu phân trang user | **PASS** |
-| `TC-API-ADM-04` | Quản trị | Admin nạp tiền / thưởng vào ví đối tác | `POST /api/admin/drivers/:id/wallet/transfer` | HTTP 200/201, số dư ví cập nhật mới | **PASS** |
+| `TC-API-WALL-01` | Tài chính ví | Xem số dư ví và hồ sơ tài xế | `GET /api/drivers/me` | HTTP 200, đối tượng Wallet có Balance | **PASS** |
+| `TC-API-WALL-02` | Tài chính ví | Khởi tạo đơn nạp tiền VietQR PayOS | `POST /api/drivers/wallet/topup` | HTTP 200/201, trả về mã PayOS QR | **PASS** |
+| `TC-API-WALL-03` | Ngân hàng | Lấy thông tin tài khoản ngân hàng liên kết | `GET /api/drivers/bank-account` | HTTP 200, trả về tên NH, STK, Chủ TK | **PASS** |
+| `TC-API-WALL-04` | Ngân hàng | Cập nhật tài khoản ngân hàng liên kết | `PUT /api/drivers/bank-account` | HTTP 200, cập nhật thành công | **PASS** |
+| `TC-API-WALL-05` | Rút tiền | Tài xế xem lịch sử yêu cầu rút tiền | `GET /api/drivers/wallet/withdraw-requests` | HTTP 200, mảng yêu cầu rút tiền | **PASS** |
+| `TC-API-ADM-01` | Quản trị KYC | Lấy danh sách hồ sơ PENDING | `GET /api/admin/verifications/pending` | HTTP 200, mảng hồ sơ chờ duyệt | **PASS** |
+| `TC-API-ADM-02` | Quản trị tài xế | Lấy danh sách đối tác tài xế | `GET /api/admin/drivers` | HTTP 200, dữ liệu phân trang tài xế | **PASS** |
+| `TC-API-ADM-03` | Quản trị người dùng | Lấy danh sách người dùng hệ thống | `GET /api/admin/users` | HTTP 200, dữ liệu phân trang user | **PASS** |
+| `TC-API-ADM-04` | Quản trị ví | Admin nạp tiền / thưởng vào ví đối tác | `POST /api/admin/drivers/:id/wallet/transfer` | HTTP 200/201, số dư ví cập nhật mới | **PASS** |
+| `TC-API-ADM-05` | Quản trị tài chính | Lấy lịch sử giao dịch & doanh thu hệ thống | `GET /api/admin/transactions` | HTTP 200, có KPI summary & items | **PASS** |
+| `TC-API-ADM-06` | Quản trị rút tiền | Lấy danh sách yêu cầu rút tiền tài xế | `GET /api/admin/withdrawals` | HTTP 200, có KPI summary & items | **PASS** |
+| `TC-API-ADM-07` | Bulk Transfer | Xuất file CSV danh sách chuyển khoản | `GET /api/admin/withdrawals/export-bulk` | HTTP 200, trả về file CSV UTF-8 | **PASS** |
 
 ### 5.4.2. Báo cáo trực quan từ Newman HTML Extra
 *(Chèn ảnh chụp màn hình file báo cáo `reports/smartride-api-report.html` tại đây)*
 
-* **Tổng số yêu cầu kiểm tra:** 15/15 Requests Passed
-* **Tổng số Assertions kiểm tra:** 32 Assertions Passed
-* **Tỉ lệ thất bại:** 0%
-* **Thời gian trung bình mỗi API:** < 150ms
+* **Tổng số yêu cầu kiểm tra:** 21/21 Requests Passed
+* **Tổng số Assertions kiểm tra:** 43/43 Assertions Passed
+* **Tỉ lệ đạt:** 100% (Zero Failures)
+* **Thời gian trung bình mỗi API:** < 200ms
 
 ---
 
@@ -100,25 +106,40 @@ Hệ thống Backend đã được kiểm thử toàn diện qua 20 bộ kiểm 
 
 | Mã Test Case | Phân hệ | Tên kịch bản E2E | Các bước kiểm thử chính | Kết quả |
 |:---|:---|:---|:---|:---:|
-| `TC-E2E-01` | Xác thực | Hiển thị giao diện Đăng nhập chuẩn Enterprise Sharp | Mở `/` $\rightarrow$ Kiểm tra Logo SR, Tiêu đề, 2 ô nhập liệu và nút đăng nhập | **PASS** |
-| `TC-E2E-02` | Xác thực | Xử lý lỗi khi nhập sai mật khẩu | Nhập sai tài khoản $\rightarrow$ Bấm đăng nhập $\rightarrow$ Banner cảnh báo đỏ xuất hiện | **PASS** |
-| `TC-E2E-03` | Xác thực | Đăng nhập thành công và nạp Sidebar | Nhập tài khoản Admin chuẩn $\rightarrow$ Chuyển trang $\rightarrow$ Sidebar 240px hiển thị đầy đủ | **PASS** |
-| `TC-E2E-04` | Xác thực | Đăng xuất khỏi hệ thống an toàn | Bấm nút Đăng xuất $\rightarrow$ LocalStorage bị xóa $\rightarrow$ Trở về màn hình Login | **PASS** |
-| `TC-E2E-05` | Thẩm định | Kiểm tra trang Thẩm định và Thẻ KPI | Bấm menu "Duyệt Giấy tờ" $\rightarrow$ Kiểm tra 2 thẻ đếm số lượng $\rightarrow$ Nút làm mới dữ liệu | **PASS** |
-| `TC-E2E-06` | Thẩm định | Mở modal soi hồ sơ và ảnh bảo mật | Nhấn nút "Soi giấy tờ & Thẩm định" $\rightarrow$ Modal hiển thị 2 khung ảnh bảo mật trước/sau | **PASS** |
-| `TC-E2E-07` | Thẩm định | Thao tác Từ chối hồ sơ kèm lý do | Mở modal $\rightarrow$ Nhấn "Từ chối hồ sơ" $\rightarrow$ Ô textarea lý do xuất hiện $\rightarrow$ Hủy bỏ thành công | **PASS** |
-| `TC-E2E-08` | Tài xế | Xem danh sách đối tác & Định dạng số dư | Mở tab "Đối tác Tài xế" $\rightarrow$ Kiểm tra bảng dữ liệu, font mono cho số dư ví và SĐT | **PASS** |
-| `TC-E2E-09` | Tài xế | Tìm kiếm lọc tài xế theo từ khóa | Nhập số điện thoại vào ô tìm kiếm $\rightarrow$ Bảng tự động lọc $\rightarrow$ Xóa từ khóa | **PASS** |
-| `TC-E2E-10` | Tài xế | Mở modal Tiếp nhận giấy tờ đối tác | Bấm nút "Giấy tờ" tại hàng tài xế $\rightarrow$ Modal mở ra 2 phần: Danh sách cũ và Form nộp mới | **PASS** |
-| `TC-E2E-11` | Tài xế | Nạp tiền ví đối tác với chip mức tiền | Mở menu `...` $\rightarrow$ Chọn "Nạp tiền ví" $\rightarrow$ Bấm chip +500.000đ $\rightarrow$ Ô input nhận đúng 500000 | **PASS** |
-| `TC-E2E-12` | Onboard | Mở modal Tiếp nhận hồ sơ 3 bước tại quầy | Bấm "＋ Tiếp nhận Tài xế mới" $\rightarrow$ Modal hiển thị 3 section có đánh số ô vuông (1, 2, 3) | **PASS** |
-| `TC-E2E-13` | Onboard | Chuyển đổi Segmented Control tài khoản | Chuyển đổi giữa "Tài khoản có sẵn" (hiện ô tìm kiếm) và "Đăng ký mới" (hiện form 3 trường) | **PASS** |
+| `TC-AUTH-01` | Xác thực | Hiển thị giao diện Đăng nhập Enterprise Sharp | Kiểm tra Logo SR, Tiêu đề, 2 ô nhập liệu và nút đăng nhập | **PASS** |
+| `TC-AUTH-02` | Xác thực | Xử lý lỗi khi nhập sai mật khẩu | Nhập sai tài khoản $\rightarrow$ Bấm đăng nhập $\rightarrow$ Banner cảnh báo đỏ xuất hiện | **PASS** |
+| `TC-AUTH-03` | Xác thực | Điền nhanh tài khoản Admin mẫu (Dev) | Nhấn nút điền nhanh $\rightarrow$ Tự động nạp tài khoản admin@smartride.vn | **PASS** |
+| `TC-AUTH-04` | Xác thực | Đăng nhập thành công và nạp đủ 5 tab Sidebar | Đăng nhập thành công $\rightarrow$ Sidebar hiển thị đủ 5 phân hệ | **PASS** |
+| `TC-AUTH-05` | Xác thực | Đăng xuất khỏi hệ thống an toàn | Bấm nút Đăng xuất $\rightarrow$ LocalStorage bị xóa $\rightarrow$ Trở về Login | **PASS** |
+| `TC-DRIV-01` | Tài xế | Xem danh sách đối tác & Định dạng số dư | Mở tab "Đối tác Tài xế" $\rightarrow$ Kiểm tra bảng dữ liệu, số dư ví và SĐT | **PASS** |
+| `TC-DRIV-02` | Tài xế | Tìm kiếm lọc tài xế theo từ khóa | Nhập SĐT vào ô tìm kiếm $\rightarrow$ Bảng tự động lọc 1 dòng $\rightarrow$ Xóa từ khóa | **PASS** |
+| `TC-DRIV-03` | Tài xế | Mở modal Tiếp nhận giấy tờ đối tác | Bấm nút "Giấy tờ" tại hàng tài xế $\rightarrow$ Modal hiển thị 2 section | **PASS** |
+| `TC-DRIV-04` | Tài xế | Nạp tiền ví đối tác với chip mức tiền | Mở dropdown $\rightarrow$ Chọn "Nạp tiền ví" $\rightarrow$ Bấm chip +500.000đ | **PASS** |
+| `TC-DRIV-05` | Tài xế | Menu thao tác khác hiển thị đủ tính năng | Mở dropdown $\rightarrow$ Kiểm tra Khóa/Mở tài khoản, Hủy tư cách tài xế | **PASS** |
+| `TC-ONBOARD-01` | Onboard | Mở modal Tiếp nhận hồ sơ 3 bước tại quầy | Bấm "＋ Tiếp nhận Tài xế mới" $\rightarrow$ Modal hiển thị 3 section số hiệu | **PASS** |
+| `TC-ONBOARD-02` | Onboard | Chuyển đổi Segmented Control tài khoản | Chuyển đổi giữa "Tài khoản có sẵn" và "Đăng ký mới tại quầy" | **PASS** |
+| `TC-ONBOARD-03` | Onboard | Kiểm tra các trường phương tiện & chỗ ngồi | Kiểm tra hãng xe, model, biển số và thay đổi sang 4 chỗ | **PASS** |
+| `TC-VERIF-01` | Thẩm định | Kiểm tra trang Thẩm định và Thẻ KPI | Bấm menu "Duyệt Giấy tờ" $\rightarrow$ Kiểm tra 2 thẻ đếm $\rightarrow$ Nút làm mới | **PASS** |
+| `TC-VERIF-02` | Thẩm định | Kiểm tra bảng hồ sơ chờ duyệt / rỗng | Chờ nạp danh sách hồ sơ hoặc hiển thị trạng thái Empty State | **PASS** |
+| `TC-VERIF-03` | Thẩm định | Mở modal soi hồ sơ và ảnh bảo mật | Nhấn nút "Soi giấy tờ & Thẩm định" $\rightarrow$ Modal hiện ảnh mặt trước/sau | **PASS** |
+| `TC-VERIF-04` | Thẩm định | Thao tác Từ chối hồ sơ yêu cầu lý do | Mở modal $\rightarrow$ Nhấn "Từ chối hồ sơ" $\rightarrow$ Nhập lý do $\rightarrow$ Hủy bỏ | **PASS** |
+| `TC-USER-01` | Người dùng | Hiển thị danh sách Người dùng & Cột dữ liệu | Mở tab "Người dùng" $\rightarrow$ Kiểm tra 6 cột tiêu đề chuẩn Enterprise | **PASS** |
+| `TC-USER-02` | Người dùng | Tìm kiếm người dùng theo tên hoặc SĐT | Nhập số điện thoại $\rightarrow$ Bấm Enter $\rightarrow$ Bảng lọc hiển thị đúng user | **PASS** |
+| `TC-USER-03` | Người dùng | Bấm vào dòng tài xế để xem Profile & Số dư | Bấm vào tài xế $\rightarrow$ Modal Profile hiện số dư ví, thông tin xe, ngân hàng | **PASS** |
+| `TC-TRANS-01` | Giao dịch | Hiển thị trang Giao dịch & Thẻ chỉ số tài chính | Mở tab "Giao dịch & Doanh thu" $\rightarrow$ Kiểm tra 2 thẻ KPI và bảng vé xe | **PASS** |
+| `TC-TRANS-02` | Giao dịch | Chuyển đổi bộ lọc trạng thái giao dịch | Chuyển đổi qua lại giữa Tất cả, Thành công, Chờ thanh toán | **PASS** |
+| `TC-TRANS-03` | Giao dịch | Tìm kiếm giao dịch theo mã vé hoặc tên | Nhập tiền tố mã vé $\rightarrow$ Bảng tự động hiển thị kết quả phù hợp | **PASS** |
+| `TC-WITHDRAW-01`| Rút tiền | Hiển thị trang Yêu cầu rút tiền & KPI Cards | Mở tab "Rút tiền Đối tác" $\rightarrow$ Kiểm tra 3 thẻ KPI và nút Xuất CSV | **PASS** |
+| `TC-WITHDRAW-02`| Rút tiền | Chuyển đổi bộ lọc trạng thái giải ngân | Chuyển đổi qua lại giữa Tất cả, Chờ duyệt, Đã giải ngân, Từ chối | **PASS** |
+| `TC-WITHDRAW-03`| Rút tiền | Tìm kiếm yêu cầu rút tiền theo tên / STK | Nhập tên tài xế / STK $\rightarrow$ Bảng tự động lọc kết quả phù hợp | **PASS** |
+| `TC-WITHDRAW-04`| Rút tiền | Thao tác bấm nút Xuất file Bulk Transfer | Nhấn "Xuất file Bulk Transfer (Excel/CSV)" $\rightarrow$ Khởi tạo tải file | **PASS** |
 
 ### 5.5.2. Báo cáo thực thi Playwright
 *(Chèn ảnh chụp màn hình Playwright HTML Report tại đây)*
 
 * **Trình duyệt thực thi:** Chromium 131.0
-* **Tổng số kịch bản E2E:** 13/13 Passed
+* **Tổng số kịch bản E2E:** 27/27 Passed (100%)
+* **Thời gian thực thi toàn bộ:** ~18.6 giây
 * **Tỉ lệ đạt:** 100%
 
 ---
@@ -126,7 +147,7 @@ Hệ thống Backend đã được kiểm thử toàn diện qua 20 bộ kiểm 
 ## 5.6. Kiểm thử Hiệu năng & Khả năng Chịu tải (Performance Testing với k6)
 
 ### 5.6.1. Thiết lập kịch bản thử tải
-- **Mục tiêu:** Kiểm tra năng lực chịu tải của API Tìm kiếm chuyến đi liên tỉnh (`POST /api/trip-search/search`), nơi vận hành thuật toán quét không gian địa lý PostGIS và kiểm tra ràng buộc.
+- **Mục tiêu:** Kiểm tra năng lực chịu tải của API Tìm kiếm chuyến đi liên tỉnh (`POST /api/v1/trips/search`), nơi vận hành thuật toán quét không gian địa lý PostGIS và kiểm tra ràng buộc.
 - **Kịch bản mô phỏng:** Tăng dần từ 20 VUs $\rightarrow$ đạt đỉnh 50 - 100 VUs $\rightarrow$ duy trì trong 60 giây.
 
 ### 5.6.2. Kết quả đo lường hiệu năng
@@ -143,8 +164,7 @@ Hệ thống Backend đã được kiểm thử toàn diện qua 20 bộ kiểm 
 ## 5.7. Đánh giá và Kết luận
 
 Qua quá trình thực hiện kiểm thử tự động toàn diện trên cả 3 tầng (Unit Test, API Test, E2E Web Test) và kiểm thử chịu tải:
-1. **Độ tin cậy:** Hệ thống không xảy ra lỗi nghiêm trọng (Zero Critical Bugs) trong các luồng nghiệp vụ cốt lõi từ Đăng ký, Đăng chuyến, Tìm chuyến, Đặt chỗ đến Quản lý ví PayOS VietQR.
+1. **Độ tin cậy:** Hệ thống không xảy ra lỗi nghiêm trọng (Zero Critical Bugs) trong các luồng nghiệp vụ cốt lõi từ Đăng ký, Đăng chuyến, Tìm chuyến, Đặt chỗ đến Quản lý ví PayOS VietQR và Quy trình giải ngân rút tiền đối tác.
 2. **Hiệu năng:** Hệ thống phản hồi nhanh, xử lý tốt các truy vấn không gian địa lý phức tạp dưới tải đồng thời 100 người dùng với tỉ lệ lỗi 0%.
-3. **Bảo mật và Phân quyền:** Cơ chế RBAC và JWT Token ngăn chặn triệt để các hành vi truy cập trái phép vào tài nguyên Quản trị viên và dữ liệu cá nhân của hành khách.
+3. **Bảo mật và Phân quyền:** Cơ chế RBAC và JWT Token ngăn chặn triệt để các hành vi truy cập trái phép vào tài nguyên Quản trị viên và dữ liệu cá nhân của người dùng.
 4. **Tính sẵn sàng:** Ứng dụng đáp ứng đầy đủ các yêu cầu kỹ thuật và nghiệp vụ, sẵn sàng triển khai thực nghiệm vào thực tế.
-

@@ -66,8 +66,11 @@ import {
   withdrawDriverWallet,
   createDriverTopUpLink,
   checkDriverTopUpStatus,
+  updateDriverBankAccount,
+  requestDriverWithdrawal,
   type WalletInfo,
   type TopUpLinkResponse,
+  type DriverBankAccount,
 } from '@/services/driverService';
 
 const WEEKLY_DATA = [
@@ -90,6 +93,47 @@ interface PaymentAppOption {
   iconUrl: string;
   color: string;
   badge?: string;
+}
+
+interface PopularBank {
+  name: string;
+  shortName: string;
+  code: string;
+  bin: string;
+  logoUrl: string;
+}
+
+const POPULAR_BANKS: PopularBank[] = [
+  { name: 'Vietcombank', shortName: 'VCB', code: 'VCB', bin: '970436', logoUrl: 'https://cdn.vietqr.io/img/VCB.png' },
+  { name: 'MB Bank', shortName: 'MB', code: 'MB', bin: '970422', logoUrl: 'https://cdn.vietqr.io/img/MB.png' },
+  { name: 'Techcombank', shortName: 'TCB', code: 'TCB', bin: '970407', logoUrl: 'https://cdn.vietqr.io/img/TCB.png' },
+  { name: 'BIDV', shortName: 'BIDV', code: 'BIDV', bin: '970418', logoUrl: 'https://cdn.vietqr.io/img/BIDV.png' },
+  { name: 'VietinBank', shortName: 'Vietin', code: 'ICB', bin: '970415', logoUrl: 'https://cdn.vietqr.io/img/ICB.png' },
+  { name: 'ACB', shortName: 'ACB', code: 'ACB', bin: '970416', logoUrl: 'https://cdn.vietqr.io/img/ACB.png' },
+  { name: 'TPBank', shortName: 'TPB', code: 'TPB', bin: '970423', logoUrl: 'https://cdn.vietqr.io/img/TPB.png' },
+  { name: 'VPBank', shortName: 'VPB', code: 'VPB', bin: '970432', logoUrl: 'https://cdn.vietqr.io/img/VPB.png' },
+  { name: 'Agribank', shortName: 'Agribank', code: 'VBA', bin: '970405', logoUrl: 'https://cdn.vietqr.io/img/VBA.png' },
+  { name: 'Sacombank', shortName: 'STB', code: 'STB', bin: '970403', logoUrl: 'https://cdn.vietqr.io/img/STB.png' },
+  { name: 'HDBank', shortName: 'HDB', code: 'HDB', bin: '970437', logoUrl: 'https://cdn.vietqr.io/img/HDB.png' },
+  { name: 'OCB', shortName: 'OCB', code: 'OCB', bin: '970448', logoUrl: 'https://cdn.vietqr.io/img/OCB.png' },
+  { name: 'SHB', shortName: 'SHB', code: 'SHB', bin: '970443', logoUrl: 'https://cdn.vietqr.io/img/SHB.png' },
+  { name: 'VIB', shortName: 'VIB', code: 'VIB', bin: '970441', logoUrl: 'https://cdn.vietqr.io/img/VIB.png' },
+];
+
+function getBankLogoUrl(bankNameOrBin?: string): string | null {
+  if (!bankNameOrBin) return null;
+  const q = bankNameOrBin.trim().toLowerCase();
+  const bank = POPULAR_BANKS.find(
+    (b) =>
+      b.bin === q ||
+      b.code.toLowerCase() === q ||
+      b.shortName.toLowerCase() === q ||
+      b.name.toLowerCase() === q ||
+      b.name.toLowerCase().includes(q) ||
+      q.includes(b.name.toLowerCase()) ||
+      q.includes(b.shortName.toLowerCase()),
+  );
+  return bank ? bank.logoUrl : null;
 }
 
 const PAYMENT_APP_OPTIONS: PaymentAppOption[] = [
@@ -236,10 +280,39 @@ export default function DriverWalletScreen() {
   const [isSavingQR, setIsSavingQR] = useState(false);
   const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(5);
 
+  // Bank Modal State (Liên kết & Chỉnh sửa ngân hàng)
+  const [showBankModal, setShowBankModal] = useState(false);
+  const [selectedBank, setSelectedBank] = useState<PopularBank>(POPULAR_BANKS[0]);
+  const [bankAccNumber, setBankAccNumber] = useState('');
+  const [bankAccHolder, setBankAccHolder] = useState('');
+  const [isSavingBank, setIsSavingBank] = useState(false);
+
   const loadWallet = useCallback(async () => {
     try {
       const data = await getDriverWallet();
       setWallet(data);
+      if (data) {
+        if (data.bankName) {
+          const found = POPULAR_BANKS.find(
+            (b) =>
+              b.name.toLowerCase() === data.bankName.toLowerCase() ||
+              b.shortName.toLowerCase() === data.bankName.toLowerCase(),
+          );
+          if (found) {
+            setSelectedBank(found);
+          } else {
+            setSelectedBank({
+              name: data.bankName,
+              shortName: data.bankName,
+              code: data.bankName,
+              bin: data.bankBin || '',
+              logoUrl: getBankLogoUrl(data.bankName) || 'https://cdn.vietqr.io/img/VCB.png',
+            });
+          }
+        }
+        if (data.bankAccount) setBankAccNumber(data.bankAccount);
+        if (data.bankHolder) setBankAccHolder(data.bankHolder);
+      }
     } catch (err) {
       console.error('[DriverWallet] Error loading wallet:', err);
     } finally {
@@ -468,6 +541,52 @@ export default function DriverWalletScreen() {
     }
   };
 
+  const handleSaveBankAccount = async () => {
+    if (!bankAccNumber.trim()) {
+      Toast.show({
+        type: 'error',
+        text1: 'Thiếu thông tin',
+        text2: 'Vui lòng nhập số tài khoản ngân hàng',
+      });
+      return;
+    }
+    if (!bankAccHolder.trim()) {
+      Toast.show({
+        type: 'error',
+        text1: 'Thiếu thông tin',
+        text2: 'Vui lòng nhập tên chủ tài khoản',
+      });
+      return;
+    }
+
+    setIsSavingBank(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+
+    try {
+      await updateDriverBankAccount({
+        bankName: selectedBank.name,
+        bankAccountNumber: bankAccNumber.trim(),
+        bankAccountName: bankAccHolder.trim().toUpperCase(),
+        bankBin: selectedBank.bin,
+      });
+      await loadWallet();
+      setShowBankModal(false);
+      Toast.show({
+        type: 'success',
+        text1: 'Liên kết ngân hàng thành công! 🏦',
+        text2: `Đã lưu tài khoản ${selectedBank.name} - ${bankAccNumber.trim()}`,
+      });
+    } catch (err: any) {
+      Toast.show({
+        type: 'error',
+        text1: 'Lỗi cập nhật ngân hàng',
+        text2: err?.response?.data?.message || err?.message || 'Không thể lưu thông tin',
+      });
+    } finally {
+      setIsSavingBank(false);
+    }
+  };
+
   const handleWithdraw = async () => {
     const num = parseInt(withdrawAmount.replace(/\D/g, ''), 10) || 0;
     if (num < 50000) {
@@ -479,11 +598,23 @@ export default function DriverWalletScreen() {
       return;
     }
 
-    if (wallet && num > wallet.availableBalance - 100000) {
+    if (!wallet?.bankAccount || !wallet?.bankName) {
+      Toast.show({
+        type: 'error',
+        text1: 'Chưa liên kết ngân hàng',
+        text2: 'Vui lòng liên kết tài khoản ngân hàng trước khi rút tiền',
+      });
+      setShowWithdrawModal(false);
+      setShowBankModal(true);
+      return;
+    }
+
+    const minBalance = wallet.minimumBalance || 100000;
+    if (wallet && num > wallet.availableBalance - minBalance) {
       Toast.show({
         type: 'error',
         text1: 'Số dư không đủ',
-        text2: 'Cần duy trì số dư tối thiểu 100.000 đ để nhận cuốc',
+        text2: `Cần duy trì số dư tối thiểu ${minBalance.toLocaleString('vi-VN')} đ để nhận cuốc`,
       });
       return;
     }
@@ -492,19 +623,20 @@ export default function DriverWalletScreen() {
     setIsProcessing(true);
 
     try {
-      await withdrawDriverWallet(num, 'Rút tiền về Vietcombank (*6789)');
+      await requestDriverWithdrawal(num);
       await loadWallet();
       setShowWithdrawModal(false);
       Toast.show({
         type: 'success',
-        text1: 'Yêu cầu rút tiền thành công! 💸',
-        text2: `Đã chuyển ${num.toLocaleString('vi-VN')} đ về tài khoản Vietcombank`,
+        text1: 'Đã gửi yêu cầu rút tiền! 💸',
+        text2: `Yêu cầu rút ${num.toLocaleString('vi-VN')} đ đang chờ Admin đối soát & chuyển khoản.`,
+        visibilityTime: 4000,
       });
     } catch (err: any) {
       Toast.show({
         type: 'error',
-        text1: 'Rút tiền thất bại',
-        text2: err?.message || 'Không thể thực hiện giao dịch',
+        text1: 'Tạo yêu cầu thất bại',
+        text2: err?.response?.data?.message || err?.message || 'Không thể thực hiện giao dịch',
       });
     } finally {
       setIsProcessing(false);
@@ -630,12 +762,8 @@ export default function DriverWalletScreen() {
           {/* Linked Bank */}
           <Pressable
             onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              Toast.show({
-                type: 'info',
-                text1: 'Tài khoản ngân hàng liên kết',
-                text2: 'Vietcombank — 0123456789 (NGUYEN VAN TAI)',
-              });
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              setShowBankModal(true);
             }}
             style={styles.actionBtn}
           >
@@ -806,13 +934,66 @@ export default function DriverWalletScreen() {
               </Pressable>
             </View>
 
-            <View style={styles.bankPreviewBox}>
-              <Bank size={IconSize.md} color={BRAND_COLOR} weight="fill" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.bankName}>Vietcombank</Text>
-                <Text style={styles.bankNumber}>0123456789 • NGUYEN VAN TAI</Text>
+            {wallet?.bankAccount ? (
+              <View style={styles.bankPreviewBox}>
+                <View
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: 8,
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 2,
+                    marginRight: 8,
+                  }}
+                >
+                  {getBankLogoUrl(wallet.bankBin || wallet.bankName) ? (
+                    <Image
+                      source={{ uri: getBankLogoUrl(wallet.bankBin || wallet.bankName)! }}
+                      style={{ width: 30, height: 30, resizeMode: 'contain' }}
+                    />
+                  ) : (
+                    <Bank size={IconSize.md} color={BRAND_COLOR} weight="fill" />
+                  )}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.bankName}>{wallet.bankName}</Text>
+                  <Text style={styles.bankNumber}>
+                    {wallet.bankAccount} • {wallet.bankHolder}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => {
+                    setShowWithdrawModal(false);
+                    setShowBankModal(true);
+                  }}
+                  hitSlop={8}
+                >
+                  <Text style={{ fontSize: 12, color: BRAND_COLOR, fontFamily: FontFamily.bold }}>
+                    Đổi
+                  </Text>
+                </Pressable>
               </View>
-            </View>
+            ) : (
+              <Pressable
+                onPress={() => {
+                  setShowWithdrawModal(false);
+                  setShowBankModal(true);
+                }}
+                style={[styles.bankPreviewBox, { borderColor: '#F59E0B', backgroundColor: '#FFFDF5' }]}
+              >
+                <Bank size={IconSize.md} color="#F59E0B" weight="fill" />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.bankName, { color: '#B45309' }]}>Chưa liên kết ngân hàng</Text>
+                  <Text style={[styles.bankNumber, { color: '#D97706' }]}>
+                    Bấm vào đây để thêm tài khoản ngân hàng nhận tiền
+                  </Text>
+                </View>
+              </Pressable>
+            )}
 
             <Text style={[styles.inputLabel, { marginTop: Spacing.md }]}>Số tiền muốn rút (VNĐ)</Text>
             <View style={styles.withdrawInputWrapper}>
@@ -828,13 +1009,21 @@ export default function DriverWalletScreen() {
             </View>
 
             <View style={styles.quickWithdrawRow}>
-              {['500000', '1000000', '2000000'].map((amt) => (
+              {['100000', '200000', '500000', '1000000', '2000000'].map((amt) => (
                 <Pressable
                   key={amt}
                   onPress={() => setWithdrawAmount(amt)}
-                  style={styles.quickWithdrawChip}
+                  style={[
+                    styles.quickWithdrawChip,
+                    withdrawAmount === amt && { backgroundColor: '#E6F9F2', borderColor: BRAND_COLOR, borderWidth: 1 },
+                  ]}
                 >
-                  <Text style={styles.quickWithdrawText}>
+                  <Text
+                    style={[
+                      styles.quickWithdrawText,
+                      withdrawAmount === amt && { color: BRAND_COLOR },
+                    ]}
+                  >
                     {(parseInt(amt, 10) / 1000).toLocaleString('vi-VN')}k
                   </Text>
                 </Pressable>
@@ -849,7 +1038,170 @@ export default function DriverWalletScreen() {
               {isProcessing ? (
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
-                <Text style={styles.confirmWithdrawText}>Xác nhận rút tiền tức thì</Text>
+                <Text style={styles.confirmWithdrawText}>Gửi yêu cầu rút tiền</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ─── Bank Account Modal (Liên kết & Chỉnh sửa ngân hàng) ─── */}
+      <Modal
+        visible={showBankModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowBankModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Tài khoản ngân hàng liên kết</Text>
+              <Pressable
+                onPress={() => setShowBankModal(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={20} color={Colors.neutral[600]} />
+              </Pressable>
+            </View>
+
+            <Text style={[styles.inputLabel, { marginTop: Spacing.xs }]}>Ngân hàng thụ hưởng</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginVertical: 8, maxHeight: 48 }}
+              contentContainerStyle={{ paddingVertical: 2, paddingHorizontal: 2 }}
+            >
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {POPULAR_BANKS.map((b) => {
+                  const isSelected = selectedBank.bin === b.bin;
+                  return (
+                    <Pressable
+                      key={b.bin}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setSelectedBank(b);
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 10,
+                        backgroundColor: isSelected ? '#E6F9F2' : '#F8FAFC',
+                        borderWidth: 1.5,
+                        borderColor: isSelected ? BRAND_COLOR : '#E2E8F0',
+                        gap: 6,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: 6,
+                          backgroundColor: '#FFFFFF',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          borderWidth: 0.5,
+                          borderColor: '#E2E8F0',
+                          padding: 2,
+                        }}
+                      >
+                        <Image
+                          source={{ uri: b.logoUrl }}
+                          style={{ width: 20, height: 20, resizeMode: 'contain' }}
+                        />
+                      </View>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontFamily: FontFamily.bold,
+                          color: isSelected ? BRAND_COLOR : Colors.neutral[800],
+                        }}
+                      >
+                        {b.shortName}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+
+            {/* Selected Bank Banner */}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: '#F0FDF4',
+                borderWidth: 1,
+                borderColor: '#BBF7D0',
+                borderRadius: Radius.md,
+                padding: 10,
+                marginTop: 2,
+                marginBottom: Spacing.xs,
+                gap: 10,
+              }}
+            >
+              <View
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: 8,
+                  backgroundColor: '#FFFFFF',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderWidth: 1,
+                  borderColor: '#DCFCE7',
+                  padding: 3,
+                }}
+              >
+                <Image
+                  source={{ uri: selectedBank.logoUrl }}
+                  style={{ width: 30, height: 30, resizeMode: 'contain' }}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontFamily: FontFamily.bold, fontSize: 13, color: '#166534' }}>
+                  {selectedBank.name}
+                </Text>
+                <Text style={{ fontFamily: FontFamily.medium, fontSize: 11, color: '#15803D' }}>
+                  Mã BIN VietQR: {selectedBank.bin} • {selectedBank.shortName}
+                </Text>
+              </View>
+            </View>
+
+            <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>Số tài khoản ngân hàng</Text>
+            <View style={styles.withdrawInputWrapper}>
+              <TextInput
+                style={styles.withdrawInput}
+                keyboardType="numeric"
+                value={bankAccNumber}
+                onChangeText={setBankAccNumber}
+                placeholder="VD: 0123456789"
+                placeholderTextColor={Colors.neutral[400]}
+              />
+            </View>
+
+            <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>Tên chủ tài khoản (In hoa không dấu)</Text>
+            <View style={styles.withdrawInputWrapper}>
+              <TextInput
+                style={styles.withdrawInput}
+                autoCapitalize="characters"
+                value={bankAccHolder}
+                onChangeText={(val) => setBankAccHolder(val.toUpperCase())}
+                placeholder="VD: NGUYEN VAN A"
+                placeholderTextColor={Colors.neutral[400]}
+              />
+            </View>
+
+            <Pressable
+              onPress={handleSaveBankAccount}
+              disabled={isSavingBank}
+              style={[styles.confirmWithdrawBtn, isSavingBank && { opacity: 0.6 }]}
+            >
+              {isSavingBank ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.confirmWithdrawText}>Lưu thông tin ngân hàng</Text>
               )}
             </Pressable>
           </View>

@@ -1,12 +1,13 @@
 import React from 'react';
-import { FileCheck, Car, Users, LogOut, CreditCard } from 'lucide-react';
+import { FileCheck, Car, Users, LogOut, CreditCard, ArrowUpRight } from 'lucide-react';
 
-export type NavTab = 'verifications' | 'drivers' | 'users' | 'transactions';
+export type NavTab = 'verifications' | 'drivers' | 'users' | 'transactions' | 'withdrawals';
 
 interface SidebarProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   pendingCount: number;
+  pendingWithdrawalsCount?: number;
   onLogout: () => void;
 }
 
@@ -14,6 +15,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onTabChange,
   pendingCount,
+  pendingWithdrawalsCount = 0,
   onLogout,
 }) => {
   return (
@@ -68,6 +70,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <CreditCard size={16} />
             <span>Giao dịch & Doanh thu</span>
           </div>
+        </li>
+
+        <li
+          className={`nav-item ${activeTab === 'withdrawals' ? 'active' : ''}`}
+          onClick={() => onTabChange('withdrawals')}
+        >
+          <div className="nav-item-left">
+            <ArrowUpRight size={16} />
+            <span>Rút tiền Đối tác</span>
+          </div>
+          {pendingWithdrawalsCount > 0 && (
+            <span className="nav-badge" style={{ backgroundColor: '#F59E0B' }}>
+              {pendingWithdrawalsCount}
+            </span>
+          )}
         </li>
       </ul>
 

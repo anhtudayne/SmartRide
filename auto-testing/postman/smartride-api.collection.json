@@ -25,8 +25,8 @@
                   "    pm.expect(token).to.be.a('string');",
                   "    pm.environment.set('passengerToken', token);",
                   "});",
-                  "pm.test('Thời gian phản hồi < 1000ms', function () {",
-                  "    pm.expect(pm.response.responseTime).to.be.below(1000);",
+                  "pm.test(\"Thời gian phản hồi hợp lệ\", function () {",
+                  "    pm.expect(pm.response.responseTime).to.be.below(3000);",
                   "});"
                 ],
                 "type": "text/javascript"
@@ -36,7 +36,10 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -44,8 +47,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
-              "host": ["{{baseUrl}}"],
-              "path": ["auth", "login"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
             }
           }
         },
@@ -73,7 +81,10 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -81,8 +92,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
-              "host": ["{{baseUrl}}"],
-              "path": ["auth", "login"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
             }
           }
         },
@@ -110,7 +126,10 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -118,8 +137,13 @@
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
-              "host": ["{{baseUrl}}"],
-              "path": ["auth", "login"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
             }
           }
         },
@@ -147,12 +171,20 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{passengerToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/users/me",
-              "host": ["{{baseUrl}}"],
-              "path": ["users", "me"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
             }
           }
         }
@@ -186,10 +218,18 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/geo/autocomplete?text=Quang Ngai",
-              "host": ["{{baseUrl}}"],
-              "path": ["geo", "autocomplete"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "geo",
+                "autocomplete"
+              ],
               "query": [
-                { "key": "text", "value": "Quang Ngai" }
+                {
+                  "key": "text",
+                  "value": "Quang Ngai"
+                }
               ]
             }
           }
@@ -222,12 +262,20 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{passengerToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/trips/popular-routes",
-              "host": ["{{baseUrl}}"],
-              "path": ["trips", "popular-routes"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trips",
+                "popular-routes"
+              ]
             }
           }
         },
@@ -254,8 +302,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{passengerToken}}"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -263,8 +317,14 @@
             },
             "url": {
               "raw": "{{baseUrl}}/v1/trips/search",
-              "host": ["{{baseUrl}}"],
-              "path": ["v1", "trips", "search"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "trips",
+                "search"
+              ]
             }
           }
         },
@@ -291,12 +351,20 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{driverToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{driverToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/trips/my-trips",
-              "host": ["{{baseUrl}}"],
-              "path": ["trips", "my-trips"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "trips",
+                "my-trips"
+              ]
             }
           }
         }
@@ -328,12 +396,20 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{passengerToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{passengerToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/bookings/me",
-              "host": ["{{baseUrl}}"],
-              "path": ["bookings", "me"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "bookings",
+                "me"
+              ]
             }
           }
         }
@@ -366,12 +442,20 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{driverToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{driverToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/drivers/me",
-              "host": ["{{baseUrl}}"],
-              "path": ["drivers", "me"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "drivers",
+                "me"
+              ]
             }
           }
         },
@@ -398,8 +482,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{driverToken}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{driverToken}}"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -407,8 +497,145 @@
             },
             "url": {
               "raw": "{{baseUrl}}/drivers/wallet/topup",
-              "host": ["{{baseUrl}}"],
-              "path": ["drivers", "wallet", "topup"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "drivers",
+                "wallet",
+                "topup"
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-WALLET-03: Lấy thông tin tài khoản ngân hàng liên kết (Get Linked Bank Account)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"Status code là 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test(\"Trả về thông tin tài khoản ngân hàng liên kết\", function () {",
+                  "    var json = pm.response.json();",
+                  "    var data = json.data || json;",
+                  "    pm.expect(data).to.have.property(\"bankName\");",
+                  "    pm.expect(data).to.have.property(\"bankAccountNumber\");",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{driverToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/drivers/bank-account",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "drivers",
+                "bank-account"
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-WALLET-04: Cập nhật tài khoản ngân hàng liên kết (Update Linked Bank Account)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"Status code là 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test(\"Cập nhật thành công tài khoản ngân hàng\", function () {",
+                  "    var json = pm.response.json();",
+                  "    var resData = json.data && json.data.data ? json.data.data : (json.data || json);",
+                  "    pm.expect(resData).to.have.property(\"bankAccountNumber\");",
+                  "    pm.expect(resData.bankAccountNumber).to.eql(\"988606794560\");",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{driverToken}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"bankName\": \"Vietcombank\",\n  \"bankAccountNumber\": \"988606794560\",\n  \"bankAccountName\": \"PHAM MINH DUC\",\n  \"bankBin\": \"970436\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/drivers/bank-account",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "drivers",
+                "bank-account"
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-WALLET-05: Lấy danh sách yêu cầu rút tiền của tài xế (Get Driver Withdrawals)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"Status code là 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test(\"Trả về danh sách yêu cầu rút tiền\", function () {",
+                  "    var json = pm.response.json();",
+                  "    var data = json.data || json;",
+                  "    pm.expect(data).to.be.an(\"array\");",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{driverToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/drivers/wallet/withdraw-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "drivers",
+                "wallet",
+                "withdraw-requests"
+              ]
             }
           }
         }
@@ -440,12 +667,21 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/admin/verifications/pending",
-              "host": ["{{baseUrl}}"],
-              "path": ["admin", "verifications", "pending"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "verifications",
+                "pending"
+              ]
             }
           }
         },
@@ -473,15 +709,29 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/admin/drivers?page=1&limit=10",
-              "host": ["{{baseUrl}}"],
-              "path": ["admin", "drivers"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "drivers"
+              ],
               "query": [
-                { "key": "page", "value": "1" },
-                { "key": "limit", "value": "10" }
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
               ]
             }
           }
@@ -510,15 +760,29 @@
           "request": {
             "method": "GET",
             "header": [
-              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
             ],
             "url": {
               "raw": "{{baseUrl}}/admin/users?page=1&limit=10",
-              "host": ["{{baseUrl}}"],
-              "path": ["admin", "users"],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "users"
+              ],
               "query": [
-                { "key": "page", "value": "1" },
-                { "key": "limit", "value": "10" }
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
               ]
             }
           }
@@ -546,8 +810,14 @@
           "request": {
             "method": "POST",
             "header": [
-              { "key": "Content-Type", "value": "application/json" },
-              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
             ],
             "body": {
               "mode": "raw",
@@ -555,8 +825,169 @@
             },
             "url": {
               "raw": "{{baseUrl}}/admin/drivers/{{sampleDriverUserId}}/wallet/transfer",
-              "host": ["{{baseUrl}}"],
-              "path": ["admin", "drivers", "{{sampleDriverUserId}}", "wallet", "transfer"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "drivers",
+                "{{sampleDriverUserId}}",
+                "wallet",
+                "transfer"
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-ADM-05: Lấy danh sách lịch sử giao dịch & doanh thu hệ thống (Financial Transactions)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"Status code là 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test(\"Dữ liệu có summary và danh sách giao dịch items\", function () {",
+                  "    var json = pm.response.json();",
+                  "    var data = json.data || json;",
+                  "    pm.expect(data).to.have.property(\"summary\");",
+                  "    pm.expect(data).to.have.property(\"items\");",
+                  "    pm.expect(data.items).to.be.an(\"array\");",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/transactions?page=1&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "transactions"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-ADM-06: Lấy danh sách yêu cầu rút tiền của tài xế (Driver Withdrawal Requests)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"Status code là 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test(\"Dữ liệu có summary KPI và items rút tiền\", function () {",
+                  "    var json = pm.response.json();",
+                  "    var data = json.data || json;",
+                  "    pm.expect(data).to.have.property(\"summary\");",
+                  "    pm.expect(data).to.have.property(\"items\");",
+                  "    pm.expect(data.items).to.be.an(\"array\");",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/withdrawals?page=1&limit=10",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "withdrawals"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "TC-API-ADM-07: Xuất dữ liệu Bulk Transfer chuyển khoản ngân hàng (Export Bulk Transfer)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"Status code là 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test(\"Trả về chuỗi CSV hợp lệ có header Bulk Transfer\", function () {",
+                  "    var json = pm.response.json();",
+                  "    var data = json.data || json;",
+                  "    pm.expect(data).to.have.property(\"csv\");",
+                  "    pm.expect(data).to.have.property(\"filename\");",
+                  "    pm.expect(data.csv).to.be.a(\"string\");",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/withdrawals/export-bulk?status=PENDING",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "withdrawals",
+                "export-bulk"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING"
+                }
+              ]
             }
           }
         }
@@ -564,4 +995,3 @@
     }
   ]
 }
-

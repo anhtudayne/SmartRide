@@ -18,21 +18,21 @@ SMARTRIDE - TỔNG HỢP CÁC LỆNH AUTOMATION TESTING & TÁC DỤNG
 --------------------------------------------------------------------------------
 - Chạy kiểm thử API (kết quả hiển thị ngay trên Terminal):
   npm run test:api
-  -> Tác dụng: Chạy 15 Test Cases (31 assertions) bao gồm Auth, Geo, Trip,
-     Booking, Wallet, Admin KYC; báo Pass/Fail tức thì.
-
-- Chạy kiểm thử API và xuất báo cáo HTML:
-  npm run test:report
-  -> Tác dụng: Sinh file báo cáo trực quan tại 'reports/smartride-api-report.html'
-     gồm thời gian phản hồi, request/response payload, tỷ lệ pass 100%.
+  -> Tác dụng: Chạy 21 Test Cases (43 assertions) bao gồm Auth, Geo, Trip,
+     Booking, Wallet, Ngân hàng liên kết, Yêu cầu rút tiền, Quản lý tài chính &
+     Bulk Transfer CSV; tỷ lệ pass 100%.
 
 - Mở xem file báo cáo HTML trên trình duyệt:
   start reports/smartride-api-report.html
-  -> Tác dụng: Mở giao diện báo cáo HTML vừa xuất để chụp ảnh cho báo cáo đồ án.
+  -> Tác dụng: Mở giao diện báo cáo HTML trực quan vừa xuất để chụp ảnh cho báo cáo đồ án.
 
 
 3. KIỂM THỬ GIAO DIỆN E2E (PLAYWRIGHT)
 --------------------------------------------------------------------------------
+- Chạy toàn bộ 27 test case E2E tự động ở chế độ ngầm (Headless):
+  npm run test:e2e
+  -> Tác dụng: Tự động chạy tất cả 27 test case Web Admin và in kết quả ra terminal (100% Pass).
+
 - XEM TRÌNH DUYỆT THẬT CHẠY CHẬM RÃI TRỰC TIẾP TRÊN MÀN HÌNH (ĐÃ MẮT NHẤT):
   npm run test:e2e:slow
   -> Tác dụng: Bật cửa sổ Chrome thật lên màn hình, làm chậm 3 giây (3000ms) mỗi thao tác
@@ -43,6 +43,11 @@ SMARTRIDE - TỔNG HỢP CÁC LỆNH AUTOMATION TESTING & TÁC DỤNG
   npm run test:e2e:headed
   -> Tác dụng: Bật Chrome thật chạy tuần tự từng test case trên màn hình.
 
+- Chạy riêng từng phân hệ:
+  npm run test:e2e:withdrawals    -> Chuyên sâu phân hệ Quản lý rút tiền & Bulk Transfer
+  npm run test:e2e:transactions   -> Chuyên sâu phân hệ Giao dịch & Doanh thu
+  npm run test:e2e:users          -> Chuyên sâu phân hệ Quản lý người dùng
+
 - Chế độ Debug từng bước (Tạm dừng, soi từng click chuột):
   npm run test:e2e:debug
   -> Tác dụng: Mở cửa sổ Chrome thật + bảng Playwright Inspector để bấm Step
@@ -51,10 +56,6 @@ SMARTRIDE - TỔNG HỢP CÁC LỆNH AUTOMATION TESTING & TÁC DỤNG
 - Mở bảng điều khiển UI Runner (Giao diện điều khiển test):
   npm run test:e2e:ui
   -> Tác dụng: Mở giao diện Playwright UI, xem time-travel timeline, DOM snapshot.
-
-- Chạy toàn bộ E2E tự động ở chế độ ngầm (Headless):
-  npm run test:e2e
-  -> Tác dụng: Tự động chạy tất cả test case Web Admin và in kết quả ra terminal.
 
 - Xem báo cáo chi tiết E2E sau khi chạy:
   npx playwright show-report
@@ -88,4 +89,3 @@ SMARTRIDE - TỔNG HỢP CÁC LỆNH AUTOMATION TESTING & TÁC DỤNG
   -> Tác dụng: Xuất bảng % bao phủ mã nguồn (Statements, Branches, Functions, Lines)
      để lấy số liệu đưa vào báo cáo nghiệm thu chất lượng phần mềm.
 ================================================================================
-

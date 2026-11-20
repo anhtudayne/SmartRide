@@ -17,6 +17,9 @@ import {
   VehicleType,
   RequestAcceptanceStrategy,
   TripStatus,
+  WithdrawalStatus,
+  TransactionType,
+  NotificationType,
 } from '@prisma/client';
 import { CloudinaryService } from '../common/cloudinary/cloudinary.service.js';
 
@@ -160,6 +163,13 @@ export class AdminService {
               role: true,
               status: true,
               lastLoginAt: true,
+            },
+          },
+          driver: {
+            include: {
+              wallet: true,
+              vehicles: true,
+              documents: true,
             },
           },
         },
@@ -834,6 +844,371 @@ export class AdminService {
         totalPages: Math.ceil(totalPayments / limit),
       },
       items: formattedItems,
+    };
+  }
+
+  /**
+   * Lấy danh sách yêu cầu rút tiền từ ví tài xế (quản lý phê duyệt & giải ngân)
+   */
+  async getWithdrawalRequests(options?: {
+    page?: number;
+    limit?: number;
+    status?: WithdrawalStatus;
+    search?: string;
+  }) {
+    const page = options?.page || 1;
+    const limit = options?.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const where: any = {};
+    if (options?.status) {
+      where.status = options.status;
+    }
+
+    if (options?.search) {
+      const q = options.search.trim();
+      where.OR = [
+        { bankAccount: { contains: q, mode: 'insensitive' } },
+        { accountHolder: { contains: q, mode: 'insensitive' } },
+        { bankName: { contains: q, mode: 'insensitive' } },
+        { transferRef: { contains: q, mode: 'insensitive' } },
+        {
+          driver: {
+            user: {
+              fullname: { contains: q, mode: 'insensitive' },
+            },
+          },
+        },
+        {
+          driver: {
+            user: {
+              account: {
+                phone: { contains: q, mode: 'insensitive' },
+              },
+            },
+          },
+        },
+      ];
+      const numId = parseInt(q, 10);
+      if (!isNaN(numId)) {
+        where.OR.push({ id: numId });
+      }
+    }
+
+    const [total, items, pendingAgg, completedAgg, rejectedAgg] = await Promise.all([
+      this.prisma.withdrawalRequest.count({ where }),
+      this.prisma.withdrawalRequest.findMany({
+        where,
+        include: {
+          driver: {
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  fullname: true,
+                  avatarUrl: true,
+                  account: { select: { phone: true, email: true } },
+                },
+              },
+              wallet: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.withdrawalRequest.aggregate({
+        where: { status: 'PENDING' },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+      this.prisma.withdrawalRequest.aggregate({
+        where: { status: 'COMPLETED' },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+      this.prisma.withdrawalRequest.aggregate({
+        where: { status: 'REJECTED' },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    const formattedItems = items.map((item) => ({
+      id: item.id,
+      requestCode: `WD-${String(item.id).padStart(5, '0')}`,
+      driverId: item.driverId,
+      driverName: item.driver.user.fullname,
+      driverPhone: item.driver.user.account?.phone,
+      driverAvatar: item.driver.user.avatarUrl,
+      walletBalance: Number(item.driver.wallet?.balance || 0),
+      amount: Number(item.amount),
+      bankName: item.bankName,
+      bankAccount: item.bankAccount,
+      accountHolder: item.accountHolder,
+      bankBin: item.bankBin,
+      status: item.status,
+      adminNote: item.adminNote,
+      transferRef: item.transferRef,
+      createdAt: item.createdAt,
+      processedAt: item.processedAt,
+      transferContent: `SMARTRIDE RUT TIEN YC${item.id} ${(item.driver.user.fullname || item.accountHolder)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()}`,
+    }));
+
+    return {
+      summary: {
+        pendingCount: pendingAgg._count.id || 0,
+        pendingAmount: Number(pendingAgg._sum.amount || 0),
+        completedCount: completedAgg._count.id || 0,
+        completedAmount: Number(completedAgg._sum.amount || 0),
+        rejectedCount: rejectedAgg._count.id || 0,
+        rejectedAmount: Number(rejectedAgg._sum.amount || 0),
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+      items: formattedItems,
+    };
+  }
+
+  /**
+   * Admin xác nhận đã chuyển khoản thành công -> trừ tiền ví tài xế, ghi log, gửi thông báo
+   */
+  async confirmWithdrawal(
+    requestId: number,
+    adminUserId: number,
+    dto: { transferRef?: string; note?: string },
+  ) {
+    const request = await this.prisma.withdrawalRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        driver: {
+          include: {
+            wallet: true,
+            user: true,
+          },
+        },
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Không tìm thấy yêu cầu rút tiền');
+    }
+
+    if (request.status !== 'PENDING') {
+      throw new BadRequestException(`Yêu cầu rút tiền này đã ở trạng thái ${request.status}`);
+    }
+
+    const driverWallet = request.driver.wallet;
+    if (!driverWallet) {
+      throw new BadRequestException('Không tìm thấy ví tài xế');
+    }
+
+    const amountNum = Number(request.amount);
+    if (Number(driverWallet.balance) < amountNum) {
+      throw new BadRequestException(
+        `Số dư ví tài xế hiện tại (${Number(driverWallet.balance).toLocaleString('vi-VN')}đ) không đủ để trừ ${amountNum.toLocaleString('vi-VN')}đ`,
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Trừ tiền ví tài xế
+      const updatedWallet = await tx.driverWallet.update({
+        where: { id: driverWallet.id },
+        data: {
+          balance: { decrement: amountNum },
+        },
+      });
+
+      // 2. Ghi WalletTransaction
+      const transferRef = dto.transferRef?.trim() || `WD-REF-${requestId}-${Date.now().toString().slice(-6)}`;
+      await tx.walletTransaction.create({
+        data: {
+          walletId: driverWallet.id,
+          type: TransactionType.WITHDRAWAL,
+          amount: -amountNum,
+          balanceAfter: updatedWallet.balance,
+          description: `Rút tiền về ${request.bankName} - ${request.bankAccount} (${request.accountHolder})`,
+          transactionRef: transferRef,
+        },
+      });
+
+      // 3. Cập nhật WithdrawalRequest
+      const updatedRequest = await tx.withdrawalRequest.update({
+        where: { id: requestId },
+        data: {
+          status: 'COMPLETED',
+          transferRef,
+          adminNote: dto.note?.trim() || 'Admin xác nhận chuyển khoản thành công',
+          processedAt: new Date(),
+        },
+      });
+
+      // 4. Tạo thông báo cho tài xế
+      await tx.notification.create({
+        data: {
+          userId: request.driver.userId,
+          title: 'Rút tiền ví thành công 💸',
+          body: `Yêu cầu rút ${amountNum.toLocaleString('vi-VN')}đ đã được chuyển khoản thành công vào tài khoản ${request.bankName} - ${request.bankAccount} (${request.accountHolder}). Mã GD: ${transferRef}.`,
+          notificationType: NotificationType.WALLET_WITHDRAWAL,
+          referenceId: requestId,
+        },
+      });
+
+      return {
+        message: 'Xác nhận chuyển khoản và trừ tiền ví tài xế thành công',
+        request: updatedRequest,
+        wallet: updatedWallet,
+      };
+    });
+  }
+
+  /**
+   * Admin từ chối yêu cầu rút tiền (kèm lý do)
+   */
+  async rejectWithdrawal(
+    requestId: number,
+    adminUserId: number,
+    dto: { reason: string },
+  ) {
+    if (!dto.reason || !dto.reason.trim()) {
+      throw new BadRequestException('Vui lòng nhập lý do từ chối yêu cầu');
+    }
+
+    const request = await this.prisma.withdrawalRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        driver: {
+          include: { user: true },
+        },
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Không tìm thấy yêu cầu rút tiền');
+    }
+
+    if (request.status !== 'PENDING') {
+      throw new BadRequestException(`Yêu cầu rút tiền này đã ở trạng thái ${request.status}`);
+    }
+
+    const updatedRequest = await this.prisma.withdrawalRequest.update({
+      where: { id: requestId },
+      data: {
+        status: 'REJECTED',
+        adminNote: dto.reason.trim(),
+        processedAt: new Date(),
+      },
+    });
+
+    // Thông báo cho tài xế biết lý do
+    await this.prisma.notification.create({
+      data: {
+        userId: request.driver.userId,
+        title: 'Yêu cầu rút tiền bị từ chối ⚠️',
+        body: `Yêu cầu rút ${Number(request.amount).toLocaleString('vi-VN')}đ về ${request.bankName} (${request.bankAccount}) đã bị từ chối. Lý do: ${dto.reason.trim()}`,
+        notificationType: NotificationType.WALLET_WITHDRAWAL,
+        referenceId: requestId,
+      },
+    });
+
+    return {
+      message: 'Đã từ chối yêu cầu rút tiền',
+      request: updatedRequest,
+    };
+  }
+
+  /**
+   * Xuất danh sách chuyển khoản hàng loạt (Bulk Transfer) dạng CSV / Excel UTF-8 with BOM
+   */
+  async exportBulkTransfer(status: WithdrawalStatus = 'PENDING') {
+    const requests = await this.prisma.withdrawalRequest.findMany({
+      where: { status },
+      include: {
+        driver: {
+          include: {
+            user: {
+              select: {
+                fullname: true,
+                account: { select: { phone: true } },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    // Tạo CSV với UTF-8 BOM (\uFEFF) để Excel trên Windows/Mac không bị lỗi font tiếng Việt
+    const headers = [
+      'STT',
+      'Ma yeu cau',
+      'Ngay tao',
+      'Ho ten tai xe',
+      'So dien thoai',
+      'Ngan hang nhan',
+      'Ma BIN',
+      'So tai khoan nhan',
+      'Chu tai khoan',
+      'So tien (VND)',
+      'Noi dung chuyen khoan',
+      'Trang thai',
+    ];
+
+    const rows = requests.map((req, idx) => {
+      const cleanName = (req.driver.user.fullname || req.accountHolder || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase();
+      const content = `SMARTRIDE RUT TIEN YC${req.id} ${cleanName}`;
+      const createdDate = req.createdAt.toISOString().replace('T', ' ').slice(0, 19);
+
+      return [
+        idx + 1,
+        `WD-${String(req.id).padStart(5, '0')}`,
+        `"${createdDate}"`,
+        `"${req.driver.user.fullname}"`,
+        `"${req.driver.user.account?.phone || ''}"`,
+        `"${req.bankName}"`,
+        `"${req.bankBin || ''}"`,
+        `"${req.bankAccount}"`,
+        `"${req.accountHolder}"`,
+        Number(req.amount),
+        `"${content}"`,
+        req.status,
+      ].join(',');
+    });
+
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+
+    return {
+      count: requests.length,
+      filename: `SmartRide-Bulk-Transfer-${status}-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv: csvContent,
+      rows: requests.map((req, idx) => ({
+        stt: idx + 1,
+        requestCode: `WD-${String(req.id).padStart(5, '0')}`,
+        createdAt: req.createdAt,
+        driverName: req.driver.user.fullname,
+        phone: req.driver.user.account?.phone || '',
+        bankName: req.bankName,
+        bankBin: req.bankBin || '',
+        bankAccount: req.bankAccount,
+        accountHolder: req.accountHolder,
+        amount: Number(req.amount),
+        transferContent: `SMARTRIDE RUT TIEN YC${req.id} ${(req.driver.user.fullname || req.accountHolder || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()}`,
+        status: req.status,
+      })),
     };
   }
 }

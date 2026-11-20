@@ -55,6 +55,8 @@ test.describe('SmartRide Admin Portal — Authentication Suite', () => {
     await expect(sidebar.getByText('Duyệt Giấy tờ')).toBeVisible();
     await expect(sidebar.getByText('Đối tác Tài xế')).toBeVisible();
     await expect(sidebar.getByText('Người dùng')).toBeVisible();
+    await expect(sidebar.getByText('Giao dịch & Doanh thu')).toBeVisible();
+    await expect(sidebar.getByText('Rút tiền Đối tác')).toBeVisible();
 
     // Kiểm tra token đã được lưu vào LocalStorage
     const token = await page.evaluate(() => localStorage.getItem('smartride_admin_token'));

@@ -27,7 +27,12 @@ export class RatingsService {
       throw new NotFoundException('Booking không tồn tại');
     }
 
-    if (booking.status !== BookingStatus.COMPLETED) {
+    const isCompleted =
+      booking.status === BookingStatus.COMPLETED ||
+      booking.status === BookingStatus.DROPPED_OFF ||
+      (booking.trip && ((booking.trip.status as string) === 'COMPLETED'));
+
+    if (!isCompleted) {
       throw new BadRequestException(
         'Chỉ có thể đánh giá khi chuyến đã hoàn thành',
       );
@@ -43,8 +48,16 @@ export class RatingsService {
       );
     }
 
+    // If already reviewed, update the review
     if (booking.review) {
-      throw new BadRequestException('Booking đã được đánh giá');
+      const updatedReview = await this.prisma.review.update({
+        where: { id: booking.review.id },
+        data: {
+          rating: dto.rating,
+          comment: dto.comment,
+        },
+      });
+      return updatedReview;
     }
 
     const review = await this.prisma.review.create({

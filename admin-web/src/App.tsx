@@ -6,6 +6,7 @@ import { VerificationsView } from './components/views/VerificationsView';
 import { DriversView, type DriverAccount } from './components/views/DriversView';
 import { UsersView } from './components/views/UsersView';
 import { TransactionsView, type FinancialTransactionItem, type FinancialSummary } from './components/views/TransactionsView';
+import { WithdrawalsView, type WithdrawalItem, type WithdrawalSummary } from './components/views/WithdrawalsView';
 import { InspectionModal } from './components/modals/InspectionModal';
 import { DriverDocsModal } from './components/modals/DriverDocsModal';
 import { TransferModal } from './components/modals/TransferModal';
@@ -29,6 +30,16 @@ export default function App() {
   });
   const [transactions, setTransactions] = useState<FinancialTransactionItem[]>([]);
   const [isLoadingTransactions, setIsLoadingTransactions] = useState(false);
+  const [withdrawalItems, setWithdrawalItems] = useState<WithdrawalItem[]>([]);
+  const [withdrawalSummary, setWithdrawalSummary] = useState<WithdrawalSummary>({
+    pendingCount: 0,
+    pendingAmount: 0,
+    completedCount: 0,
+    completedAmount: 0,
+    rejectedCount: 0,
+    rejectedAmount: 0,
+  });
+  const [isLoadingWithdrawals, setIsLoadingWithdrawals] = useState(false);
   const [driverSearch, setDriverSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -63,12 +74,16 @@ export default function App() {
       loadDrivers();
       loadUsers();
       loadTransactions();
+      loadWithdrawals(true);
     }
   }, [token]);
 
   useEffect(() => {
     if (token && activeTab === 'transactions') {
       loadTransactions();
+    }
+    if (token && activeTab === 'withdrawals') {
+      loadWithdrawals(true);
     }
   }, [activeTab, token]);
 
@@ -158,6 +173,23 @@ export default function App() {
       console.error('Lỗi tải danh sách giao dịch:', err);
     } finally {
       setIsLoadingTransactions(false);
+    }
+  };
+
+  const loadWithdrawals = async (silent = false) => {
+    if (!silent) setIsLoadingWithdrawals(true);
+    try {
+      const res = await api.get('/admin/withdrawals');
+      if (res.data?.summary) {
+        setWithdrawalSummary(res.data.summary);
+      }
+      if (res.data?.items) {
+        setWithdrawalItems(res.data.items);
+      }
+    } catch (err) {
+      console.error('Lỗi tải danh sách yêu cầu rút tiền:', err);
+    } finally {
+      if (!silent) setIsLoadingWithdrawals(false);
     }
   };
 
@@ -252,8 +284,11 @@ export default function App() {
           if (tab === 'verifications') loadPendingVerifications();
           if (tab === 'drivers') loadDrivers();
           if (tab === 'users') loadUsers();
+          if (tab === 'transactions') loadTransactions();
+          if (tab === 'withdrawals') loadWithdrawals(true);
         }}
         pendingCount={verifications.length}
+        pendingWithdrawalsCount={withdrawalSummary.pendingCount}
         onLogout={handleLogout}
       />
 
@@ -298,6 +333,8 @@ export default function App() {
             onRefresh={() => loadUsers()}
             onOpenOnboard={handleOpenOnboardGeneral}
             onUpgradeUser={handleOpenOnboardForUser}
+            onOpenTransfer={(driver) => setSelectedDriverForTransfer(driver)}
+            onNavigateToDrivers={() => setActiveTab('drivers')}
           />
         )}
 
@@ -307,6 +344,15 @@ export default function App() {
             items={transactions}
             isLoading={isLoadingTransactions}
             onRefresh={loadTransactions}
+          />
+        )}
+
+        {activeTab === 'withdrawals' && (
+          <WithdrawalsView
+            items={withdrawalItems}
+            summary={withdrawalSummary}
+            isLoading={isLoadingWithdrawals}
+            onRefresh={() => loadWithdrawals(false)}
           />
         )}
       </div>
@@ -351,6 +397,25 @@ export default function App() {
                   };
                 }
                 return d;
+              }),
+            );
+            setUsers((prev) =>
+              prev.map((u) => {
+                const uId = u.id || u.userId;
+                const targetId = selectedDriverForTransfer.userId;
+                if (uId === targetId) {
+                  return {
+                    ...u,
+                    driver: {
+                      ...u.driver,
+                      wallet: {
+                        ...u.driver?.wallet,
+                        balance: newBalance,
+                      },
+                    },
+                  };
+                }
+                return u;
               }),
             );
           }}

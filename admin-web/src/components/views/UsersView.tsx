@@ -1,9 +1,10 @@
-import React from 'react';
-import { Plus, RotateCw, Search, X, Users, UserCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { Plus, RotateCw, Search, X, Users, UserCheck, Wallet } from 'lucide-react';
 import { PageHeader } from '../ui/PageHeader';
 import { Button } from '../ui/Button';
 import { RoleTag, StatusTag } from '../ui/Tag';
 import { EmptyState } from '../ui/EmptyState';
+import { DriverProfileModal } from '../modals/DriverProfileModal';
 
 interface UsersViewProps {
   users: any[];
@@ -13,6 +14,8 @@ interface UsersViewProps {
   onRefresh: () => void;
   onOpenOnboard: () => void;
   onUpgradeUser: (user: any) => void;
+  onOpenTransfer?: (driver: any) => void;
+  onNavigateToDrivers?: () => void;
 }
 
 export const UsersView: React.FC<UsersViewProps> = ({
@@ -23,7 +26,11 @@ export const UsersView: React.FC<UsersViewProps> = ({
   onRefresh,
   onOpenOnboard,
   onUpgradeUser,
+  onOpenTransfer,
+  onNavigateToDrivers,
 }) => {
+  const [selectedDriverForProfile, setSelectedDriverForProfile] = useState<any | null>(null);
+
   const filteredUsers = users.filter((u) => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.trim().toLowerCase();
@@ -146,73 +153,98 @@ export const UsersView: React.FC<UsersViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredUsers.map((u) => (
-                      <tr key={u.id}>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <div
-                              style={{
-                                width: '32px',
-                                height: '32px',
-                                borderRadius: 'var(--radius-sm)',
-                                backgroundColor: '#F1F5F9',
-                                color: '#475569',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontWeight: 700,
-                                fontSize: '13px',
-                                border: '1px solid var(--color-border)',
-                                flexShrink: 0,
-                              }}
-                            >
-                              {u.fullname ? u.fullname.charAt(0).toUpperCase() : 'U'}
+                    {filteredUsers.map((u) => {
+                      const isDriver = u.account?.role === 'DRIVER';
+                      return (
+                        <tr
+                          key={u.id}
+                          style={{
+                            cursor: isDriver ? 'pointer' : 'default',
+                            transition: 'background-color 0.12s ease',
+                          }}
+                          onClick={() => {
+                            if (isDriver) setSelectedDriverForProfile(u);
+                          }}
+                        >
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                              <div
+                                style={{
+                                  width: '32px',
+                                  height: '32px',
+                                  borderRadius: 'var(--radius-sm)',
+                                  backgroundColor: isDriver ? 'var(--color-accent-light)' : '#F1F5F9',
+                                  color: isDriver ? 'var(--color-accent)' : '#475569',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontWeight: 700,
+                                  fontSize: '13px',
+                                  border: isDriver ? '1px solid var(--color-accent-border)' : '1px solid var(--color-border)',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {u.fullname ? u.fullname.charAt(0).toUpperCase() : 'U'}
+                              </div>
+                              <div>
+                                <strong
+                                  style={{
+                                    color: isDriver ? 'var(--color-accent)' : 'var(--color-text)',
+                                    display: 'block',
+                                    textDecoration: isDriver ? 'underline' : 'none',
+                                    textUnderlineOffset: '2px',
+                                  }}
+                                >
+                                  {u.fullname}
+                                </strong>
+                                <span style={{ fontSize: '11px', color: 'var(--color-text-subtle)' }}>
+                                  ID: #{u.id}
+                                </span>
+                              </div>
                             </div>
-                            <div>
-                              <strong style={{ color: 'var(--color-text)', display: 'block' }}>
-                                {u.fullname}
-                              </strong>
-                              <span style={{ fontSize: '11px', color: 'var(--color-text-subtle)' }}>
-                                ID: #{u.id}
+                          </td>
+                          <td>
+                            <span className="font-mono">{u.account?.phone}</span>
+                          </td>
+                          <td style={{ color: u.account?.email ? 'var(--color-text)' : 'var(--color-text-subtle)' }}>
+                            {u.account?.email || '---'}
+                          </td>
+                          <td>
+                            <RoleTag role={u.account?.role} />
+                          </td>
+                          <td>
+                            <StatusTag status={u.account?.status} />
+                          </td>
+                          <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                            {u.account?.role === 'PASSENGER' ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<UserCheck size={13} color="var(--color-accent)" />}
+                                onClick={() => onUpgradeUser(u)}
+                                title="Tiếp nhận hồ sơ và nâng cấp người dùng này thành Đối tác Tài xế"
+                              >
+                                Nâng cấp Tài xế
+                              </Button>
+                            ) : u.account?.role === 'DRIVER' ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                icon={<Wallet size={13} color="var(--color-accent)" />}
+                                onClick={() => setSelectedDriverForProfile(u)}
+                                title="Xem chi tiết ví số dư và hồ sơ đối tác tài xế"
+                              >
+                                Xem Ví & Hồ sơ
+                              </Button>
+                            ) : (
+                              <span style={{ fontSize: '12.5px', color: 'var(--color-text-subtle)' }}>
+                                Quản trị viên
                               </span>
-                            </div>
-                          </div>
-                        </td>
-                        <td>
-                          <span className="font-mono">{u.account?.phone}</span>
-                        </td>
-                        <td style={{ color: u.account?.email ? 'var(--color-text)' : 'var(--color-text-subtle)' }}>
-                          {u.account?.email || '---'}
-                        </td>
-                        <td>
-                          <RoleTag role={u.account?.role} />
-                        </td>
-                        <td>
-                          <StatusTag status={u.account?.status} />
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          {u.account?.role === 'PASSENGER' ? (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              icon={<UserCheck size={13} color="var(--color-accent)" />}
-                              onClick={() => onUpgradeUser(u)}
-                              title="Tiếp nhận hồ sơ và nâng cấp người dùng này thành Đối tác Tài xế"
-                            >
-                              Nâng cấp Tài xế
-                            </Button>
-                          ) : u.account?.role === 'DRIVER' ? (
-                            <span style={{ fontSize: '12.5px', color: 'var(--color-accent)', fontWeight: 600 }}>
-                              Đối tác Tài xế
-                            </span>
-                          ) : (
-                            <span style={{ fontSize: '12.5px', color: 'var(--color-text-subtle)' }}>
-                              Quản trị viên
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -227,6 +259,16 @@ export const UsersView: React.FC<UsersViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Modal: Xem Ví & Hồ sơ Đối tác Tài xế */}
+      {selectedDriverForProfile && (
+        <DriverProfileModal
+          driver={selectedDriverForProfile}
+          onClose={() => setSelectedDriverForProfile(null)}
+          onOpenTransfer={onOpenTransfer}
+          onNavigateToDrivers={onNavigateToDrivers}
+        />
+      )}
     </>
   );
 };
