@@ -25,4 +25,16 @@ export const bookingService = {
     const bookings = await this.getMyBookings();
     return bookings.find((b: any) => String(b.id) === String(bookingId)) || null;
   },
+
+  /**
+   * Đánh giá tài xế cho chuyến đi (POST /api/ratings)
+   */
+  async createRating(bookingId: number, rating: number, comment?: string): Promise<any> {
+    const res = await api.post<any>('/ratings', {
+      bookingId,
+      rating,
+      comment: comment?.trim() || undefined,
+    });
+    return res.data?.data ?? res.data;
+  },
 };

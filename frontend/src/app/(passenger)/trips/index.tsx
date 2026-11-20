@@ -22,6 +22,9 @@ import {
   Modal,
   AppState,
   Linking,
+  TextInput,
+  Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -39,6 +42,8 @@ import {
   WarningCircle,
   ArrowsClockwise,
   Info,
+  Star,
+  X,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -48,10 +53,28 @@ import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { formatCurrency } from '@/utils/formatters';
 import { tripService } from '@/services/tripService';
+import { bookingService } from '@/services/bookingService';
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
 
 type PassengerBookingTab = 'UPCOMING' | 'HISTORY';
+
+const RATING_TAGS = [
+  'Lái xe an toàn',
+  'Đúng giờ',
+  'Xe sạch sẽ, thơm',
+  'Thân thiện, nhiệt tình',
+  'Tài xế chu đáo',
+  'Lái xe êm ái',
+];
+
+const STAR_LABELS: Record<number, string> = {
+  1: 'Rất không hài lòng',
+  2: 'Chưa hài lòng',
+  3: 'Bình thường',
+  4: 'Hài lòng, dịch vụ tốt',
+  5: 'Tuyệt vời, lái xe an toàn!',
+};
 
 const CANCEL_REASONS = [
   'Thay đổi lịch trình cá nhân',
@@ -253,6 +276,97 @@ export default function PassengerTripsScreen() {
         text1: 'Không thể huỷ đặt chỗ',
         text2: typeof backendMsg === 'string' ? backendMsg : 'Vui lòng thử lại sau',
       });
+    }
+  };
+
+  // State & Handlers cho Đánh giá tài xế đơn giản
+  const [ratingTarget, setRatingTarget] = useState<any | null>(null);
+  const [selectedRating, setSelectedRating] = useState<number>(5);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [ratingComment, setRatingComment] = useState<string>('');
+  const [isSubmittingRating, setIsSubmittingRating] = useState<boolean>(false);
+
+  const openRatingDialog = (b: any) => {
+    Haptics.selectionAsync();
+    setRatingTarget(b);
+
+    if (b.review) {
+      setSelectedRating(Number(b.review.rating) || 5);
+      const rawComment = b.review.comment || '';
+      const matchedTags: string[] = [];
+      let remainingText = rawComment;
+
+      RATING_TAGS.forEach((tag) => {
+        if (remainingText.includes(tag)) {
+          matchedTags.push(tag);
+          remainingText = remainingText.replace(tag, '');
+        }
+      });
+
+      remainingText = remainingText
+        .replace(/^[,\.\s]+/, '')
+        .replace(/[,\.\s]+$/, '')
+        .trim();
+
+      setSelectedTags(matchedTags);
+      setRatingComment(remainingText);
+    } else {
+      setSelectedRating(5);
+      setSelectedTags([]);
+      setRatingComment('');
+    }
+  };
+
+  const toggleRatingTag = (tag: string) => {
+    Haptics.selectionAsync();
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
+  const submitRating = async () => {
+    if (!ratingTarget) return;
+    setIsSubmittingRating(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+
+    const isEditing = Boolean(ratingTarget.review);
+
+    try {
+      const tagText = selectedTags.length > 0 ? selectedTags.join(', ') : '';
+      const finalComment = [tagText, ratingComment.trim()].filter(Boolean).join('. ');
+
+      const res = await bookingService.createRating(
+        ratingTarget.id,
+        selectedRating,
+        finalComment || undefined
+      );
+
+      // Cập nhật lại review trong danh sách bookings để hiển thị badge Đã đánh giá ngay tức thì
+      setBookings((prev) =>
+        prev.map((item) =>
+          item.id === ratingTarget.id
+            ? { ...item, review: res || { rating: selectedRating, comment: finalComment } }
+            : item
+        )
+      );
+
+      Toast.show({
+        type: 'success',
+        text1: isEditing ? 'Cập nhật đánh giá thành công' : 'Đánh giá chuyến đi thành công',
+        text2: `Cảm ơn bạn đã đánh giá ${selectedRating} sao cho tài xế!`,
+      });
+
+      setRatingTarget(null);
+    } catch (err: any) {
+      const backendMsg =
+        err?.response?.data?.message || err?.message || 'Không thể lưu đánh giá';
+      Toast.show({
+        type: 'error',
+        text1: isEditing ? 'Cập nhật thất bại' : 'Gửi đánh giá thất bại',
+        text2: typeof backendMsg === 'string' ? backendMsg : 'Vui lòng thử lại sau',
+      });
+    } finally {
+      setIsSubmittingRating(false);
     }
   };
 
@@ -646,22 +760,22 @@ export default function PassengerTripsScreen() {
                     </Pressable>
                   </View>
 
-                  {/* Footer: Seats + Total Price + Cancel Button */}
+                  {/* Footer: Seats + Total Price + Actions */}
                   <View style={styles.cardFooter}>
-                    <View>
+                    <View style={styles.cardFooterLeft}>
                       <View style={styles.seatsRow}>
-                        <Users size={14} color={Colors.neutral[600]} weight="bold" />
-                        <Text style={styles.seatsText}>
+                        <Users size={13} color={Colors.neutral[600]} weight="bold" />
+                        <Text style={styles.seatsText} numberOfLines={1}>
                           {b.passengerCount || 1} ghế đã đặt • Đón tận nơi
                         </Text>
                       </View>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                      <View style={styles.priceRow}>
                         <Text style={styles.totalPrice}>
                           {formatCurrency(b.totalPrice)}
                         </Text>
                         <View style={styles.paidBadgeInline}>
-                          <CheckCircle size={11} color="#008055" weight="fill" />
-                          <Text style={styles.paidBadgeInlineText}>Đã thanh toán VietQR</Text>
+                          <CheckCircle size={10} color="#008055" weight="fill" />
+                          <Text style={styles.paidBadgeInlineText}>Đã thanh toán</Text>
                         </View>
                       </View>
                     </View>
@@ -674,6 +788,28 @@ export default function PassengerTripsScreen() {
                         <XCircle size={16} color={Colors.error.main} weight="bold" />
                         <Text style={styles.cancelBtnText}>Huỷ vé</Text>
                       </Pressable>
+                    )}
+
+                    {isCompleted && !isCancelled && (
+                      b.review ? (
+                        <Pressable
+                          onPress={() => openRatingDialog(b)}
+                          style={styles.ratedBadge}
+                          hitSlop={6}
+                        >
+                          <Star size={13} color="#D97706" weight="fill" />
+                          <Text style={styles.ratedBadgeText}>Đã đánh giá {b.review.rating}★</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          onPress={() => openRatingDialog(b)}
+                          style={styles.ratingBtn}
+                          hitSlop={6}
+                        >
+                          <Star size={14} color="#D97706" weight="fill" />
+                          <Text style={styles.ratingBtnText}>Đánh giá tài xế</Text>
+                        </Pressable>
+                      )
                     )}
                   </View>
                 </View>
@@ -777,6 +913,171 @@ export default function PassengerTripsScreen() {
             </View>
           </View>
         </View>
+      </Modal>
+
+      {/* ─── Modal Đánh giá tài xế đơn giản (Bottom-sheet + Keyboard-avoiding) ─── */}
+      <Modal
+        visible={Boolean(ratingTarget)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => !isSubmittingRating && setRatingTarget(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.ratingModalOverlay}
+        >
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => !isSubmittingRating && setRatingTarget(null)}
+          />
+
+          <View style={[styles.ratingModalCard, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            {/* Header */}
+            <View style={styles.ratingModalHeader}>
+              <View>
+                <Text style={styles.ratingModalTitle}>
+                  {ratingTarget?.review ? 'Xem & Chỉnh sửa đánh giá' : 'Đánh giá tài xế'}
+                </Text>
+                <Text style={styles.ratingModalSubtitle}>
+                  Chuyến #SR-{ratingTarget ? String(ratingTarget.id).padStart(4, '0') : ''}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => !isSubmittingRating && setRatingTarget(null)}
+                style={styles.ratingCloseBtn}
+                hitSlop={8}
+              >
+                <X size={20} color={Colors.neutral[500]} weight="bold" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.ratingScrollContent}
+            >
+              {/* Thông tin tài xế & xe */}
+              {ratingTarget && (
+                <View style={styles.ratingDriverBox}>
+                  <View style={styles.ratingDriverAvatar}>
+                    <Text style={styles.ratingDriverAvatarText}>
+                      {(ratingTarget.trip?.driver?.user?.fullname || 'T').charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.ratingDriverName} numberOfLines={1}>
+                      {ratingTarget.trip?.driver?.user?.fullname || 'Tài xế SmartRide'}
+                    </Text>
+                    <Text style={styles.ratingVehicleInfo} numberOfLines={1}>
+                      {ratingTarget.trip?.vehicle?.brand || ''} {ratingTarget.trip?.vehicle?.model || 'Xe hợp đồng'} • {ratingTarget.trip?.vehicle?.licensePlate || ''}
+                    </Text>
+                  </View>
+                </View>
+              )}
+
+              {/* Bộ chọn sao (1-5 sao) */}
+              <View style={styles.starsWrapper}>
+                <View style={styles.starsRow}>
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <Pressable
+                      key={star}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setSelectedRating(star);
+                      }}
+                      style={styles.starTouchArea}
+                      hitSlop={6}
+                    >
+                      <Star
+                        size={34}
+                        color={star <= selectedRating ? '#F59E0B' : '#E2E8F0'}
+                        weight={star <= selectedRating ? 'fill' : 'bold'}
+                      />
+                    </Pressable>
+                  ))}
+                </View>
+                <Text style={styles.starFeedbackText}>
+                  {STAR_LABELS[selectedRating] || ''}
+                </Text>
+              </View>
+
+              {/* Gợi ý nhận xét nhanh */}
+              <View style={styles.quickTagsWrapper}>
+                <Text style={styles.quickTagsHeading}>Chọn nhanh nhận xét:</Text>
+                <View style={styles.quickTagsRow}>
+                  {RATING_TAGS.map((tag) => {
+                    const isSelected = selectedTags.includes(tag);
+                    return (
+                      <Pressable
+                        key={tag}
+                        onPress={() => toggleRatingTag(tag)}
+                        style={[
+                          styles.tagChip,
+                          isSelected && styles.tagChipSelected,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.tagChipText,
+                            isSelected && styles.tagChipTextSelected,
+                          ]}
+                        >
+                          {tag}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Ô nhập ý kiến bổ sung */}
+              <View style={styles.commentInputWrapper}>
+                <Text style={styles.quickTagsHeading}>Ý kiến đóng góp (tuỳ chọn):</Text>
+                <TextInput
+                  value={ratingComment}
+                  onChangeText={setRatingComment}
+                  placeholder="Nhập cảm nhận của bạn về chuyến đi..."
+                  placeholderTextColor={Colors.neutral[400]}
+                  multiline
+                  numberOfLines={3}
+                  maxLength={300}
+                  style={styles.commentInput}
+                  textAlignVertical="top"
+                />
+              </View>
+
+              {/* Hàng nút bấm */}
+              <View style={styles.ratingActionsRow}>
+                <Pressable
+                  onPress={() => setRatingTarget(null)}
+                  disabled={isSubmittingRating}
+                  style={styles.ratingCancelBtn}
+                >
+                  <Text style={styles.ratingCancelBtnText}>Để sau</Text>
+                </Pressable>
+                <Pressable
+                  onPress={submitRating}
+                  disabled={isSubmittingRating}
+                  style={[
+                    styles.ratingSubmitBtn,
+                    isSubmittingRating && { opacity: 0.7 },
+                  ]}
+                >
+                  {isSubmittingRating ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <>
+                      <Star size={16} color="#FFFFFF" weight="fill" />
+                      <Text style={styles.ratingSubmitBtnText}>
+                        {ratingTarget?.review ? 'Lưu thay đổi' : 'Gửi đánh giá'}
+                      </Text>
+                    </>
+                  )}
+                </Pressable>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -1132,6 +1433,18 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: Colors.neutral[100],
     paddingTop: 10,
+    gap: 8,
+  },
+  cardFooterLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  priceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 2,
   },
   seatsRow: {
     flexDirection: 'row',
@@ -1367,5 +1680,215 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#006644',
     marginLeft: 8,
+  },
+  ratingBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    flexShrink: 0,
+  },
+  ratingBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#D97706',
+  },
+  ratedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    flexShrink: 0,
+  },
+  ratedBadgeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#D97706',
+  },
+  ratingModalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+  },
+  ratingModalCard: {
+    backgroundColor: Colors.neutral[0],
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '90%',
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    ...Shadows.lg,
+  },
+  ratingScrollContent: {
+    paddingBottom: 16,
+  },
+  ratingModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 14,
+  },
+  ratingModalTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 18,
+    color: Colors.neutral[900],
+  },
+  ratingModalSubtitle: {
+    fontFamily: FontFamily.medium,
+    fontSize: 13,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  ratingCloseBtn: {
+    padding: 4,
+  },
+  ratingDriverBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  ratingDriverAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#008055',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ratingDriverAvatarText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 18,
+    color: '#FFFFFF',
+  },
+  ratingDriverName: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15,
+    color: Colors.neutral[900],
+  },
+  ratingVehicleInfo: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  starsWrapper: {
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  starsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  starTouchArea: {
+    padding: 4,
+  },
+  starFeedbackText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 13,
+    color: '#D97706',
+    textAlign: 'center',
+    minHeight: 18,
+  },
+  quickTagsWrapper: {
+    marginBottom: 14,
+  },
+  quickTagsHeading: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: Colors.neutral[600],
+    marginBottom: 8,
+  },
+  quickTagsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  tagChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  tagChipSelected: {
+    backgroundColor: '#E6F4EA',
+    borderColor: '#008055',
+  },
+  tagChipText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: Colors.neutral[700],
+  },
+  tagChipTextSelected: {
+    fontFamily: FontFamily.bold,
+    color: '#008055',
+  },
+  commentInputWrapper: {
+    marginBottom: 18,
+  },
+  commentInput: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 13,
+    fontFamily: FontFamily.regular,
+    color: Colors.neutral[900],
+    backgroundColor: '#F8FAFC',
+    minHeight: 70,
+  },
+  ratingActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  ratingCancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ratingCancelBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[600],
+  },
+  ratingSubmitBtn: {
+    flex: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#008055',
+  },
+  ratingSubmitBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodySm,
+    color: '#FFFFFF',
   },
 });
