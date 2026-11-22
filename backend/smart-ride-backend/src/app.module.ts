@@ -18,6 +18,7 @@ import { NotificationsModule } from './notifications/notifications.module.js';
 import { MatchingModule } from './matching/matching.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { CoreAlgorithmModule } from './core-algorithm/core-algorithm.module.js';
+import { ChatModule } from './chat/chat.module.js';
 
 @Module({
   imports: [
@@ -88,6 +89,7 @@ import { CoreAlgorithmModule } from './core-algorithm/core-algorithm.module.js';
     NotificationsModule,
     MatchingModule,
     AdminModule,
+    ChatModule,
   ],
 })
 export class AppModule {}

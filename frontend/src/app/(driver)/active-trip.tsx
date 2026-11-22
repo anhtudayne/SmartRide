@@ -58,6 +58,7 @@ import {
   type NextLegDescriptor,
 } from '@/services/driverService';
 import { tripService } from '@/services/tripService';
+import { QuickChatModal } from '@/components/chat/QuickChatModal';
 import {
   useDriverLocationTracking,
   computeHaversineMeters,
@@ -107,6 +108,14 @@ export default function ActiveTripScreen() {
     noShowBookingsCount: number;
     totalEarnings: number;
   } | null>(null);
+
+  // Quick Chat Modal state
+  const [chatPassenger, setChatPassenger] = useState<{
+    bookingId?: number;
+    name?: string;
+    phone?: string;
+  } | null>(null);
+  const [isChatVisible, setIsChatVisible] = useState(false);
 
   /**
    * Điểm dừng kế tiếp đang hoạt động (S_next):
@@ -859,14 +868,22 @@ export default function ActiveTripScreen() {
     );
   }, []);
 
-  const handleChatPassenger = useCallback((name?: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    Toast.show({
-      type: 'info',
-      text1: `Tin nhắn nhanh tới ${name || 'Hành khách'}`,
-      text2: 'Đã gửi tin nhắn nhắc hành khách chuẩn bị sẵn sàng tại điểm hẹn.',
-    });
-  }, []);
+  const handleChatPassenger = useCallback(
+    (name?: string, bookingId?: number, phone?: string) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      if (bookingId) {
+        setChatPassenger({ bookingId, name, phone });
+        setIsChatVisible(true);
+      } else {
+        Toast.show({
+          type: 'info',
+          text1: `Tin nhắn nhanh tới ${name || 'Hành khách'}`,
+          text2: 'Đã gửi tin nhắn nhắc hành khách chuẩn bị sẵn sàng tại điểm hẹn.',
+        });
+      }
+    },
+    [],
+  );
 
   const handleOpenExternalNavigation = useCallback(
     (targetStop?: DriverRouteStop | null) => {
@@ -1278,6 +1295,19 @@ export default function ActiveTripScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Quick Chat Modal với hành khách */}
+      <QuickChatModal
+        visible={isChatVisible}
+        onClose={() => {
+          setIsChatVisible(false);
+          setChatPassenger(null);
+        }}
+        bookingId={chatPassenger?.bookingId ?? null}
+        initialPartnerName={chatPassenger?.name}
+        initialPartnerPhone={chatPassenger?.phone}
+        initialRole="PASSENGER"
+      />
     </View>
   );
 }

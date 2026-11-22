@@ -122,7 +122,41 @@ export class DriversService {
       throw new NotFoundException('Chưa đăng ký tài xế');
     }
 
-    return driver;
+    // Tính toán số sao đánh giá thực tế và tổng số lượt đánh giá từ bảng Review
+    const reviews = await this.prisma.review.findMany({
+      where: {
+        booking: {
+          trip: {
+            driverId: driver.id,
+          },
+        },
+      },
+      select: {
+        rating: true,
+      },
+    });
+
+    const totalReviews = reviews.length;
+    const averageRating =
+      totalReviews > 0
+        ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / totalReviews) * 10) / 10
+        : 5.0;
+
+    return {
+      ...driver,
+      rating: averageRating,
+      totalReviews,
+      statistics: driver.statistics
+        ? {
+            ...driver.statistics,
+            rating: averageRating,
+            totalReviews,
+          }
+        : {
+            rating: averageRating,
+            totalReviews,
+          },
+    };
   }
 
   /**

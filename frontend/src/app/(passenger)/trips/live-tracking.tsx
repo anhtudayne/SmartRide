@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   ArrowsClockwise,
   Users,
+  ChatCircleDots,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -46,6 +47,7 @@ import { PassengerLiveTrackingWidget } from '@/components/trip/PassengerLiveTrac
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
 import { useTripTrackingSocket } from '@/hooks/useTripTrackingSocket';
+import { QuickChatModal } from '@/components/chat/QuickChatModal';
 
 function parseVNParts(isoStr?: string | null): {
   hh: string;
@@ -105,6 +107,7 @@ export default function PassengerLiveTrackingScreen() {
   const [booking, setBooking] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>(
     formatHHMM(new Date().toISOString()),
   );
@@ -482,23 +485,36 @@ export default function PassengerLiveTrackingScreen() {
                 <Text style={styles.vehicleText}>{vehicleLabel}</Text>
               </View>
             </View>
-            {driverPhone ? (
+            <View style={styles.driverActionsRow}>
               <Pressable
                 onPress={() => {
                   Haptics.selectionAsync();
-                  Linking.openURL(`tel:${driverPhone}`).catch(() => {
-                    Toast.show({
-                      type: 'info',
-                      text1: `Liên hệ tài xế ${driverName}`,
-                      text2: `Số điện thoại: ${driverPhone}`,
-                    });
-                  });
+                  setIsChatVisible(true);
                 }}
-                style={styles.callBtn}
+                style={styles.chatBtn}
+                hitSlop={6}
               >
-                <Phone size={16} color={BRAND_COLOR} weight="fill" />
+                <ChatCircleDots size={16} color={BRAND_COLOR} weight="fill" />
               </Pressable>
-            ) : null}
+              {driverPhone ? (
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    Linking.openURL(`tel:${driverPhone}`).catch(() => {
+                      Toast.show({
+                        type: 'info',
+                        text1: `Liên hệ tài xế ${driverName}`,
+                        text2: `Số điện thoại: ${driverPhone}`,
+                      });
+                    });
+                  }}
+                  style={styles.callBtn}
+                  hitSlop={6}
+                >
+                  <Phone size={16} color={BRAND_COLOR} weight="fill" />
+                </Pressable>
+              ) : null}
+            </View>
           </View>
 
           {/* 5. Footer thông tin vé */}
@@ -517,6 +533,17 @@ export default function PassengerLiveTrackingScreen() {
 
         <View style={{ height: 100 }} />
       </ScrollView>
+
+      {/* Modal Trò chuyện nhanh Tài xế - Hành khách */}
+      <QuickChatModal
+        visible={isChatVisible}
+        onClose={() => setIsChatVisible(false)}
+        bookingId={booking?.id ? Number(booking.id) : null}
+        initialPartnerName={driverName}
+        initialPartnerPhone={driverPhone}
+        initialRole="DRIVER"
+        vehicleLabel={vehicleLabel}
+      />
     </View>
   );
 }
@@ -745,6 +772,19 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.medium,
     fontSize: 12,
     color: Colors.neutral[600],
+  },
+  driverActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  chatBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#E6F9F2',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   callBtn: {
     width: 38,

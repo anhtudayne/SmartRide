@@ -26,6 +26,8 @@ import {
 } from '@expo-google-fonts/inter';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { useAppStore } from '@/stores/useAppStore';
+import { useChatStore } from '@/stores/useChatStore';
+import { QuickChatModal } from '@/components/chat/QuickChatModal';
 import { Colors } from '@/constants/colors';
 
 // Giữ splash screen cho đến khi fonts load xong
@@ -122,6 +124,15 @@ export default function RootLayout() {
 
 function RootLayoutContent() {
   const insets = useSafeAreaInsets();
+  const {
+    isOpen,
+    bookingId,
+    partnerName,
+    partnerPhone,
+    initialRole,
+    vehicleLabel,
+    closeChat,
+  } = useChatStore();
 
   return (
     <View style={styles.container}>
@@ -133,6 +144,15 @@ function RootLayoutContent() {
       {Platform.OS === 'android' && insets.bottom > 0 && (
         <View style={[styles.androidBottomBar, { height: insets.bottom }]} />
       )}
+      <QuickChatModal
+        visible={isOpen}
+        onClose={closeChat}
+        bookingId={bookingId}
+        initialPartnerName={partnerName}
+        initialPartnerPhone={partnerPhone}
+        initialRole={initialRole}
+        vehicleLabel={vehicleLabel}
+      />
       <Toast />
     </View>
   );

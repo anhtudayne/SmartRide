@@ -33,7 +33,6 @@ import {
   Camera,
   PencilSimple,
   LockKey,
-  Trash,
   ArrowClockwise,
   CheckCircle,
   XCircle,
@@ -238,12 +237,6 @@ export default function ProfileScreen() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
-
-  // Delete Account Modal State
-  const [isDeleteModalVisible, setIsDeleteModalVisible] = useState(false);
-  const [deletePassword, setDeletePassword] = useState('');
-  const [showDeletePassword, setShowDeletePassword] = useState(false);
-  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   // Driver Onboarding Guide Modal State
   const [isDriverGuideVisible, setIsDriverGuideVisible] = useState(false);
@@ -563,57 +556,6 @@ export default function ProfileScreen() {
     } finally {
       setIsChangingPassword(false);
     }
-  };
-
-  // Nút Xóa tài khoản (mở modal yêu cầu mật khẩu)
-  const handleDeleteAccount = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setDeletePassword('');
-    setShowDeletePassword(false);
-    setIsDeleteModalVisible(true);
-  };
-
-  // Xác nhận xoá tài khoản sau khi nhập mật khẩu
-  const handleSubmitDeleteAccount = async () => {
-    if (!deletePassword) {
-      Alert.alert('Lỗi nhập liệu', 'Vui lòng nhập mật khẩu để xác nhận xoá tài khoản.');
-      return;
-    }
-
-    Alert.alert(
-      'Cảnh báo lần cuối',
-      'Bạn có chắc chắn 100% muốn xoá tài khoản? Mọi dữ liệu tài khoản sẽ bị vô hiệu hoá vĩnh viễn và bạn sẽ được đăng xuất ngay lập tức.',
-      [
-        { text: 'Huỷ', style: 'cancel' },
-        {
-          text: 'Xoá vĩnh viễn',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              setIsDeletingAccount(true);
-              await userService.deleteAccount({ password: deletePassword });
-              setIsDeleteModalVisible(false);
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-              Toast.show({
-                type: 'success',
-                text1: 'Đã xoá tài khoản',
-                text2: 'Tài khoản của bạn đã được vô hiệu hoá thành công.',
-              });
-              await logout();
-              router.replace('/(auth)/login');
-            } catch (err: any) {
-              console.error('Delete account error:', err);
-              const msg =
-                err?.response?.data?.message ||
-                'Không thể xoá tài khoản. Vui lòng kiểm tra lại mật khẩu!';
-              Alert.alert('Xoá tài khoản thất bại', msg);
-            } finally {
-              setIsDeletingAccount(false);
-            }
-          },
-        },
-      ],
-    );
   };
 
   const handleLogout = () => {
@@ -962,23 +904,6 @@ export default function ProfileScreen() {
                   </TouchableOpacity>
                 </>
               )}
-
-              <View style={styles.divider} />
-
-              {/* Nút Xóa tài khoản */}
-              <TouchableOpacity
-                style={styles.actionRow}
-                onPress={handleDeleteAccount}
-                activeOpacity={0.7}
-              >
-                <View style={styles.actionLeft}>
-                  <View style={[styles.iconBox, { backgroundColor: '#FEE2E2' }]}>
-                    <Trash size={18} color="#DC2626" weight="bold" />
-                  </View>
-                  <Text style={[styles.actionText, { color: '#DC2626' }]}>Xoá tài khoản</Text>
-                </View>
-                <CaretRight size={18} color={Colors.neutral[400]} />
-              </TouchableOpacity>
             </View>
           </View>
 
@@ -1308,90 +1233,6 @@ export default function ProfileScreen() {
                   <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
                   <Text style={styles.saveBtnText}>Lưu mật khẩu</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* MODAL XOÁ TÀI KHOẢN (YÊU CẦU MẬT KHẨU) */}
-      <Modal
-        visible={isDeleteModalVisible}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setIsDeleteModalVisible(false)}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
-        >
-          <View style={styles.modalContent}>
-            <View style={styles.modalHeader}>
-              <View style={styles.deleteModalHeader}>
-                <View style={styles.deleteIconBox}>
-                  <Trash size={20} color="#DC2626" weight="bold" />
-                </View>
-                <Text style={[styles.modalTitle, { color: '#DC2626' }]}>Xoá tài khoản</Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setIsDeleteModalVisible(false)}
-                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              >
-                <X size={20} color={Colors.neutral[600]} />
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.modalBody}>
-              <Text style={styles.deleteWarningText}>
-                Hành động này <Text style={{ fontFamily: FontFamily.bold, color: '#DC2626' }}>không thể hoàn tác</Text>. Toàn bộ quyền truy cập và dữ liệu phiên của bạn sẽ bị vô hiệu hoá vĩnh viễn.
-              </Text>
-              <Text style={styles.deleteConfirmPrompt}>
-                Vui lòng nhập mật khẩu tài khoản để tiếp tục xác nhận xoá:
-              </Text>
-
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Mật khẩu tài khoản</Text>
-                <View style={styles.passwordInputContainer}>
-                  <TextInput
-                    style={styles.passwordInputField}
-                    value={deletePassword}
-                    onChangeText={setDeletePassword}
-                    secureTextEntry={!showDeletePassword}
-                    placeholder="Nhập mật khẩu để xác nhận"
-                    placeholderTextColor={Colors.neutral[400]}
-                  />
-                  <TouchableOpacity
-                    style={styles.eyeBtn}
-                    onPress={() => setShowDeletePassword(!showDeletePassword)}
-                  >
-                    {showDeletePassword ? (
-                      <EyeSlash size={20} color={Colors.neutral[500]} />
-                    ) : (
-                      <Eye size={20} color={Colors.neutral[500]} />
-                    )}
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-
-            <View style={styles.modalFooter}>
-              <TouchableOpacity
-                style={styles.cancelBtn}
-                onPress={() => setIsDeleteModalVisible(false)}
-                disabled={isDeletingAccount}
-              >
-                <Text style={styles.cancelBtnText}>Huỷ</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.saveBtn, { backgroundColor: '#DC2626' }]}
-                onPress={handleSubmitDeleteAccount}
-                disabled={isDeletingAccount}
-              >
-                {isDeletingAccount ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.saveBtnText}>Xác nhận xoá</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -2020,31 +1861,6 @@ const styles = StyleSheet.create({
   },
   eyeBtn: {
     padding: 6,
-  },
-  deleteModalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  deleteIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#FEE2E2',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deleteWarningText: {
-    fontFamily: FontFamily.regular,
-    fontSize: 13,
-    color: Colors.neutral[600],
-    lineHeight: 18,
-  },
-  deleteConfirmPrompt: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 13,
-    color: Colors.neutral[800],
-    marginTop: 4,
   },
   // Driver Guide Modal Styles
   guideModalOverlay: {

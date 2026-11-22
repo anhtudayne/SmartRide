@@ -37,6 +37,7 @@ import {
   ShieldCheck,
   CaretRight,
   SignOut,
+  Bell,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -45,6 +46,7 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { useNotificationStore } from '@/stores/useNotificationStore';
 import {
   getDriverStats,
   getDriverVehicle,
@@ -58,6 +60,7 @@ export default function DriverDashboardScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout } = useAuthStore();
+  const unreadCount = useNotificationStore((s) => s.unreadCount);
 
   const handleLogout = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -149,13 +152,33 @@ export default function DriverDashboardScreen() {
                   : 'Đang tải xe...'}
               </Text>
             </View>
-            <Pressable
-              onPress={handleLogout}
-              style={styles.driverLogoutBtn}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <SignOut size={20} color="#DC2626" weight="bold" />
-            </Pressable>
+            <View style={styles.driverHeaderActions}>
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  router.push('/(driver)/notifications' as any);
+                }}
+                style={styles.driverNotifBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Bell size={20} color={BRAND_COLOR} weight="bold" />
+                {unreadCount > 0 && (
+                  <View style={styles.notifBadge}>
+                    <Text style={styles.notifBadgeText}>
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </Text>
+                  </View>
+                )}
+              </Pressable>
+
+              <Pressable
+                onPress={handleLogout}
+                style={styles.driverLogoutBtn}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <SignOut size={20} color="#DC2626" weight="bold" />
+              </Pressable>
+            </View>
           </View>
 
           {/* Online Toggle Switch */}
@@ -200,7 +223,9 @@ export default function DriverDashboardScreen() {
                 <Star size={20} color="#F59E0B" weight="fill" />
               </View>
               <Text style={styles.statLabel}>Đánh giá sao</Text>
-              <Text style={styles.statValue}>{stats.rating} ★</Text>
+              <Text style={styles.statValue}>
+                {stats.totalReviews > 0 ? Number(stats.rating).toFixed(1) : '5.0'} ★
+              </Text>
             </View>
 
             <View style={styles.statCard}>
@@ -382,6 +407,42 @@ const styles = StyleSheet.create({
     borderColor: '#FECACA',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  driverHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  driverNotifBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  notifBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    backgroundColor: '#EF4444',
+    borderRadius: 9,
+    minWidth: 18,
+    height: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  notifBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontFamily: FontFamily.bold,
+    lineHeight: 12,
   },
   onlinePill: {
     flexDirection: 'row',

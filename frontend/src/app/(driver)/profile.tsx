@@ -654,13 +654,15 @@ export default function DriverProfileScreen() {
             <View style={styles.kpiCol}>
               <View style={styles.kpiValueRow}>
                 <Star size={14} color="#F59E0B" weight="fill" />
-                <Text style={styles.kpiValue}>{stats?.rating || 5.0}</Text>
+                <Text style={styles.kpiValue}>
+                  {stats && stats.totalReviews > 0 ? Number(stats.rating).toFixed(1) : '5.0'}
+                </Text>
               </View>
               <Text style={styles.kpiLabel}>Đánh giá sao</Text>
             </View>
             <View style={styles.kpiDivider} />
             <View style={styles.kpiCol}>
-              <Text style={styles.kpiValue}>{stats?.totalReviews || 0}</Text>
+              <Text style={styles.kpiValue}>{stats?.totalReviews ?? 0}</Text>
               <Text style={styles.kpiLabel}>Lượt đánh giá</Text>
             </View>
             <View style={styles.kpiDivider} />

@@ -41,7 +41,7 @@ interface StopActionCardProps {
   onConfirmCompleted: (stop: DriverRouteStop) => void;
   onPromptNoShow: (stop: DriverRouteStop) => void;
   onCallPassenger: (phone?: string, name?: string) => void;
-  onChatPassenger: (name?: string) => void;
+  onChatPassenger: (name?: string, bookingId?: number, phone?: string) => void;
   onOpenExternalMap: (stop: DriverRouteStop) => void;
 }
 
@@ -208,7 +208,13 @@ export const StopActionCard = React.memo(function StopActionCard({
                 <Phone size={17} color={BRAND_COLOR} weight="bold" />
               </Pressable>
               <Pressable
-                onPress={() => onChatPassenger(stop.passengerName)}
+                onPress={() =>
+                  onChatPassenger(
+                    stop.passengerName,
+                    stop.bookingId ? Number(stop.bookingId) : undefined,
+                    stop.passengerPhone,
+                  )
+                }
                 style={styles.commBtn}
               >
                 <ChatCircle size={17} color="#2563EB" weight="bold" />

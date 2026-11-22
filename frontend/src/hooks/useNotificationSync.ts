@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import Toast from 'react-native-toast-message';
 import { useNotificationStore } from '@/stores/useNotificationStore';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { useChatStore } from '@/stores/useChatStore';
 import { notificationService } from '@/services/notificationService';
 
 // Lưu vết ID thông báo mới nhất đã hiển thị Toast theo từng userId (chống lặp Toast và hỗ trợ đổi tài khoản test)
@@ -71,10 +72,16 @@ export function useNotificationSync(
             }
           }
 
+          const isChatMessage =
+            newestUnread.title?.includes('Tin nhắn') ||
+            newestUnread.title?.includes('💬');
+
           Toast.show({
             type:
-              newestUnread.type === 'TRIP_FROZEN' ||
-              newestUnread.type === 'TRIP_STARTED'
+              isChatMessage
+                ? 'info'
+                : newestUnread.type === 'TRIP_FROZEN' ||
+                  newestUnread.type === 'TRIP_STARTED'
                 ? 'success'
                 : 'info',
             text1: newestUnread.title,
@@ -82,6 +89,18 @@ export function useNotificationSync(
             visibilityTime: 6500,
             onPress: () => {
               Toast.hide();
+              const bookingRefId =
+                (newestUnread as any).referenceId ||
+                (newestUnread as any).data?.referenceId;
+
+              if (isChatMessage && bookingRefId) {
+                useChatStore.getState().openChat({
+                  bookingId: Number(bookingRefId),
+                  initialRole: role === 'DRIVER' ? 'PASSENGER' : 'DRIVER',
+                });
+                return;
+              }
+
               if (role === 'DRIVER') {
                 const targetTripId = (newestUnread as any).tripId || (newestUnread as any).data?.tripId;
                 if (targetTripId) {

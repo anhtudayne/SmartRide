@@ -53,6 +53,7 @@ import {
   type DriverTrip,
   type DriverRouteStop,
 } from '@/services/driverService';
+import { QuickChatModal } from '@/components/chat/QuickChatModal';
 
 function formatStopTime(isoStr?: string | null): string {
   if (!isoStr) return '--:--';
@@ -137,13 +138,29 @@ export default function DriverTripDetailScreen() {
     });
   };
 
-  const handleChatPassenger = (name?: string) => {
+  const [chatPassenger, setChatPassenger] = useState<{
+    bookingId?: number;
+    name?: string;
+    phone?: string;
+  } | null>(null);
+  const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
+
+  const handleChatPassenger = (
+    name?: string,
+    bookingId?: number,
+    phone?: string,
+  ) => {
     Haptics.selectionAsync();
-    Toast.show({
-      type: 'info',
-      text1: `Nhắn tin cho ${name || 'Hành khách'}`,
-      text2: 'Hệ thống đã gửi thông báo nhắc hành khách chuẩn bị tại điểm đón',
-    });
+    if (bookingId) {
+      setChatPassenger({ bookingId, name, phone });
+      setIsChatVisible(true);
+    } else {
+      Toast.show({
+        type: 'info',
+        text1: `Nhắn tin cho ${name || 'Hành khách'}`,
+        text2: 'Hệ thống đã gửi thông báo nhắc hành khách chuẩn bị tại điểm đón',
+      });
+    }
   };
 
   const handleFreezeTrip = async () => {
@@ -291,7 +308,13 @@ export default function DriverTripDetailScreen() {
                   <Phone size={15} color={BRAND_COLOR} weight="fill" />
                 </Pressable>
                 <Pressable
-                  onPress={() => handleChatPassenger(stop.passengerName)}
+                  onPress={() =>
+                    handleChatPassenger(
+                      stop.passengerName,
+                      stop.bookingId ? Number(stop.bookingId) : undefined,
+                      stop.passengerPhone,
+                    )
+                  }
                   style={styles.stopChatBtn}
                 >
                   <ChatCircle size={15} color="#0284C7" weight="fill" />
@@ -709,6 +732,19 @@ export default function DriverTripDetailScreen() {
           </Pressable>
         </View>
       </View>
+
+      {/* Quick Chat Modal với hành khách */}
+      <QuickChatModal
+        visible={isChatVisible}
+        onClose={() => {
+          setIsChatVisible(false);
+          setChatPassenger(null);
+        }}
+        bookingId={chatPassenger?.bookingId ?? null}
+        initialPartnerName={chatPassenger?.name}
+        initialPartnerPhone={chatPassenger?.phone}
+        initialRole="PASSENGER"
+      />
     </View>
   );
 }
