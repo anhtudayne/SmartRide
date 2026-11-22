@@ -556,42 +556,25 @@ export class PayosService {
         });
       }
 
-      // (d) Cộng tiền chuyến đi vào ví tài xế
-      const updatedWallet = await tx.driverWallet.update({
-        where: { id: driverWallet.id },
-        data: {
-          balance: { increment: amountPaid },
-        },
-      });
+      // (d) Cơ chế Tạm Giữ Tiền (Escrow):
+      // Tiền thanh toán của khách được SmartRide/Admin tạm giữ an toàn trong tài khoản trung gian.
+      // Tiền sẽ CHỈ được giải ngân cộng vào số dư ví tài xế khi chuyến đi được xác nhận hoàn thành!
 
-      // (e) Ghi lịch sử giao dịch ví cho tài xế
-      const transaction = await tx.walletTransaction.create({
-        data: {
-          walletId: driverWallet.id,
-          type: TransactionType.TOP_UP,
-          amount: amountPaid,
-          balanceAfter: updatedWallet.balance,
-          description: `Nhận tiền thanh toán vé xe từ ${booking.passenger?.fullname || 'Hành khách'} (Mã vé SR-${String(booking.id).padStart(4, '0')})`,
-          transactionRef: String(orderCode),
-          referenceId: booking.id,
-        },
-      });
-
-      // (f) Gửi thông báo In-app cho 2 bên
+      // (e) Gửi thông báo In-app cho 2 bên theo đúng nghiệp vụ
       await tx.notification.createMany({
         data: [
           {
             userId: booking.passengerId,
             notificationType: NotificationType.BOOKING_CONFIRMED,
             title: 'Thanh toán vé xe thành công!',
-            body: `Bạn đã thanh toán thành công ${amountPaid.toLocaleString()}đ cho vé xe SR-${String(booking.id).padStart(4, '0')} qua PayOS VietQR.`,
+            body: `Bạn đã thanh toán thành công ${amountPaid.toLocaleString('vi-VN')}đ cho vé xe SR-${String(booking.id).padStart(4, '0')} qua PayOS VietQR. SmartRide đã bảo đảm giữ chỗ cho bạn.`,
             referenceId: booking.id,
           },
           {
             userId: booking.trip.driver.userId,
             notificationType: NotificationType.BOOKING_CONFIRMED,
-            title: 'Cộng tiền vé xe vào ví!',
-            body: `Đã cộng +${amountPaid.toLocaleString()}đ vào ví đối tác từ hành khách ${booking.passenger?.fullname || 'ghép chuyến'} (Vé SR-${String(booking.id).padStart(4, '0')}).`,
+            title: 'Hành khách đã thanh toán vé xe!',
+            body: `Hành khách ${booking.passenger?.fullname || 'ghép chuyến'} đã thanh toán thành công ${amountPaid.toLocaleString('vi-VN')}đ cho vé SR-${String(booking.id).padStart(4, '0')}. Số tiền này được SmartRide tạm giữ an toàn và sẽ được tự động cộng vào ví của bạn ngay sau khi hoàn thành chuyến đi.`,
             referenceId: booking.id,
           },
         ],
@@ -600,8 +583,7 @@ export class PayosService {
       return {
         payment: updatedPayment,
         booking: updatedBooking,
-        wallet: updatedWallet,
-        transaction,
+        wallet: driverWallet,
       };
     });
 
@@ -611,7 +593,7 @@ export class PayosService {
     } catch {}
 
     this.logger.log(
-      `✅ [PAYOS BOOKING SUCCESS] Đã thanh toán +${amountPaid.toLocaleString()}đ cho vé #${booking.id}, cộng ví #${result.wallet.id} của tài xế #${booking.trip.driverId} (OrderCode: ${orderCode})`,
+      `✅ [PAYOS BOOKING SUCCESS] Đã thanh toán +${amountPaid.toLocaleString()}đ cho vé #${booking.id}. Tiền được SmartRide tạm giữ an toàn, chờ hoàn tất chuyến để giải ngân cho tài xế #${booking.trip.driverId} (OrderCode: ${orderCode})`,
     );
 
     return {

@@ -208,6 +208,15 @@ describe('TripsService Tracking Lifecycle & Privacy (Sprint 6 Tasks 6.3, 6.4, 6.
       startedAt: null,
       completedAt: null,
       updatedAt: new Date(),
+      driverWallet: {
+        findUnique: vi.fn(async () => null),
+        create: vi.fn(async ({ data }) => ({ id: 1, balance: 0, ...data })),
+        update: vi.fn(async ({ data }) => ({ id: 1, balance: data.balance?.increment || 0 })),
+      },
+      walletTransaction: {
+        findFirst: vi.fn(async () => null),
+        create: vi.fn(async ({ data }) => ({ id: 1, ...data })),
+      },
       driver: {
         id: 20,
         userId: 100,
@@ -283,6 +292,15 @@ describe('TripsService Tracking Lifecycle & Privacy (Sprint 6 Tasks 6.3, 6.4, 6.
           }
           return { count: 1 };
         }),
+      },
+      driverWallet: {
+        findUnique: vi.fn(async () => null),
+        create: vi.fn(async ({ data }) => ({ id: 1, balance: 0, ...data })),
+        update: vi.fn(async ({ data }) => ({ id: 1, balance: data.balance?.increment || 0 })),
+      },
+      walletTransaction: {
+        findFirst: vi.fn(async () => null),
+        create: vi.fn(async ({ data }) => ({ id: 1, ...data })),
       },
       driver: {
         findUnique: vi.fn().mockResolvedValue({
