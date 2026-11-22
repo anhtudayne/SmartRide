@@ -99,8 +99,11 @@ export class TripSearchService {
           id: trip.driverId,
           name: driverUser?.fullname || (driverUser as any)?.fullName || 'Tài xế SmartRide',
           avatarUrl: driverUser?.avatarUrl || null,
-          rating: 4.9,
-          totalTrips: (trip.driver as any)?.statistics?.totalTrips || (trip.driver as any)?.totalTripsCompleted || 15,
+          rating:
+            (trip.driver as any)?.statistics?.totalReviews > 0
+              ? (trip.driver as any)?.statistics?.rating || 4.5
+              : 5.0,
+          totalTrips: (trip.driver as any)?.statistics?.totalTrips ?? 0,
           verified: !!(driverUser?.isVerified ?? (trip.driver as any)?.verifiedAt),
         },
         vehicle: {

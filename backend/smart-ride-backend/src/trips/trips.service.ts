@@ -26,6 +26,8 @@ import {
   StopStatus,
   StopType,
   NotificationType,
+  PaymentStatus,
+  TransactionType,
 } from '@prisma/client';
 
 export interface NextLegDescriptor {
@@ -1009,7 +1011,18 @@ export class TripsService {
         status: TripStatus.COMPLETED,
         completedAt: now,
       },
-      include: { bookings: true, routeStops: { orderBy: { stopOrder: 'asc' } } },
+      include: {
+        bookings: {
+          include: {
+            payment: true,
+            passenger: true,
+          },
+        },
+        routeStops: { orderBy: { stopOrder: 'asc' } },
+        driver: {
+          include: { user: true, wallet: true, statistics: true },
+        },
+      },
     });
 
     const finalCompletedBookings = updatedTrip.bookings.filter(
@@ -1037,6 +1050,83 @@ export class TripsService {
           totalPassengers: { increment: finalCompletedBookings.length },
         },
       });
+    }
+
+    // ── Quyết toán giải ngân tiền vé từ SmartRide (Escrow) vào ví tài xế ──
+    const payableBookings = finalCompletedBookings.filter(
+      (b) => b.payment?.status === PaymentStatus.COMPLETED,
+    );
+
+    const payoutAmount = payableBookings.reduce(
+      (sum, b) => sum + Number(b.payment?.amount || b.totalPrice || 0),
+      0,
+    );
+
+    if (this.prisma.driverWallet && this.prisma.walletTransaction) {
+      let driverWallet = updatedTrip.driver?.wallet;
+      if (!driverWallet) {
+        driverWallet = await this.prisma.driverWallet.create({
+          data: {
+            driverId,
+            balance: 0,
+            minimumBalance: 50000,
+          },
+        });
+      }
+
+      const payoutRef = `TRIP_PAYOUT_${tripId}`;
+      const existingPayout = await this.prisma.walletTransaction.findFirst({
+        where: {
+          walletId: driverWallet.id,
+          transactionRef: payoutRef,
+        },
+      });
+
+      if (!existingPayout && payoutAmount > 0) {
+        const updatedWallet = await this.prisma.driverWallet.update({
+          where: { id: driverWallet.id },
+          data: {
+            balance: { increment: payoutAmount },
+          },
+        });
+
+        await this.prisma.walletTransaction.create({
+          data: {
+            walletId: driverWallet.id,
+            type: TransactionType.TOP_UP,
+            amount: payoutAmount,
+            balanceAfter: updatedWallet.balance,
+            description: `Quyết toán tiền vé chuyến đi #${tripId} (${payableBookings.length} khách hoàn thành)`,
+            transactionRef: payoutRef,
+            referenceId: tripId,
+          },
+        });
+
+        // Cập nhật tổng thu nhập trong thống kê tài xế
+        if (driver?.statistics) {
+          await this.prisma.driverStatistics.update({
+            where: { driverId },
+            data: {
+              totalEarnings: { increment: payoutAmount },
+            },
+          });
+        }
+
+        // Gửi thông báo In-app cho Tài xế: Xác nhận chuyến đi hoàn thành và tiền đã về ví
+        if (this.notificationsService && updatedTrip.driver?.userId) {
+          try {
+            await this.notificationsService.create(
+              updatedTrip.driver.userId,
+              NotificationType.BOOKING_CONFIRMED,
+              'Cộng tiền vé xe vào ví!',
+              `Chuyến đi #${tripId} đã hoàn tất thành công! Tiền vé +${payoutAmount.toLocaleString('vi-VN')}đ đã được chuyển từ SmartRide vào ví của bạn.`,
+              tripId,
+            );
+          } catch (err: any) {
+            this.logger.warn(`Lỗi tạo thông báo cộng tiền ví cho tài xế: ${err?.message}`);
+          }
+        }
+      }
     }
 
     // Flush toàn bộ lịch sử vị trí GPS còn trong buffer & xoá cache Redis của chuyến
@@ -1748,10 +1838,36 @@ export class TripsService {
       0,
     );
 
+    // Tính toán số sao đánh giá thực tế và tổng số lượt đánh giá của tài xế
+    const driverReviews = await this.prisma.review.findMany({
+      where: {
+        booking: {
+          trip: {
+            driverId: trip.driverId,
+          },
+        },
+      },
+      select: { rating: true },
+    });
+    const totalReviews = driverReviews.length;
+    const averageRating =
+      totalReviews > 0
+        ? Math.round((driverReviews.reduce((sum, r) => sum + r.rating, 0) / totalReviews) * 10) / 10
+        : 5.0;
+
     return {
       ...trip,
       bookedSeats,
       remainingSeats: trip.availableSeats - bookedSeats,
+      driver: {
+        ...trip.driver,
+        name: trip.driver.user.fullname,
+        avatarUrl: trip.driver.user.avatarUrl,
+        rating: averageRating,
+        totalReviews,
+        totalTrips: trip.driver.statistics?.totalTrips ?? 0,
+        verified: true,
+      },
     };
   }
 
