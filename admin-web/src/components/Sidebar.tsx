@@ -1,13 +1,14 @@
 import React from 'react';
-import { FileCheck, Car, Users, LogOut, CreditCard, ArrowUpRight } from 'lucide-react';
+import { FileCheck, Car, Users, LogOut, CreditCard, ArrowUpRight, RotateCcw } from 'lucide-react';
 
-export type NavTab = 'verifications' | 'drivers' | 'users' | 'transactions' | 'withdrawals';
+export type NavTab = 'verifications' | 'drivers' | 'users' | 'transactions' | 'withdrawals' | 'refunds';
 
 interface SidebarProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   pendingCount: number;
   pendingWithdrawalsCount?: number;
+  pendingRefundsCount?: number;
   onLogout: () => void;
 }
 
@@ -16,6 +17,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTabChange,
   pendingCount,
   pendingWithdrawalsCount = 0,
+  pendingRefundsCount = 0,
   onLogout,
 }) => {
   return (
@@ -83,6 +85,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {pendingWithdrawalsCount > 0 && (
             <span className="nav-badge" style={{ backgroundColor: '#F59E0B' }}>
               {pendingWithdrawalsCount}
+            </span>
+          )}
+        </li>
+
+        <li
+          className={`nav-item ${activeTab === 'refunds' ? 'active' : ''}`}
+          onClick={() => onTabChange('refunds')}
+        >
+          <div className="nav-item-left">
+            <RotateCcw size={16} />
+            <span>Hoàn tiền Khách</span>
+          </div>
+          {pendingRefundsCount > 0 && (
+            <span className="nav-badge" style={{ backgroundColor: '#EF4444' }}>
+              {pendingRefundsCount}
             </span>
           )}
         </li>

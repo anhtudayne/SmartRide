@@ -718,7 +718,7 @@ export default function TripDetailScreen() {
             <View style={styles.policyTextWrapper}>
               <Text style={styles.policyTitle}>Chính sách hoàn hủy minh bạch</Text>
               <Text style={styles.policyDesc}>
-                Hoàn 100% khi hủy trước giờ khởi hành trên 2 tiếng; hoàn 50% trong vòng 2 tiếng trước chuyến.
+                Hoàn 100% khi hủy trước giờ khởi hành trên 24 tiếng; không hoàn tiền khi hủy trong vòng 24 tiếng trước chuyến.
               </Text>
             </View>
           </View>
