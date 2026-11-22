@@ -42,6 +42,7 @@ import { Shadows } from '@/constants/shadows';
 import { formatCurrency, formatDateTime } from '@/utils/formatters';
 import { StatusChip } from '@/components/common/StatusChip';
 import { getDriverTrips, freezeDriverTrip, type DriverTrip } from '@/services/driverService';
+import { QuickChatModal } from '@/components/chat/QuickChatModal';
 
 type TripTab = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED';
 
@@ -78,6 +79,14 @@ export default function DriverTripsScreen() {
   const [trips, setTrips] = useState<DriverTrip[]>([]);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [freezingTripId, setFreezingTripId] = useState<string | null>(null);
+
+  // Quick Chat Modal state
+  const [chatTarget, setChatTarget] = useState<{
+    bookingId: number;
+    name?: string;
+    phone?: string;
+  } | null>(null);
+  const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
 
   const loadTrips = useCallback(async () => {
     try {
@@ -337,12 +346,16 @@ export default function DriverTripsScreen() {
                             </Pressable>
                             <Pressable
                               onPress={() => {
-                                Toast.show({
-                                  type: 'info',
-                                  text1: `Nhắn tin cho ${p.name}`,
+                                Haptics.selectionAsync();
+                                setChatTarget({
+                                  bookingId: Number(p.id),
+                                  name: p.name,
+                                  phone: p.phone,
                                 });
+                                setIsChatVisible(true);
                               }}
                               style={styles.iconBtn}
+                              hitSlop={6}
                             >
                               <ChatCircle size={15} color="#0284C7" weight="fill" />
                             </Pressable>
@@ -436,6 +449,19 @@ export default function DriverTripsScreen() {
 
         <View style={styles.bottomPadding} />
       </ScrollView>
+
+      {/* Quick Chat Modal với hành khách */}
+      <QuickChatModal
+        visible={isChatVisible}
+        onClose={() => {
+          setIsChatVisible(false);
+          setChatTarget(null);
+        }}
+        bookingId={chatTarget?.bookingId ?? null}
+        initialPartnerName={chatTarget?.name}
+        initialPartnerPhone={chatTarget?.phone}
+        initialRole="PASSENGER"
+      />
     </View>
   );
 }

@@ -4,12 +4,16 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { CreateRatingDto } from './dto/create-rating.dto.js';
-import { BookingStatus } from '@prisma/client';
+import { BookingStatus, NotificationType } from '@prisma/client';
 
 @Injectable()
 export class RatingsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private notificationsService: NotificationsService,
+  ) {}
 
   /**
    * UC-08/UC-15: Đánh giá (chung cho cả hành khách và tài xế)
@@ -49,39 +53,69 @@ export class RatingsService {
     }
 
     // If already reviewed, update the review
+    let review;
     if (booking.review) {
-      const updatedReview = await this.prisma.review.update({
+      review = await this.prisma.review.update({
         where: { id: booking.review.id },
         data: {
           rating: dto.rating,
           comment: dto.comment,
         },
       });
-      return updatedReview;
+    } else {
+      review = await this.prisma.review.create({
+        data: {
+          bookingId: dto.bookingId,
+          rating: dto.rating,
+          comment: dto.comment,
+        },
+      });
     }
 
-    const review = await this.prisma.review.create({
-      data: {
-        bookingId: dto.bookingId,
-        rating: dto.rating,
-        comment: dto.comment,
-      },
-    });
-
-    // Update driver statistics if passenger rated
+    // Tự động tính toán lại số sao và số lượt đánh giá thực tế của tài xế
     if (isPassenger) {
       const driverId = booking.trip.driverId;
-      const stats = await this.prisma.driverStatistics.findUnique({
-        where: { driverId },
+
+      const driverReviews = await this.prisma.review.findMany({
+        where: {
+          booking: {
+            trip: {
+              driverId,
+            },
+          },
+        },
+        select: { rating: true },
       });
 
-      if (stats) {
-        await this.prisma.driverStatistics.update({
-          where: { driverId },
-          data: {
-            totalReviews: { increment: 1 },
-          },
+      const actualReviewsCount = driverReviews.length;
+
+      await this.prisma.driverStatistics.upsert({
+        where: { driverId },
+        update: {
+          totalReviews: actualReviewsCount,
+        },
+        create: {
+          driverId,
+          totalReviews: actualReviewsCount,
+        },
+      });
+
+      // Bắn thông báo đẩy In-app cho tài xế
+      try {
+        const passengerUser = await this.prisma.user.findUnique({
+          where: { id: userId },
+          select: { fullname: true },
         });
+        const passengerName = passengerUser?.fullname || 'Hành khách';
+        await this.notificationsService.create(
+          booking.trip.driver.userId,
+          NotificationType.SYSTEM,
+          `⭐ Đánh giá mới từ ${passengerName}`,
+          `Hành khách đã đánh giá bạn ${dto.rating}★: "${dto.comment || 'Chuyến đi an toàn, chu đáo'}"`,
+          booking.tripId,
+        );
+      } catch {
+        // Bỏ qua lỗi thông báo để không gián đoạn luồng đánh giá
       }
     }
 

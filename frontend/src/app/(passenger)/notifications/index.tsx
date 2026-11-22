@@ -20,6 +20,7 @@ import { BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { useNotificationStore } from '@/stores/useNotificationStore';
+import { useChatStore } from '@/stores/useChatStore';
 import NotificationCard from '@/components/notifications/NotificationCard';
 import { getDateGroup } from '@/utils/formatters';
 import type { Notification } from '@/types/notification.types';
@@ -52,6 +53,20 @@ export default function NotificationsScreen() {
       Haptics.selectionAsync();
       if (!notification.isRead) {
         await markAsRead(notification.id);
+      }
+      if (
+        notification.title?.includes('Tin nhắn') ||
+        notification.title?.includes('💬')
+      ) {
+        const refBookingId =
+          notification.data?.referenceId || (notification as any).referenceId;
+        if (refBookingId) {
+          useChatStore.getState().openChat({
+            bookingId: Number(refBookingId),
+            initialRole: 'DRIVER',
+          });
+          return;
+        }
       }
       if (
         notification.type === 'TRIP_STARTED' ||

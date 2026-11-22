@@ -300,8 +300,11 @@ export async function getDriverStats(): Promise<DriverStats> {
     (t) => t.status !== 'CANCELLED' && t.status !== 'COMPLETED',
   ).length;
 
+  const totalReviewsActual = Number(driver?.totalReviews ?? stats.totalReviews ?? 0);
+  const ratingActual = Number(driver?.rating ?? stats.rating ?? (totalReviewsActual > 0 ? 5.0 : 5.0));
+
   return {
-    rating: 4.9,
+    rating: ratingActual,
     totalTrips: Math.max(totalTripsDb, rawTrips.length),
     completionRate: completionPercent || 98,
     todayEarnings: todayEarnings || monthEarnings,
@@ -309,7 +312,7 @@ export async function getDriverStats(): Promise<DriverStats> {
     onlineHours: Math.max(2, scheduledCount * 3),
     monthEarnings: monthEarnings || totalEarningsDb,
     monthTrips: monthTrips || rawTrips.length,
-    totalReviews: Number(stats.totalReviews || 0),
+    totalReviews: totalReviewsActual,
     joinedDate: driver?.user?.createdAt
       ? new Date(driver.user.createdAt).toISOString().split('T')[0]
       : '2025-01-15',

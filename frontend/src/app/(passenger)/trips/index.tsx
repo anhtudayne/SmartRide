@@ -44,6 +44,7 @@ import {
   Info,
   Star,
   X,
+  ChatCircleDots,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -56,6 +57,7 @@ import { tripService } from '@/services/tripService';
 import { bookingService } from '@/services/bookingService';
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
+import { QuickChatModal } from '@/components/chat/QuickChatModal';
 
 type PassengerBookingTab = 'UPCOMING' | 'HISTORY';
 
@@ -277,6 +279,16 @@ export default function PassengerTripsScreen() {
         text2: typeof backendMsg === 'string' ? backendMsg : 'Vui lòng thử lại sau',
       });
     }
+  };
+
+  // State cho Quick Chat Modal
+  const [chatTarget, setChatTarget] = useState<any | null>(null);
+  const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
+
+  const openChatModal = (b: any) => {
+    Haptics.selectionAsync();
+    setChatTarget(b);
+    setIsChatVisible(true);
   };
 
   // State & Handlers cho Đánh giá tài xế đơn giản
@@ -743,21 +755,31 @@ export default function PassengerTripsScreen() {
                         <Text style={styles.vehicleText}>{vehicleLabel}</Text>
                       </View>
                     </View>
-                    <Pressable
-                      onPress={() => {
-                        Haptics.selectionAsync();
-                        Linking.openURL(`tel:${driverPhone}`).catch(() => {
-                          Toast.show({
-                            type: 'info',
-                            text1: `Liên hệ tài xế ${driverName}`,
-                            text2: `Số điện thoại: ${driverPhone}`,
+                    <View style={styles.driverActionsRow}>
+                      <Pressable
+                        onPress={() => openChatModal(b)}
+                        style={styles.chatBtn}
+                        hitSlop={6}
+                      >
+                        <ChatCircleDots size={16} color={BRAND_COLOR} weight="fill" />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          Haptics.selectionAsync();
+                          Linking.openURL(`tel:${driverPhone}`).catch(() => {
+                            Toast.show({
+                              type: 'info',
+                              text1: `Liên hệ tài xế ${driverName}`,
+                              text2: `Số điện thoại: ${driverPhone}`,
+                            });
                           });
-                        });
-                      }}
-                      style={styles.callBtn}
-                    >
-                      <Phone size={16} color={BRAND_COLOR} weight="fill" />
-                    </Pressable>
+                        }}
+                        style={styles.callBtn}
+                        hitSlop={6}
+                      >
+                        <Phone size={16} color={BRAND_COLOR} weight="fill" />
+                      </Pressable>
+                    </View>
                   </View>
 
                   {/* Footer: Seats + Total Price + Actions */}
@@ -1079,6 +1101,24 @@ export default function PassengerTripsScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* Modal Trò chuyện nhanh Tài xế - Hành khách */}
+      <QuickChatModal
+        visible={isChatVisible}
+        onClose={() => {
+          setIsChatVisible(false);
+          setChatTarget(null);
+        }}
+        bookingId={chatTarget?.id || null}
+        initialPartnerName={chatTarget?.trip?.driver?.user?.fullname}
+        initialPartnerPhone={chatTarget?.trip?.driver?.user?.account?.phone}
+        initialRole="DRIVER"
+        vehicleLabel={
+          chatTarget?.trip?.vehicle
+            ? `${chatTarget.trip.vehicle.brand} ${chatTarget.trip.vehicle.model} • ${chatTarget.trip.vehicle.licensePlate}`
+            : undefined
+        }
+      />
     </View>
   );
 }
@@ -1417,6 +1457,19 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.medium,
     fontSize: FontSize.caption,
     color: Colors.neutral[600],
+  },
+  driverActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  chatBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   callBtn: {
     width: 34,
