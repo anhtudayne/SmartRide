@@ -18,6 +18,7 @@ import {
   RequestAcceptanceStrategy,
   TripStatus,
   WithdrawalStatus,
+  RefundStatus,
   TransactionType,
   NotificationType,
 } from '@prisma/client';
@@ -1204,6 +1205,345 @@ export class AdminService {
         accountHolder: req.accountHolder,
         amount: Number(req.amount),
         transferContent: `SMARTRIDE RUT TIEN YC${req.id} ${(req.driver.user.fullname || req.accountHolder || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()}`,
+        status: req.status,
+      })),
+    };
+  }
+
+  /**
+   * Lấy danh sách yêu cầu hoàn tiền cho hành khách khi huỷ vé trước 24h
+   */
+  async getRefundRequests(options?: {
+    page?: number;
+    limit?: number;
+    status?: RefundStatus;
+    search?: string;
+  }) {
+    const page = options?.page || 1;
+    const limit = options?.limit || 20;
+    const skip = (page - 1) * limit;
+
+    const where: any = {};
+    if (options?.status) {
+      where.status = options.status;
+    }
+
+    if (options?.search) {
+      const q = options.search.trim();
+      where.OR = [
+        { bankAccount: { contains: q, mode: 'insensitive' } },
+        { accountHolder: { contains: q, mode: 'insensitive' } },
+        { bankName: { contains: q, mode: 'insensitive' } },
+        { transferRef: { contains: q, mode: 'insensitive' } },
+        { reason: { contains: q, mode: 'insensitive' } },
+        {
+          passenger: {
+            fullname: { contains: q, mode: 'insensitive' },
+          },
+        },
+        {
+          passenger: {
+            account: {
+              phone: { contains: q, mode: 'insensitive' },
+            },
+          },
+        },
+      ];
+      const numId = parseInt(q, 10);
+      if (!isNaN(numId)) {
+        where.OR.push({ id: numId }, { bookingId: numId });
+      }
+    }
+
+    const [total, items, pendingAgg, completedAgg, rejectedAgg] = await Promise.all([
+      this.prisma.refundRequest.count({ where }),
+      this.prisma.refundRequest.findMany({
+        where,
+        include: {
+          passenger: {
+            select: {
+              id: true,
+              fullname: true,
+              avatarUrl: true,
+              account: { select: { phone: true, email: true } },
+            },
+          },
+          booking: {
+            select: {
+              id: true,
+              totalPrice: true,
+              cancelledAt: true,
+              cancellationReason: true,
+              trip: {
+                select: {
+                  id: true,
+                  originAddress: true,
+                  destinationAddress: true,
+                  departureTime: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.refundRequest.aggregate({
+        where: { status: 'PENDING' },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+      this.prisma.refundRequest.aggregate({
+        where: { status: 'COMPLETED' },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+      this.prisma.refundRequest.aggregate({
+        where: { status: 'REJECTED' },
+        _count: { id: true },
+        _sum: { amount: true },
+      }),
+    ]);
+
+    const formattedItems = items.map((item) => ({
+      id: item.id,
+      requestCode: `RF-${String(item.id).padStart(5, '0')}`,
+      bookingId: item.bookingId,
+      bookingCode: `SR-${String(item.bookingId).padStart(4, '0')}`,
+      passengerId: item.passengerId,
+      passengerName: item.passenger.fullname,
+      passengerPhone: item.passenger.account?.phone,
+      passengerAvatar: item.passenger.avatarUrl,
+      amount: Number(item.amount),
+      bankName: item.bankName,
+      bankAccount: item.bankAccount,
+      accountHolder: item.accountHolder,
+      bankBin: item.bankBin,
+      reason: item.reason || item.booking?.cancellationReason || 'Huỷ vé trước 24h',
+      status: item.status,
+      adminNote: item.adminNote,
+      transferRef: item.transferRef,
+      createdAt: item.createdAt,
+      processedAt: item.processedAt,
+      tripRoute: item.booking?.trip ? `${item.booking.trip.originAddress} ➔ ${item.booking.trip.destinationAddress}` : '',
+      departureTime: item.booking?.trip?.departureTime,
+      transferContent: `SMARTRIDE HOAN TIEN VE SR${item.bookingId} ${(item.passenger.fullname || item.accountHolder)
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()}`,
+    }));
+
+    return {
+      summary: {
+        pendingCount: pendingAgg._count.id || 0,
+        pendingAmount: Number(pendingAgg._sum.amount || 0),
+        completedCount: completedAgg._count.id || 0,
+        completedAmount: Number(completedAgg._sum.amount || 0),
+        rejectedCount: rejectedAgg._count.id || 0,
+        rejectedAmount: Number(rejectedAgg._sum.amount || 0),
+      },
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+      },
+      items: formattedItems,
+    };
+  }
+
+  /**
+   * Admin xác nhận đã chuyển khoản hoàn tiền thành công cho hành khách
+   */
+  async confirmRefund(
+    requestId: number,
+    adminUserId: number,
+    dto: { transferRef?: string; note?: string },
+  ) {
+    const request = await this.prisma.refundRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        passenger: true,
+        booking: true,
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Không tìm thấy yêu cầu hoàn tiền');
+    }
+
+    if (request.status !== 'PENDING') {
+      throw new BadRequestException(`Yêu cầu hoàn tiền này đã ở trạng thái ${request.status}`);
+    }
+
+    const amountNum = Number(request.amount);
+    const transferRef = dto.transferRef?.trim() || `RF-REF-${requestId}-${Date.now().toString().slice(-6)}`;
+
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Cập nhật RefundRequest
+      const updatedRequest = await tx.refundRequest.update({
+        where: { id: requestId },
+        data: {
+          status: 'COMPLETED',
+          transferRef,
+          adminNote: dto.note?.trim() || 'Admin xác nhận chuyển khoản hoàn tiền thành công',
+          processedAt: new Date(),
+        },
+      });
+
+      // 2. Gửi thông báo cho hành khách
+      await tx.notification.create({
+        data: {
+          userId: request.passengerId,
+          title: 'Hoàn tiền vé thành công 💸',
+          body: `SmartRide đã hoàn tất chuyển khoản ${amountNum.toLocaleString('vi-VN')}đ cho vé #SR-${String(request.bookingId).padStart(4, '0')} vào tài khoản ${request.bankName} - ${request.bankAccount} (${request.accountHolder}). Mã GD: ${transferRef}.`,
+          notificationType: NotificationType.BOOKING_REFUND,
+          referenceId: request.bookingId,
+        },
+      });
+
+      return {
+        message: 'Xác nhận chuyển khoản hoàn tiền thành công',
+        request: updatedRequest,
+      };
+    });
+  }
+
+  /**
+   * Admin từ chối yêu cầu hoàn tiền (kèm lý do)
+   */
+  async rejectRefund(
+    requestId: number,
+    adminUserId: number,
+    dto: { reason: string },
+  ) {
+    if (!dto.reason || !dto.reason.trim()) {
+      throw new BadRequestException('Vui lòng nhập lý do từ chối yêu cầu hoàn tiền');
+    }
+
+    const request = await this.prisma.refundRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        passenger: true,
+        booking: true,
+      },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Không tìm thấy yêu cầu hoàn tiền');
+    }
+
+    if (request.status !== 'PENDING') {
+      throw new BadRequestException(`Yêu cầu hoàn tiền này đã ở trạng thái ${request.status}`);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const updatedRequest = await tx.refundRequest.update({
+        where: { id: requestId },
+        data: {
+          status: 'REJECTED',
+          adminNote: dto.reason.trim(),
+          processedAt: new Date(),
+        },
+      });
+
+      // Thông báo cho khách hàng
+      await tx.notification.create({
+        data: {
+          userId: request.passengerId,
+          title: 'Yêu cầu hoàn tiền bị từ chối ⚠️',
+          body: `Yêu cầu hoàn tiền vé #SR-${String(request.bookingId).padStart(4, '0')} (${Number(request.amount).toLocaleString('vi-VN')}đ) đã bị từ chối. Lý do: "${dto.reason.trim()}".`,
+          notificationType: NotificationType.BOOKING_REFUND,
+          referenceId: request.bookingId,
+        },
+      });
+
+      return {
+        message: 'Đã từ chối yêu cầu hoàn tiền',
+        request: updatedRequest,
+      };
+    });
+  }
+
+  /**
+   * Xuất file CSV danh sách hoàn tiền hàng loạt
+   */
+  async exportBulkRefunds(status: RefundStatus = 'PENDING') {
+    const requests = await this.prisma.refundRequest.findMany({
+      where: { status },
+      include: {
+        passenger: {
+          select: {
+            fullname: true,
+            account: { select: { phone: true } },
+          },
+        },
+        booking: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const headers = [
+      'STT',
+      'Ma yeu cau',
+      'Ma ve',
+      'Ngay tao',
+      'Ho ten hanh khach',
+      'So dien thoai',
+      'Ngan hang nhan',
+      'Ma BIN',
+      'So tai khoan nhan',
+      'Chu tai khoan',
+      'So tien hoan (VND)',
+      'Noi dung chuyen khoan',
+      'Trang thai',
+    ];
+
+    const rows = requests.map((req, idx) => {
+      const cleanName = (req.passenger.fullname || req.accountHolder || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase();
+      const content = `SMARTRIDE HOAN TIEN VE SR${req.bookingId} ${cleanName}`;
+      return [
+        idx + 1,
+        `RF-${String(req.id).padStart(5, '0')}`,
+        `SR-${String(req.bookingId).padStart(4, '0')}`,
+        req.createdAt.toISOString().replace('T', ' ').slice(0, 19),
+        `"${req.passenger.fullname}"`,
+        `"${req.passenger.account?.phone || ''}"`,
+        `"${req.bankName}"`,
+        req.bankBin || '',
+        `'${req.bankAccount}`,
+        `"${req.accountHolder}"`,
+        Number(req.amount),
+        `"${content}"`,
+        req.status,
+      ].join(',');
+    });
+
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+    return {
+      count: requests.length,
+      filename: `SmartRide-Bulk-Refunds-${status}-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv: csvContent,
+      rows: requests.map((req, idx) => ({
+        stt: idx + 1,
+        requestCode: `RF-${String(req.id).padStart(5, '0')}`,
+        bookingCode: `SR-${String(req.bookingId).padStart(4, '0')}`,
+        createdAt: req.createdAt,
+        passengerName: req.passenger.fullname,
+        phone: req.passenger.account?.phone || '',
+        bankName: req.bankName,
+        bankBin: req.bankBin || '',
+        bankAccount: req.bankAccount,
+        accountHolder: req.accountHolder,
+        amount: Number(req.amount),
+        transferContent: `SMARTRIDE HOAN TIEN VE SR${req.bookingId} ${(req.passenger.fullname || req.accountHolder || '')
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '')
           .toUpperCase()}`,

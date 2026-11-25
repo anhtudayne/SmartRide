@@ -73,6 +73,10 @@ export class BookingsService {
   async cancel(bookingId: number, passengerId: number, dto: CancelBookingDto) {
     return this.bookingEngineService.cancelBooking(bookingId, passengerId, {
       cancellationReason: dto?.cancellationReason,
+      bankName: dto?.bankName,
+      bankAccount: dto?.bankAccount,
+      accountHolder: dto?.accountHolder,
+      bankBin: dto?.bankBin,
     });
   }
 

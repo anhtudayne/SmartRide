@@ -14,6 +14,8 @@ import { Redis } from 'ioredis';
 import {
   BookingStatus,
   NotificationType,
+  PaymentStatus,
+  RefundStatus,
   ServiceMode,
   StopPhase as PrismaStopPhase,
   StopStatus,
@@ -624,6 +626,8 @@ export class BookingEngineService implements OnModuleDestroy {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
+        passenger: true,
+        payment: true,
         trip: {
           include: {
             driver: true,
@@ -841,9 +845,42 @@ export class BookingEngineService implements OnModuleDestroy {
           },
         });
 
+        // (h) Tạo yêu cầu hoàn tiền nếu đủ điều kiện (huỷ trước 24h) và vé đã thanh toán
+        let createdRefundRequest: any = null;
+        if (
+          refundResult.percent > 0 &&
+          booking.payment &&
+          booking.payment.status === PaymentStatus.COMPLETED
+        ) {
+          createdRefundRequest = await tx.refundRequest.create({
+            data: {
+              bookingId,
+              passengerId: booking.passengerId,
+              amount: refundResult.amount,
+              bankName: dto.bankName?.trim() || 'Ngân hàng',
+              bankAccount: dto.bankAccount?.trim() || 'Đang cập nhật',
+              accountHolder: (dto.accountHolder?.trim() || booking.passenger?.fullname || 'HÀNH KHÁCH').toUpperCase(),
+              bankBin: dto.bankBin?.trim() || null,
+              reason: dto.cancellationReason || 'Hành khách chủ động huỷ đặt chỗ',
+              status: RefundStatus.PENDING,
+            },
+          });
+
+          await tx.notification.create({
+            data: {
+              userId: booking.passengerId,
+              title: 'Yêu cầu hoàn tiền đã được ghi nhận ⏱️',
+              body: `Vé #SR-${String(bookingId).padStart(4, '0')} đã được huỷ thành công. Yêu cầu hoàn tiền ${refundResult.amount.toLocaleString('vi-VN')}đ (100%) đã được chuyển đến ban quản trị SmartRide để duyệt và chuyển khoản hoàn lại cho bạn.`,
+              notificationType: NotificationType.BOOKING_REFUND,
+              referenceId: bookingId,
+            },
+          });
+        }
+
         return {
           savedRouteStops,
           updatedBookingsCount,
+          refundRequest: createdRefundRequest,
         };
       });
 
@@ -854,6 +891,8 @@ export class BookingEngineService implements OnModuleDestroy {
         status: 'CANCELLED',
         refundPercent: refundResult.percent,
         refundAmount: refundResult.amount,
+        hasRefundRequest: Boolean(txResult.refundRequest),
+        refundRequestId: txResult.refundRequest?.id,
         cancelledAt: cancelledAt.toISOString(),
         reoptimization: {
           remainingBookingsCount: remainingBookings.length,
@@ -1318,9 +1357,8 @@ export class BookingEngineService implements OnModuleDestroy {
 
   /**
    * Chính sách hoàn tiền khi huỷ vé:
-   * - Trước giờ khởi hành > 2h: hoàn 100%
-   * - Trong vòng 2h trước khởi hành: hoàn 50%
-   * - Sau khi khởi hành hoặc chuyến đang chạy (IN_PROGRESS): hoàn 0%
+   * - Trước giờ khởi hành >= 24h: hoàn tiền 100%
+   * - Trong vòng 24h trước khởi hành (hoặc sau khởi hành/chuyến đang chạy): không hoàn tiền (0%)
    */
   calculateRefund(
     totalPrice: number,
@@ -1339,14 +1377,12 @@ export class BookingEngineService implements OnModuleDestroy {
     const hoursBeforeDeparture =
       (new Date(departureTime).getTime() - now.getTime()) / (1000 * 60 * 60);
 
-    if (hoursBeforeDeparture <= 0) {
+    // Huỷ trong vòng 24 tiếng trước giờ khởi hành -> Không hoàn tiền
+    if (hoursBeforeDeparture < 24) {
       return { percent: 0, amount: 0 };
     }
 
-    if (isFrozen || hoursBeforeDeparture <= 2) {
-      return { percent: 50, amount: Math.round(totalPrice * 0.5) };
-    }
-
+    // Huỷ trước giờ khởi hành >= 24 tiếng -> Hoàn tiền 100%
     return { percent: 100, amount: totalPrice };
   }
 

@@ -107,5 +107,25 @@ export class CancelBookingEngineDto {
   @IsOptional()
   @IsString()
   cancellationReason?: string;
+
+  @ApiPropertyOptional({ example: 'Vietcombank' })
+  @IsOptional()
+  @IsString()
+  bankName?: string;
+
+  @ApiPropertyOptional({ example: '1023456789' })
+  @IsOptional()
+  @IsString()
+  bankAccount?: string;
+
+  @ApiPropertyOptional({ example: 'NGUYEN VAN A' })
+  @IsOptional()
+  @IsString()
+  accountHolder?: string;
+
+  @ApiPropertyOptional({ example: '970436' })
+  @IsOptional()
+  @IsString()
+  bankBin?: string;
 }
 
