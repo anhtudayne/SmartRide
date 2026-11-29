@@ -45,7 +45,9 @@ import {
   Star,
   X,
   ChatCircleDots,
+  Check,
 } from 'phosphor-react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
@@ -58,6 +60,19 @@ import { bookingService } from '@/services/bookingService';
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
 import { QuickChatModal } from '@/components/chat/QuickChatModal';
+import { useAuthStore } from '@/stores/useAuthStore';
+
+const POPULAR_BANKS = [
+  'Vietcombank',
+  'MB Bank',
+  'Techcombank',
+  'BIDV',
+  'VietinBank',
+  'ACB',
+  'TPBank',
+  'VPBank',
+  'Agribank',
+];
 
 type PassengerBookingTab = 'UPCOMING' | 'HISTORY';
 
@@ -141,33 +156,40 @@ function computeExpectedRefund(
   isFrozen?: boolean,
 ) {
   if (tripStatus === 'IN_PROGRESS' || tripStatus === 'COMPLETED') {
-    return { percent: 0, amount: 0, ruleLabel: 'Chuyến đã bắt đầu di chuyển (Không hoàn tiền)' };
+    return {
+      percent: 0,
+      amount: 0,
+      ruleLabel: 'Chuyến xe đã bắt đầu di chuyển (Không hoàn tiền - 0%)',
+      isEligible: false,
+      hoursLeft: 0,
+    };
   }
   if (!departureIso) {
-    if (isFrozen) {
-      return {
-        percent: 50,
-        amount: Math.round(totalPrice * 0.5),
-        ruleLabel: 'Huỷ sau khi chuyến đã chốt lịch cam kết Freeze (Hoàn 50%)',
-      };
-    }
-    return { percent: 100, amount: totalPrice, ruleLabel: 'Huỷ trước giờ khởi hành > 2 tiếng (Hoàn 100%)' };
+    return {
+      percent: 100,
+      amount: totalPrice,
+      ruleLabel: 'Huỷ trước giờ khởi hành ≥ 24 tiếng (Hoàn tiền 100%)',
+      isEligible: true,
+      hoursLeft: 99,
+    };
   }
   const hoursLeft = (new Date(departureIso).getTime() - Date.now()) / (1000 * 60 * 60);
-  if (hoursLeft <= 0) {
-    return { percent: 0, amount: 0, ruleLabel: 'Đã qua thời điểm khởi hành (Hoàn 0%)' };
-  }
-  if (isFrozen || hoursLeft <= 2) {
+  const roundedHours = Math.max(0, Math.round(hoursLeft * 10) / 10);
+  if (hoursLeft < 24) {
     return {
-      percent: 50,
-      amount: Math.round(totalPrice * 0.5),
-      ruleLabel: 'Huỷ sau khi chốt lịch Freeze / trong vòng 2 tiếng trước khởi hành (Hoàn 50%)',
+      percent: 0,
+      amount: 0,
+      ruleLabel: 'Huỷ trong vòng < 24 tiếng trước khởi hành (Không hoàn tiền - 0%)',
+      isEligible: false,
+      hoursLeft: roundedHours,
     };
   }
   return {
     percent: 100,
     amount: totalPrice,
-    ruleLabel: 'Huỷ trước giờ khởi hành trên 2 tiếng (Hoàn 100%)',
+    ruleLabel: 'Huỷ trước giờ khởi hành ≥ 24 tiếng (Hoàn tiền 100%)',
+    isEligible: true,
+    hoursLeft: roundedHours,
   };
 }
 
@@ -181,9 +203,15 @@ export default function PassengerTripsScreen() {
   const [lastSyncedAt, setLastSyncedAt] = useState<Date>(new Date());
 
   // State cho Modal xác nhận Huỷ vé kèm chính sách hoàn tiền
+  const { user } = useAuthStore();
   const [cancelTarget, setCancelTarget] = useState<any | null>(null);
   const [selectedReason, setSelectedReason] = useState<string>(CANCEL_REASONS[0]);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
+  const [refundBankName, setRefundBankName] = useState<string>('Vietcombank');
+  const [refundBankAccount, setRefundBankAccount] = useState<string>('');
+  const [refundAccountHolder, setRefundAccountHolder] = useState<string>('');
+  const [saveBankForNextTime, setSaveBankForNextTime] = useState<boolean>(true);
+  const [hasLoadedSavedBank, setHasLoadedSavedBank] = useState<boolean>(false);
 
   const pollingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -241,21 +269,90 @@ export default function PassengerTripsScreen() {
     loadBookings(true);
   }, [loadBookings]);
 
-  const openCancelDialog = (booking: any) => {
+  const openCancelDialog = async (booking: any) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setSelectedReason(CANCEL_REASONS[0]);
+    setSaveBankForNextTime(true);
+
+    const storageKey = `smartride_saved_refund_bank_${user?.id || 'default'}`;
+    let loadedBank: { bankName?: string; bankAccount?: string; accountHolder?: string } | null = null;
+    try {
+      const raw = await AsyncStorage.getItem(storageKey);
+      if (raw) loadedBank = JSON.parse(raw);
+    } catch (e) {
+      console.warn('[PassengerTrips] Error loading saved bank:', e);
+    }
+
+    if (loadedBank && loadedBank.bankAccount) {
+      setRefundBankName(loadedBank.bankName || 'Vietcombank');
+      setRefundBankAccount(loadedBank.bankAccount);
+      setRefundAccountHolder((loadedBank.accountHolder || user?.fullname || '').toUpperCase());
+      setHasLoadedSavedBank(true);
+    } else {
+      setRefundBankName('Vietcombank');
+      setRefundBankAccount('');
+      setRefundAccountHolder((user?.fullname || '').toUpperCase());
+      setHasLoadedSavedBank(false);
+    }
+
     setCancelTarget(booking);
   };
 
   const confirmCancelBooking = async () => {
     if (!cancelTarget) return;
+
+    const currentRefundPreview = computeExpectedRefund(
+      Number(cancelTarget.totalPrice || 0),
+      cancelTarget.trip?.departureTime,
+      cancelTarget.trip?.status,
+      Boolean(cancelTarget.trip?.isFrozen || cancelTarget.promisedPickupTime),
+    );
+
+    if (currentRefundPreview.percent > 0) {
+      if (!refundBankAccount.trim()) {
+        Toast.show({
+          type: 'error',
+          text1: 'Vui lòng nhập số tài khoản ngân hàng',
+          text2: 'Cần số tài khoản để nhận tiền hoàn từ SmartRide',
+        });
+        return;
+      }
+      if (!refundAccountHolder.trim()) {
+        Toast.show({
+          type: 'error',
+          text1: 'Vui lòng nhập tên chủ tài khoản',
+          text2: 'Cần tên chủ tài khoản để thực hiện lệnh hoàn tiền',
+        });
+        return;
+      }
+    }
+
     setIsCancelling(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
 
     try {
-      const res = await tripService.cancelBooking(cancelTarget.id, selectedReason);
-      const refundPct = res?.refundPercent ?? 100;
-      const refundAmt = Number(res?.refundAmount ?? cancelTarget.totalPrice ?? 0);
+      const res = await tripService.cancelBooking(cancelTarget.id, selectedReason, {
+        bankName: refundBankName.trim() || 'Vietcombank',
+        bankAccount: refundBankAccount.trim(),
+        accountHolder: refundAccountHolder.trim().toUpperCase(),
+      });
+      const refundPct = res?.refundPercent ?? 0;
+      const refundAmt = Number(res?.refundAmount ?? 0);
+
+      // Lưu lại thông tin STK cho lần sau nếu hành khách tích chọn
+      const storageKey = `smartride_saved_refund_bank_${user?.id || 'default'}`;
+      if (saveBankForNextTime && refundBankAccount.trim()) {
+        await AsyncStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            bankName: refundBankName.trim() || 'Vietcombank',
+            bankAccount: refundBankAccount.trim(),
+            accountHolder: refundAccountHolder.trim().toUpperCase(),
+          })
+        ).catch(() => {});
+      } else if (!saveBankForNextTime) {
+        await AsyncStorage.removeItem(storageKey).catch(() => {});
+      }
 
       setCancelTarget(null);
       setIsCancelling(false);
@@ -265,8 +362,8 @@ export default function PassengerTripsScreen() {
         text1: `Đã huỷ vé #SR-${String(cancelTarget.id).padStart(4, '0')}`,
         text2:
           refundPct > 0
-            ? `Hoàn tiền ${refundPct}% (${refundAmt.toLocaleString('vi-VN')} đ) theo chính sách`
-            : 'Vé đã được huỷ thành công',
+            ? `Đã gửi yêu cầu hoàn tiền ${refundPct}% (${refundAmt.toLocaleString('vi-VN')} đ) đến Admin xử lý`
+            : 'Huỷ vé thành công (không hoàn tiền do huỷ trong vòng 24h)',
       });
       loadBookings(true);
     } catch (err: any) {
@@ -843,98 +940,313 @@ export default function PassengerTripsScreen() {
         </ScrollView>
       )}
 
-      {/* ─── Modal xác nhận Huỷ vé kèm chính sách hoàn tiền (>2h: 100%, <=2h: 50%) ─── */}
+      {/* ─── Modal xác nhận Huỷ vé kèm chính sách hoàn tiền (Trước 24h: 100%, Trong 24h: 0%) ─── */}
       <Modal
         visible={Boolean(cancelTarget)}
         transparent
         animationType="fade"
         onRequestClose={() => !isCancelling && setCancelTarget(null)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalWarnCircle}>
-              <WarningCircle size={44} color="#DC2626" weight="fill" />
-            </View>
-
-            <Text style={styles.modalTitle}>Xác nhận huỷ đặt chỗ</Text>
-            <Text style={styles.modalSubtitle}>
-              Mã vé: #SR-{cancelTarget ? String(cancelTarget.id).padStart(4, '0') : ''}
-            </Text>
-
-            {/* Box tính toán số tiền được hoàn theo chính sách */}
-            {refundPreview && (
-              <View style={styles.refundPolicyBox}>
-                <View style={styles.refundPolicyHeader}>
-                  <Info size={16} color="#008055" weight="fill" />
-                  <Text style={styles.refundPolicyTitle}>Chính sách hoàn tiền áp dụng</Text>
-                </View>
-                <Text style={styles.refundRuleText}>{refundPreview.ruleLabel}</Text>
-                <View style={styles.refundAmountRow}>
-                  <Text style={styles.refundAmountLabel}>
-                    Tỷ lệ hoàn ({refundPreview.percent}%):
-                  </Text>
-                  <Text style={styles.refundAmountValue}>
-                    {refundPreview.amount.toLocaleString('vi-VN')} đ
-                  </Text>
-                </View>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ alignItems: 'center', width: '100%' }}
+              style={{ width: '100%' }}
+            >
+              <View style={[styles.modalWarnCircle, refundPreview?.percent === 0 && { backgroundColor: '#FEE2E2' }]}>
+                <WarningCircle
+                  size={40}
+                  color={refundPreview?.percent === 0 ? '#DC2626' : '#D97706'}
+                  weight="fill"
+                />
               </View>
-            )}
 
-            {/* Chọn lý do huỷ */}
-            <View style={styles.reasonsWrapper}>
-              <Text style={styles.reasonsHeading}>Lý do huỷ chuyến:</Text>
-              {CANCEL_REASONS.map((reason) => {
-                const selected = selectedReason === reason;
-                return (
-                  <Pressable
-                    key={reason}
-                    onPress={() => {
-                      Haptics.selectionAsync();
-                      setSelectedReason(reason);
-                    }}
-                    style={[styles.reasonOption, selected && styles.reasonOptionSelected]}
-                  >
-                    <CheckCircle
-                      size={16}
-                      color={selected ? BRAND_COLOR : Colors.neutral[400]}
-                      weight={selected ? 'fill' : 'regular'}
-                    />
+              <Text style={styles.modalTitle}>Xác nhận huỷ đặt chỗ</Text>
+              <Text style={styles.modalSubtitle}>
+                Mã vé: #SR-{cancelTarget ? String(cancelTarget.id).padStart(4, '0') : ''}
+              </Text>
+
+              {/* Box quy định hoàn tiền & áp dụng mốc 24 tiếng */}
+              {refundPreview && (
+                <View
+                  style={[
+                    styles.refundPolicyBox,
+                    refundPreview.percent === 0
+                      ? { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }
+                      : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                  ]}
+                >
+                  <View style={styles.refundPolicyHeader}>
+                    {refundPreview.percent > 0 ? (
+                      <CheckCircle size={18} color="#008055" weight="fill" />
+                    ) : (
+                      <WarningCircle size={18} color="#DC2626" weight="fill" />
+                    )}
                     <Text
                       style={[
-                        styles.reasonOptionText,
-                        selected && styles.reasonOptionTextSelected,
+                        styles.refundPolicyTitle,
+                        refundPreview.percent === 0 ? { color: '#991B1B' } : { color: '#065F46' },
                       ]}
                     >
-                      {reason}
+                      {refundPreview.percent > 0
+                        ? 'Chính sách hoàn tiền (≥ 24 tiếng)'
+                        : 'Không áp dụng hoàn tiền (< 24 tiếng)'}
+                    </Text>
+                  </View>
+
+                  {/* Bảng thông báo quy định huỷ vé SmartRide */}
+                  <View
+                    style={{
+                      backgroundColor: refundPreview.percent === 0 ? '#FEE2E2' : '#D1FAE5',
+                      padding: 10,
+                      borderRadius: 10,
+                      marginVertical: 6,
+                      gap: 4,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontFamily: FontFamily.bold,
+                        color: refundPreview.percent === 0 ? '#991B1B' : '#065F46',
+                      }}
+                    >
+                      Quy định hoàn tiền SmartRide:
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: refundPreview.percent === 0 ? '#B91C1C' : '#047857',
+                        lineHeight: 16,
+                      }}
+                    >
+                      • Huỷ trước giờ khởi hành <Text style={{ fontWeight: 'bold' }}>≥ 24 tiếng</Text>: <Text style={{ fontWeight: 'bold', color: '#059669' }}>Hoàn tiền 100%</Text>
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        color: refundPreview.percent === 0 ? '#B91C1C' : '#047857',
+                        lineHeight: 16,
+                      }}
+                    >
+                      • Huỷ trong vòng <Text style={{ fontWeight: 'bold' }}>&lt; 24 tiếng</Text>: <Text style={{ fontWeight: 'bold', color: '#DC2626' }}>Không hoàn tiền (0%)</Text>
+                    </Text>
+                  </View>
+
+                  {/* Trạng thái áp dụng cho vé này */}
+                  <Text
+                    style={[
+                      styles.refundRuleText,
+                      refundPreview.percent === 0 ? { color: '#B91C1C', fontWeight: '700' } : { color: '#047857', fontWeight: '700' },
+                    ]}
+                  >
+                    {refundPreview.hoursLeft !== undefined
+                      ? `Vé này: Còn ${refundPreview.hoursLeft} tiếng đến giờ khởi hành (${refundPreview.percent > 0 ? '≥ 24 tiếng' : '< 24 tiếng'})`
+                      : refundPreview.ruleLabel}
+                  </Text>
+
+                  <View style={styles.refundAmountRow}>
+                    <Text style={styles.refundAmountLabel}>
+                      {refundPreview.percent > 0 ? 'Số tiền được hoàn (100%):' : 'Số tiền hoàn (0%):'}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.refundAmountValue,
+                        refundPreview.percent === 0 && { color: '#DC2626' },
+                      ]}
+                    >
+                      {refundPreview.amount.toLocaleString('vi-VN')} đ
+                    </Text>
+                  </View>
+
+                  {refundPreview.percent === 0 && (
+                    <Text style={{ fontSize: 11, color: '#991B1B', marginTop: 4, lineHeight: 16 }}>
+                      ⚠️ Chuyến xe khởi hành trong vòng 24 tiếng. Theo chính sách của SmartRide, vé huỷ lúc này sẽ không được hoàn lại tiền.
+                    </Text>
+                  )}
+                </View>
+              )}
+
+              {/* Form nhập thông tin ngân hàng nếu được hoàn tiền */}
+              {refundPreview && refundPreview.percent > 0 && (
+                <View style={styles.bankFormWrapper}>
+                  <Text style={styles.bankFormHeading}>Tài khoản nhận tiền hoàn:</Text>
+
+                  {/* Chọn nhanh ngân hàng */}
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ marginBottom: 8, maxHeight: 36 }}
+                    contentContainerStyle={{ gap: 6 }}
+                  >
+                    {POPULAR_BANKS.map((bName) => (
+                      <Pressable
+                        key={bName}
+                        onPress={() => {
+                          Haptics.selectionAsync();
+                          setRefundBankName(bName);
+                        }}
+                        style={[
+                          styles.bankChip,
+                          refundBankName === bName && styles.bankChipSelected,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.bankChipText,
+                            refundBankName === bName && styles.bankChipTextSelected,
+                          ]}
+                        >
+                          {bName}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+
+                  <TextInput
+                    style={styles.bankInput}
+                    placeholder="Số tài khoản ngân hàng nhận hoàn tiền *"
+                    placeholderTextColor="#94A3B8"
+                    keyboardType="numeric"
+                    value={refundBankAccount}
+                    onChangeText={setRefundBankAccount}
+                  />
+
+                  <TextInput
+                    style={[styles.bankInput, { marginTop: 6 }]}
+                    placeholder="Tên chủ tài khoản (viết hoa không dấu) *"
+                    placeholderTextColor="#94A3B8"
+                    autoCapitalize="characters"
+                    value={refundAccountHolder}
+                    onChangeText={setRefundAccountHolder}
+                  />
+
+                  {/* Tùy chọn lưu thông tin STK cho lần sau */}
+                  <Pressable
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setSaveBankForNextTime(!saveBankForNextTime);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 8,
+                      marginTop: 10,
+                      paddingVertical: 2,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: 4,
+                        borderWidth: 1.5,
+                        borderColor: saveBankForNextTime ? BRAND_COLOR : '#94A3B8',
+                        backgroundColor: saveBankForNextTime ? BRAND_COLOR : '#FFFFFF',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {saveBankForNextTime && <Check size={12} color="#FFFFFF" weight="bold" />}
+                    </View>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontFamily: FontFamily.medium,
+                        color: Colors.neutral[700],
+                      }}
+                    >
+                      Lưu thông tin tài khoản này cho lần sau
                     </Text>
                   </Pressable>
-                );
-              })}
-            </View>
 
-            <View style={styles.modalActionRow}>
-              <Pressable
-                onPress={() => setCancelTarget(null)}
-                disabled={isCancelling}
-                style={styles.modalKeepBtn}
-              >
-                <Text style={styles.modalKeepBtnText}>Giữ lại vé</Text>
-              </Pressable>
+                  {hasLoadedSavedBank && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 4,
+                        marginTop: 6,
+                        backgroundColor: '#ECFDF5',
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        alignSelf: 'flex-start',
+                      }}
+                    >
+                      <CheckCircle size={12} color="#059669" weight="fill" />
+                      <Text style={{ fontSize: 11, color: '#065F46', fontWeight: '500' }}>
+                        Đã tự động điền từ tài khoản đã lưu
+                      </Text>
+                    </View>
+                  )}
 
-              <Pressable
-                onPress={confirmCancelBooking}
-                disabled={isCancelling}
-                style={styles.modalConfirmCancelBtn}
-              >
-                {isCancelling ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.modalConfirmCancelText}>Xác nhận huỷ vé</Text>
-                )}
-              </Pressable>
-            </View>
+                  <Text style={styles.bankFormNote}>
+                    💡 SmartRide sẽ tạo yêu cầu hoàn tiền gửi đến ban quản trị để giải ngân chuyển khoản về tài khoản trên.
+                  </Text>
+                </View>
+              )}
+
+              {/* Chọn lý do huỷ */}
+              <View style={styles.reasonsWrapper}>
+                <Text style={styles.reasonsHeading}>Lý do huỷ chuyến:</Text>
+                {CANCEL_REASONS.map((reason) => {
+                  const selected = selectedReason === reason;
+                  return (
+                    <Pressable
+                      key={reason}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setSelectedReason(reason);
+                      }}
+                      style={[styles.reasonOption, selected && styles.reasonOptionSelected]}
+                    >
+                      <CheckCircle
+                        size={16}
+                        color={selected ? BRAND_COLOR : Colors.neutral[400]}
+                        weight={selected ? 'fill' : 'regular'}
+                      />
+                      <Text
+                        style={[
+                          styles.reasonOptionText,
+                          selected && styles.reasonOptionTextSelected,
+                        ]}
+                      >
+                        {reason}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.modalActionRow}>
+                <Pressable
+                  onPress={() => setCancelTarget(null)}
+                  disabled={isCancelling}
+                  style={styles.modalKeepBtn}
+                >
+                  <Text style={styles.modalKeepBtnText}>Giữ lại vé</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={confirmCancelBooking}
+                  disabled={isCancelling}
+                  style={styles.modalConfirmCancelBtn}
+                >
+                  {isCancelling ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalConfirmCancelText}>Xác nhận huỷ vé</Text>
+                  )}
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* ─── Modal Đánh giá tài xế đơn giản (Bottom-sheet + Keyboard-avoiding) ─── */}
@@ -1623,6 +1935,59 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: FontSize.bodyLg,
     color: '#059669',
+  },
+  bankFormWrapper: {
+    width: '100%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 12,
+    marginBottom: 14,
+  },
+  bankFormHeading: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: Colors.neutral[800],
+    marginBottom: 8,
+  },
+  bankChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  bankChipSelected: {
+    backgroundColor: '#E6F9F2',
+    borderColor: BRAND_COLOR,
+  },
+  bankChipText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: '#475569',
+  },
+  bankChipTextSelected: {
+    fontFamily: FontFamily.semiBold,
+    color: BRAND_COLOR,
+  },
+  bankInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 13,
+    fontFamily: FontFamily.regular,
+    color: '#1E293B',
+  },
+  bankFormNote: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 8,
+    lineHeight: 15,
   },
   reasonsWrapper: {
     width: '100%',

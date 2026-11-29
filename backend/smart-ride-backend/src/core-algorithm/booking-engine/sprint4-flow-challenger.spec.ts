@@ -608,9 +608,9 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
   // 6. CANCELLATION RE-OPTIMIZATION & REFUND CALCULATION
   // =========================================================================
   describe('Requirement 6: Cancellation Re-optimization & Refund Calculation', () => {
-    it('should refund 100% when cancellation is > 2h before departure', async () => {
-      const departure4h = new Date(Date.now() + 4 * 3600 * 1000);
-      const trip = makeBaseTrip({ departureTime: departure4h, availableSeats: 2 });
+    it('should refund 100% when cancellation is >= 24h before departure', async () => {
+      const departure30h = new Date(Date.now() + 30 * 3600 * 1000);
+      const trip = makeBaseTrip({ departureTime: departure30h, availableSeats: 2 });
       const booking = {
         id: 555,
         tripId: 42,
@@ -631,9 +631,9 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
       expect(cancelRes.refundAmount).toBe(160000);
     });
 
-    it('should refund 50% when cancellation is <= 2h (e.g. 90m) before departure', async () => {
-      const departure90m = new Date(Date.now() + 90 * 60 * 1000);
-      const trip = makeBaseTrip({ departureTime: departure90m, availableSeats: 2 });
+    it('should refund 0% when cancellation is < 24h (e.g. 10h) before departure', async () => {
+      const departure10h = new Date(Date.now() + 10 * 3600 * 1000);
+      const trip = makeBaseTrip({ departureTime: departure10h, availableSeats: 2 });
       const booking = {
         id: 556,
         tripId: 42,
@@ -650,8 +650,8 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
       const cancelRes = await service.cancelBooking(556, 101);
 
       expect(cancelRes.status).toBe('CANCELLED');
-      expect(cancelRes.refundPercent).toBe(50);
-      expect(cancelRes.refundAmount).toBe(80000); // 50% of 160,000
+      expect(cancelRes.refundPercent).toBe(0);
+      expect(cancelRes.refundAmount).toBe(0);
     });
 
     it('should reject cancellation by unauthorized user with 403 ForbiddenException', async () => {

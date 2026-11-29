@@ -7,6 +7,7 @@ import { DriversView, type DriverAccount } from './components/views/DriversView'
 import { UsersView } from './components/views/UsersView';
 import { TransactionsView, type FinancialTransactionItem, type FinancialSummary } from './components/views/TransactionsView';
 import { WithdrawalsView, type WithdrawalItem, type WithdrawalSummary } from './components/views/WithdrawalsView';
+import { RefundsView, type RefundItem, type RefundSummary } from './components/views/RefundsView';
 import { InspectionModal } from './components/modals/InspectionModal';
 import { DriverDocsModal } from './components/modals/DriverDocsModal';
 import { TransferModal } from './components/modals/TransferModal';
@@ -40,6 +41,16 @@ export default function App() {
     rejectedAmount: 0,
   });
   const [isLoadingWithdrawals, setIsLoadingWithdrawals] = useState(false);
+  const [refundItems, setRefundItems] = useState<RefundItem[]>([]);
+  const [refundSummary, setRefundSummary] = useState<RefundSummary>({
+    pendingCount: 0,
+    pendingAmount: 0,
+    completedCount: 0,
+    completedAmount: 0,
+    rejectedCount: 0,
+    rejectedAmount: 0,
+  });
+  const [isLoadingRefunds, setIsLoadingRefunds] = useState(false);
   const [driverSearch, setDriverSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -75,6 +86,7 @@ export default function App() {
       loadUsers();
       loadTransactions();
       loadWithdrawals(true);
+      loadRefunds(true);
     }
   }, [token]);
 
@@ -84,6 +96,9 @@ export default function App() {
     }
     if (token && activeTab === 'withdrawals') {
       loadWithdrawals(true);
+    }
+    if (token && activeTab === 'refunds') {
+      loadRefunds(true);
     }
   }, [activeTab, token]);
 
@@ -193,6 +208,23 @@ export default function App() {
     }
   };
 
+  const loadRefunds = async (silent = false) => {
+    if (!silent) setIsLoadingRefunds(true);
+    try {
+      const res = await api.get('/admin/refunds');
+      if (res.data?.summary) {
+        setRefundSummary(res.data.summary);
+      }
+      if (res.data?.items) {
+        setRefundItems(res.data.items);
+      }
+    } catch (err) {
+      console.error('Lỗi tải danh sách yêu cầu hoàn tiền:', err);
+    } finally {
+      if (!silent) setIsLoadingRefunds(false);
+    }
+  };
+
   // Thao tác Loại bỏ tư cách tài xế (chuyển về Hành khách thường)
   const handleRevokeDriver = async (d: DriverAccount) => {
     const confirmed = window.confirm(
@@ -286,9 +318,11 @@ export default function App() {
           if (tab === 'users') loadUsers();
           if (tab === 'transactions') loadTransactions();
           if (tab === 'withdrawals') loadWithdrawals(true);
+          if (tab === 'refunds') loadRefunds(true);
         }}
         pendingCount={verifications.length}
         pendingWithdrawalsCount={withdrawalSummary.pendingCount}
+        pendingRefundsCount={refundSummary.pendingCount}
         onLogout={handleLogout}
       />
 
@@ -353,6 +387,15 @@ export default function App() {
             summary={withdrawalSummary}
             isLoading={isLoadingWithdrawals}
             onRefresh={() => loadWithdrawals(false)}
+          />
+        )}
+
+        {activeTab === 'refunds' && (
+          <RefundsView
+            items={refundItems}
+            summary={refundSummary}
+            isLoading={isLoadingRefunds}
+            onRefresh={() => loadRefunds(false)}
           />
         )}
       </div>

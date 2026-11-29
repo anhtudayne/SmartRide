@@ -299,9 +299,22 @@ export const tripService = {
   /**
    * Huỷ đặt chỗ của hành khách + Dynamic Cancellation Re-optimization (Sprint 4: POST /api/v1/bookings/:id/cancel)
    */
-  async cancelBooking(bookingId: number, cancellationReason?: string): Promise<any> {
+  async cancelBooking(
+    bookingId: number,
+    cancellationReason?: string,
+    bankInfo?: {
+      bankName?: string;
+      bankAccount?: string;
+      accountHolder?: string;
+      bankBin?: string;
+    },
+  ): Promise<any> {
     const res = await api.post<any>(`/v1/bookings/${bookingId}/cancel`, {
       cancellationReason: cancellationReason || 'Hành khách chủ động huỷ đặt chỗ',
+      bankName: bankInfo?.bankName,
+      bankAccount: bankInfo?.bankAccount,
+      accountHolder: bankInfo?.accountHolder,
+      bankBin: bankInfo?.bankBin,
     });
     return res.data?.data ?? res.data;
   },

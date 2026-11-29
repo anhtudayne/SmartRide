@@ -20,7 +20,7 @@ describe('BookingEngineService (Sprint 4 - Tasks 4.2, 4.3, 4.4)', () => {
   let constraintChecker: ConstraintCheckerService;
   let etaCalculator: EtaCalculatorService;
 
-  const futureDeparture = new Date(Date.now() + 6 * 3600 * 1000); // +6h (> 120m cutoff)
+  const futureDeparture = new Date(Date.now() + 30 * 3600 * 1000); // +30h (> 24h refund & > 120m cutoff)
 
   const createBaseTrip = (overrides: Record<string, any> = {}) => ({
     id: 10,

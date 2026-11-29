@@ -22,7 +22,7 @@ import { AdminService } from './admin.service.js';
 import { VerifyDriverDto } from './dto/verify-driver.dto.js';
 import { OnboardDriverDto } from './dto/onboard-driver.dto.js';
 import { CurrentUser, Roles } from '../common/decorators/index.js';
-import { Role, AccountStatus, DocumentType, WithdrawalStatus } from '@prisma/client';
+import { Role, AccountStatus, DocumentType, WithdrawalStatus, RefundStatus } from '@prisma/client';
 
 @ApiTags('Admin')
 @ApiBearerAuth('access-token')
@@ -204,5 +204,51 @@ export class AdminController {
   @ApiResponse({ status: 200, description: 'Dữ liệu file bulk transfer' })
   exportBulkTransfer(@Query('status') status?: WithdrawalStatus) {
     return this.adminService.exportBulkTransfer(status || 'PENDING');
+  }
+
+  @Get('refunds')
+  @ApiOperation({ summary: 'Lấy danh sách yêu cầu hoàn tiền của hành khách' })
+  @ApiResponse({ status: 200, description: 'Danh sách yêu cầu hoàn tiền' })
+  getRefunds(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('status') status?: RefundStatus,
+  ) {
+    return this.adminService.getRefundRequests({
+      page: page ? parseInt(page, 10) : 1,
+      limit: limit ? parseInt(limit, 10) : 20,
+      search,
+      status,
+    });
+  }
+
+  @Post('refunds/:id/confirm')
+  @ApiOperation({ summary: 'Xác nhận chuyển khoản hoàn tiền cho hành khách' })
+  @ApiResponse({ status: 200, description: 'Đã hoàn tiền thành công' })
+  confirmRefund(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('userId') adminUserId: number,
+    @Body() body: { transferRef?: string; note?: string },
+  ) {
+    return this.adminService.confirmRefund(id, adminUserId, body);
+  }
+
+  @Post('refunds/:id/reject')
+  @ApiOperation({ summary: 'Từ chối yêu cầu hoàn tiền' })
+  @ApiResponse({ status: 200, description: 'Đã từ chối yêu cầu hoàn tiền' })
+  rejectRefund(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('userId') adminUserId: number,
+    @Body() body: { reason: string },
+  ) {
+    return this.adminService.rejectRefund(id, adminUserId, body);
+  }
+
+  @Get('refunds/export-bulk')
+  @ApiOperation({ summary: 'Xuất file CSV danh sách hoàn tiền hàng loạt' })
+  @ApiResponse({ status: 200, description: 'Dữ liệu file bulk refund' })
+  exportBulkRefunds(@Query('status') status?: RefundStatus) {
+    return this.adminService.exportBulkRefunds(status || 'PENDING');
   }
 }

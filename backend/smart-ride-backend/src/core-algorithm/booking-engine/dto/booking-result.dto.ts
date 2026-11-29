@@ -66,6 +66,8 @@ export interface CancelBookingResultDto {
   status: 'CANCELLED';
   refundPercent: number;
   refundAmount: number;
+  hasRefundRequest?: boolean;
+  refundRequestId?: number;
   cancelledAt: string;
   reoptimization?: {
     remainingBookingsCount: number;
