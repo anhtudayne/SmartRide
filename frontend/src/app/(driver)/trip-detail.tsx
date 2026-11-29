@@ -1,14 +1,12 @@
 /**
- * SmartRide — Driver Trip Detail Screen (Task 4.7: Chi tiết chuyến đi & Lộ trình 3 pha của Tài xế)
+ * SmartRide — Driver Trip Detail Screen (Chi tiết chuyến đi — Tài xế)
  *
- * Khi tài xế click vào 1 chuyến đi trong danh sách "Chuyến xe của tôi", màn hình này hiển thị:
- * - Thông tin tổng quan chuyến đi: Trạng thái (OPEN_FOR_BOOKING, PARTIALLY_BOOKED, FULL),
- *   Tiến độ lấp đầy ghế, Doanh thu thực tế / dự kiến, Phương tiện, Chế độ tối ưu & 100% AUTO_ACCEPT.
- * - Lộ trình 3 pha chi tiết (RouteStop[] theo đúng thứ tự tối ưu Seat-weighted Held-Karp từ Backend):
- *   + Pha 1 (PICKUP_ZONE): Điểm xuất phát S -> Các điểm đón khách nội đô -> Điểm đón cuối G
- *   + Pha 2 (ROUTE): Chặng cao tốc G -> (Khách dọc đường J) -> H
- *   + Pha 3 (DROPOFF_ZONE): Điểm trả đầu H -> Các điểm trả khách nội đô -> Điểm đích B
- * - Thời gian dự kiến đến từng điểm dừng, thông tin hành khách và nút Gọi điện / Nhắn tin.
+ * Bố cục hiện đại, rõ ràng, không dùng thuật ngữ kỹ thuật nội bộ:
+ * - Tổng quan chuyến: Ngày giờ đến, Giờ bắt đầu, Điểm xuất phát -> Điểm đến,
+ *   Ghế đã đặt, Doanh thu dự kiến, Phương tiện & quãng đường.
+ * - Dải trạng thái chốt lịch gọn 1 dòng (loại bỏ các khung Freeze trùng lặp).
+ * - Lộ trình đón & trả khách theo thứ tự dừng thực tế kèm liên hệ nhanh hành khách.
+ * - Danh sách hành khách đã đặt chỗ trên chuyến.
  */
 
 import React, { useState, useCallback } from 'react';
@@ -32,9 +30,8 @@ import {
   Car,
   Phone,
   ChatCircle,
-  CheckCircle,
+  CurrencyCircleDollar,
   NavigationArrow,
-  Sparkle,
   ShieldCheck,
   LockKey,
   FlagBanner,
@@ -64,22 +61,40 @@ function formatStopTime(isoStr?: string | null): string {
   return `${hh}:${mm}`;
 }
 
-function getRawStatusBadgeInfo(rawStatus: string) {
+function formatCleanDateTime(isoStr?: string | null, preformatted?: string | null): string {
+  if (isoStr) {
+    const d = new Date(isoStr);
+    if (!isNaN(d.getTime())) {
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mo = String(d.getMonth() + 1).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      return `${hh}:${mm} · ${dd}/${mo}/${yyyy}`;
+    }
+  }
+  if (preformatted && preformatted !== '--:--') {
+    return preformatted.replace(' • ', ' · ');
+  }
+  return '—';
+}
+
+function getStatusBadgeInfo(rawStatus: string) {
   switch (rawStatus) {
     case 'FULL':
-      return { label: 'FULL • Đã kín ghế', bg: '#DBEAFE', text: '#1D4ED8' };
+      return { label: 'Đã kín ghế', bg: '#DBEAFE', text: '#1D4ED8' };
     case 'PARTIALLY_BOOKED':
-      return { label: 'PARTIALLY_BOOKED • Đã có khách', bg: '#E6F9F2', text: '#008055' };
+      return { label: 'Đã có khách', bg: '#FEF3C7', text: '#B45309' };
     case 'IN_PROGRESS':
-      return { label: 'IN_PROGRESS • Đang chạy', bg: '#FEF3C7', text: '#B45309' };
+      return { label: 'Đang chạy', bg: '#DBEAFE', text: '#1D4ED8' };
     case 'COMPLETED':
-      return { label: 'COMPLETED • Đã hoàn thành', bg: '#F3F4F6', text: '#374151' };
+      return { label: 'Hoàn thành', bg: '#F3F4F6', text: '#374151' };
     case 'CANCELLED':
-      return { label: 'CANCELLED • Đã huỷ', bg: '#FEE2E2', text: '#DC2626' };
+      return { label: 'Đã huỷ', bg: '#FEE2E2', text: '#DC2626' };
     case 'OPEN_FOR_BOOKING':
     case 'PUBLISHED':
     default:
-      return { label: 'OPEN_FOR_BOOKING • Đang mở nhận khách', bg: '#ECFDF5', text: '#059669' };
+      return { label: 'Đang mở đặt chỗ', bg: '#ECFDF5', text: '#059669' };
   }
 }
 
@@ -94,6 +109,13 @@ export default function DriverTripDetailScreen() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isFreezing, setIsFreezing] = useState<boolean>(false);
   const [isStartingTrip, setIsStartingTrip] = useState<boolean>(false);
+
+  const [chatPassenger, setChatPassenger] = useState<{
+    bookingId?: number;
+    name?: string;
+    phone?: string;
+  } | null>(null);
+  const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
 
   const loadDetail = useCallback(
     async (silent = false) => {
@@ -138,13 +160,6 @@ export default function DriverTripDetailScreen() {
     });
   };
 
-  const [chatPassenger, setChatPassenger] = useState<{
-    bookingId?: number;
-    name?: string;
-    phone?: string;
-  } | null>(null);
-  const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
-
   const handleChatPassenger = (
     name?: string,
     bookingId?: number,
@@ -158,7 +173,7 @@ export default function DriverTripDetailScreen() {
       Toast.show({
         type: 'info',
         text1: `Nhắn tin cho ${name || 'Hành khách'}`,
-        text2: 'Hệ thống đã gửi thông báo nhắc hành khách chuẩn bị tại điểm đón',
+        text2: 'Không tìm thấy mã đặt chỗ để mở khung chat.',
       });
     }
   };
@@ -172,8 +187,8 @@ export default function DriverTripDetailScreen() {
       setTrip((prev) => (prev ? { ...prev, isFrozen: true } : prev));
       Toast.show({
         type: 'success',
-        text1: 'Đã chốt lịch cam kết (Freeze)!',
-        text2: 'Đã khóa lộ trình & gửi thông báo In-App khung giờ đón (±10 phút) cho hành khách.',
+        text1: 'Đã chốt lịch chuyến đi!',
+        text2: 'Đã khoá lịch trình và gửi giờ đón cụ thể đến hành khách.',
       });
       await loadDetail(true);
     } catch (err: any) {
@@ -191,7 +206,7 @@ export default function DriverTripDetailScreen() {
     return (
       <View style={[styles.centerScreen, { paddingTop: insets.top }]}>
         <ActivityIndicator size="large" color={BRAND_COLOR} />
-        <Text style={styles.loadingText}>Đang tải lộ trình 3 pha của chuyến đi...</Text>
+        <Text style={styles.loadingText}>Đang tải thông tin chuyến đi...</Text>
       </View>
     );
   }
@@ -207,24 +222,39 @@ export default function DriverTripDetailScreen() {
     );
   }
 
-  const statusBadge = getRawStatusBadgeInfo(trip.rawStatus);
+  const statusBadge = getStatusBadgeInfo(trip.rawStatus);
   const fillPercent =
     trip.totalSeats > 0 ? Math.min(100, Math.round((trip.bookedSeats / trip.totalSeats) * 100)) : 0;
+  const hasConfirmedStart =
+    trip.isFrozen || trip.status === 'IN_PROGRESS' || trip.status === 'COMPLETED';
+  const startDisplay = hasConfirmedStart
+    ? formatCleanDateTime(trip.departureTimeIso, trip.departureTime)
+    : 'Chờ chốt lịch';
+  const arrivalDisplay = formatCleanDateTime(
+    trip.targetArrivalTimeIso || trip.estimatedArrivalIso,
+    trip.targetArrivalTime || trip.estimatedArrival,
+  );
+  const isFinished = trip.status === 'COMPLETED' || trip.status === 'CANCELLED';
 
-  // Phân nhóm các điểm dừng theo 3 pha (vẫn giữ nguyên thứ tự stopOrder liên tục từ Backend)
+  // Nhóm điểm dừng theo khu vực đón -> dọc tuyến -> trả khách
   const phase1Stops = trip.routeStops.filter((s) => s.phase === 'PICKUP_ZONE');
   const phase2Stops = trip.routeStops.filter((s) => s.phase === 'ROUTE');
   const phase3Stops = trip.routeStops.filter((s) => s.phase === 'DROPOFF_ZONE');
 
-  const renderStopRow = (stop: DriverRouteStop, isLastInGroup: boolean) => {
+  const renderStopRow = (stop: DriverRouteStop, isLastInTimeline: boolean) => {
     const isOrigin = stop.stopType === 'ORIGIN';
     const isDest = stop.stopType === 'DESTINATION';
     const isPickup = stop.stopType === 'PICKUP';
     const isDropoff = stop.stopType === 'DROPOFF';
-    const timeStr =
-      isDest && (trip as any).targetArrivalTime
-        ? formatStopTime((trip as any).targetArrivalTime)
-        : formatStopTime(stop.plannedArrival || stop.estimatedArrival);
+
+    const timeStr = isDest
+      ? formatStopTime(
+          trip.targetArrivalTimeIso ||
+            trip.estimatedArrivalIso ||
+            stop.plannedArrival ||
+            stop.estimatedArrival,
+        )
+      : formatStopTime(stop.plannedArrival || stop.estimatedArrival);
 
     const dotColor = isOrigin
       ? '#059669'
@@ -234,55 +264,42 @@ export default function DriverTripDetailScreen() {
       ? '#0284C7'
       : isPickup
       ? BRAND_COLOR
-      : '#F97316';
+      : '#EA580C';
+
+    const roleLabel = isOrigin
+      ? 'Điểm xuất phát'
+      : isDest
+      ? 'Điểm đến'
+      : stop.phase === 'ROUTE'
+      ? isPickup
+        ? 'Đón dọc tuyến'
+        : 'Trả dọc tuyến'
+      : isPickup
+      ? 'Đón khách'
+      : 'Trả khách';
 
     return (
       <View key={stop.id} style={styles.stopItemRow}>
-        {/* Cột trái: Thứ tự Stop & Đường nối */}
+        {/* Cột trái: Số thứ tự & Đường nối */}
         <View style={styles.stopTimelineCol}>
           <View style={[styles.stopOrderBadge, { backgroundColor: dotColor }]}>
             <Text style={styles.stopOrderText}>{stop.stopOrder}</Text>
           </View>
-          {!isLastInGroup && <View style={styles.stopConnectorLine} />}
+          {!isLastInTimeline && <View style={styles.stopConnectorLine} />}
         </View>
 
-        {/* Cột phải: Nội dung chi tiết điểm dừng */}
+        {/* Cột phải: Thẻ thông tin điểm dừng gọn gàng */}
         <View style={styles.stopContentCard}>
           <View style={styles.stopHeaderLine}>
-            <View style={styles.stopRoleBadgeRow}>
-              <Text style={[styles.stopRoleTag, { color: dotColor }]}>
-                {isOrigin
-                  ? 'ĐIỂM XUẤT PHÁT (S)'
-                  : isDest
-                  ? 'ĐIỂM ĐÍCH CUỐI (B)'
-                  : stop.phase === 'ROUTE'
-                  ? `DỌC ĐƯỜNG CAO TỐC (J) • ${isPickup ? 'ĐÓN' : 'TRẢ'}`
-                  : isPickup
-                  ? 'ĐÓN KHÁCH TẬN NƠI'
-                  : 'TRẢ KHÁCH TẬN NƠI'}
-              </Text>
-
-              {stop.isLastPickupG && (
-                <View style={styles.milestoneGTag}>
-                  <Text style={styles.milestoneGText}>Mốc G (Đón cuối Pha 1)</Text>
-                </View>
-              )}
-              {stop.isFirstDropoffH && (
-                <View style={styles.milestoneHTag}>
-                  <Text style={styles.milestoneHText}>Mốc H (Trả đầu Pha 3)</Text>
-                </View>
-              )}
-            </View>
-
+            <Text style={[styles.stopRoleTag, { color: dotColor }]}>{roleLabel}</Text>
             <View style={styles.stopEtaPill}>
-              <Clock size={12} color={Colors.neutral[700]} weight="bold" />
+              <Clock size={11} color={Colors.neutral[600]} weight="bold" />
               <Text style={styles.stopEtaText}>{timeStr}</Text>
             </View>
           </View>
 
           <Text style={styles.stopAddressText}>{stop.address}</Text>
 
-          {/* Thông tin hành khách tại điểm dừng (nếu là PICKUP / DROPOFF) */}
           {(isPickup || isDropoff) && (
             <View style={styles.stopPassengerBox}>
               <View style={styles.stopPassengerAvatar}>
@@ -291,12 +308,11 @@ export default function DriverTripDetailScreen() {
                 </Text>
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={styles.stopPassengerName}>
+                <Text style={styles.stopPassengerName} numberOfLines={1}>
                   {stop.passengerName || `Hành khách #${stop.bookingId || stop.stopOrder}`}
                 </Text>
                 <Text style={styles.stopPassengerMeta}>
-                  {stop.passengerCount || 1} ghế •{' '}
-                  {isPickup ? 'Đón khách lên xe' : 'Trả khách xuống xe'}
+                  {stop.passengerCount || 1} ghế · {isPickup ? 'Lên xe' : 'Xuống xe'}
                 </Text>
               </View>
 
@@ -304,6 +320,7 @@ export default function DriverTripDetailScreen() {
                 <Pressable
                   onPress={() => handleCallPassenger(stop.passengerName, stop.passengerPhone)}
                   style={styles.stopCallBtn}
+                  hitSlop={4}
                 >
                   <Phone size={15} color={BRAND_COLOR} weight="fill" />
                 </Pressable>
@@ -316,6 +333,7 @@ export default function DriverTripDetailScreen() {
                     )
                   }
                   style={styles.stopChatBtn}
+                  hitSlop={4}
                 >
                   <ChatCircle size={15} color="#0284C7" weight="fill" />
                 </Pressable>
@@ -329,7 +347,7 @@ export default function DriverTripDetailScreen() {
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
-      {/* Header */}
+      {/* ── Header gọn sạch ── */}
       <View style={styles.header}>
         <Pressable
           onPress={() => {
@@ -340,11 +358,14 @@ export default function DriverTripDetailScreen() {
         >
           <ArrowLeft size={20} color={Colors.neutral[900]} weight="bold" />
         </Pressable>
-        <View style={{ flex: 1, alignItems: 'center' }}>
-          <Text style={styles.headerTitle}>Chi tiết chuyến đi #{trip.id}</Text>
-          <Text style={styles.headerSubtitle}>Lộ trình 3 pha tối ưu (Held-Karp)</Text>
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          Chuyến đi #{trip.id}
+        </Text>
+        <View style={[styles.headerStatusPill, { backgroundColor: statusBadge.bg }]}>
+          <Text style={[styles.headerStatusText, { color: statusBadge.text }]}>
+            {statusBadge.label}
+          </Text>
         </View>
-        <View style={{ width: 38 }} />
       </View>
 
       <ScrollView
@@ -359,83 +380,59 @@ export default function DriverTripDetailScreen() {
           />
         }
       >
-        {/* ─── 1. Thẻ thông tin tổng quan chuyến đi ─── */}
+        {/* ─── 1. Thẻ tổng quan chuyến đi ─── */}
         <View style={styles.summaryCard}>
-          <View style={styles.summaryTopRow}>
-            <View style={[styles.rawStatusBadge, { backgroundColor: statusBadge.bg }]}>
-              <Text style={[styles.rawStatusText, { color: statusBadge.text }]}>
-                {statusBadge.label}
+          {/* Thời gian 2 cột cân đối */}
+          <View style={styles.timeGrid}>
+            <View style={styles.timeBox}>
+              <View style={styles.timeBoxHeader}>
+                <FlagBanner size={13} color={BRAND_COLOR} weight="fill" />
+                <Text style={styles.timeBoxLabel}>Ngày giờ đến</Text>
+              </View>
+              <Text style={styles.timeBoxValuePrimary}>{arrivalDisplay}</Text>
+            </View>
+
+            <View style={styles.timeBoxDivider} />
+
+            <View style={styles.timeBox}>
+              <View style={styles.timeBoxHeader}>
+                <Clock size={13} color={Colors.neutral[500]} weight="bold" />
+                <Text style={styles.timeBoxLabel}>Giờ bắt đầu</Text>
+              </View>
+              <Text
+                style={
+                  hasConfirmedStart ? styles.timeBoxValue : styles.timeBoxValuePending
+                }
+              >
+                {startDisplay}
               </Text>
             </View>
-
-            <View style={styles.autoAcceptBadge}>
-              <Sparkle size={12} color="#008055" weight="fill" />
-              <Text style={styles.autoAcceptText}>100% AUTO_ACCEPT</Text>
-            </View>
           </View>
 
-          <View style={styles.timeAndVehicleRow}>
-            <View style={styles.timePill}>
-              <Clock size={15} color={BRAND_COLOR} weight="bold" />
-              <Text style={styles.timePillText}>Xuất bến tính toán: {trip.departureTime}</Text>
-            </View>
-            {(trip.targetArrivalTime || trip.estimatedArrival) && (
-              <View style={[styles.timePill, styles.targetArrivalPill]}>
-                <FlagBanner size={15} color="#0369A1" weight="bold" />
-                <Text style={[styles.timePillText, { color: '#0369A1' }]}>
-                  Giờ đến cam kết: {trip.targetArrivalTime || trip.estimatedArrival}
-                </Text>
-              </View>
-            )}
-            {trip.isFrozen ? (
-              <Pressable
-                onPress={handleFreezeTrip}
-                disabled={isFreezing}
-                style={styles.frozenBadge}
-              >
-                <LockKey size={13} color="#065F46" weight="fill" />
-                <Text style={[styles.frozenBadgeText, { color: '#065F46' }]}>
-                  {isFreezing ? 'Đang chốt lại...' : '🔒 Đã chốt lịch (Bấm để test chốt lại)'}
-                </Text>
-              </Pressable>
-            ) : (
-              <Pressable
-                onPress={handleFreezeTrip}
-                disabled={isFreezing}
-                style={styles.freezeTriggerBtn}
-              >
-                <LockKey size={13} color="#B45309" weight="bold" />
-                <Text style={styles.freezeTriggerBtnText}>
-                  {isFreezing ? 'Đang chốt lịch...' : 'Chốt lịch trước 24h (Freeze)'}
-                </Text>
-              </Pressable>
-            )}
-          </View>
-
-          {/* Điểm đi S -> Điểm đến B */}
+          {/* Điểm xuất phát -> Điểm đến */}
           <View style={styles.originDestBox}>
-            <View style={styles.odRow}>
+            <View style={styles.odTimelineCol}>
               <View style={[styles.odDot, { backgroundColor: BRAND_COLOR }]} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.odLabel}>Điểm xuất phát (S)</Text>
+              <View style={styles.odLine} />
+              <View style={[styles.odDot, { backgroundColor: Colors.error.main }]} />
+            </View>
+            <View style={styles.odAddrCol}>
+              <View style={styles.odItem}>
+                <Text style={styles.odLabel}>Điểm xuất phát</Text>
                 <Text style={styles.odValue}>{trip.origin}</Text>
               </View>
-            </View>
-            <View style={styles.odLine} />
-            <View style={styles.odRow}>
-              <View style={[styles.odDot, { backgroundColor: Colors.error.main }]} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.odLabel}>Điểm đích (B)</Text>
+              <View style={styles.odItem}>
+                <Text style={styles.odLabel}>Điểm đến</Text>
                 <Text style={styles.odValue}>{trip.destination}</Text>
               </View>
             </View>
           </View>
 
-          {/* Tiến độ lấp đầy ghế & Doanh thu */}
+          {/* Tiến độ lấp đầy ghế & Doanh thu dự kiến */}
           <View style={styles.metricsGrid}>
             <View style={styles.metricBox}>
               <View style={styles.metricHeader}>
-                <Users size={15} color={BRAND_COLOR} weight="fill" />
+                <Users size={14} color={BRAND_COLOR} weight="fill" />
                 <Text style={styles.metricLabel}>Ghế đã đặt</Text>
               </View>
               <Text style={styles.metricValue}>
@@ -448,290 +445,304 @@ export default function DriverTripDetailScreen() {
 
             <View style={styles.metricBox}>
               <View style={styles.metricHeader}>
-                <CheckCircle size={15} color="#059669" weight="fill" />
+                <CurrencyCircleDollar size={14} color={BRAND_COLOR} weight="fill" />
                 <Text style={styles.metricLabel}>Doanh thu dự kiến</Text>
               </View>
               <Text style={[styles.metricValue, { color: BRAND_COLOR }]}>
-                {trip.estimatedEarnings.toLocaleString('vi-VN')} đ
+                {trip.estimatedEarnings.toLocaleString('vi-VN')}đ
               </Text>
               <Text style={styles.metricSub}>
-                Giá vé: {trip.pricePerSeat.toLocaleString('vi-VN')} đ/ghế
+                {trip.pricePerSeat.toLocaleString('vi-VN')}đ/ghế
               </Text>
             </View>
           </View>
 
-          {/* Thông tin phương tiện & cấu hình */}
+          {/* Phương tiện & Cự ly */}
           <View style={styles.vehicleFooterRow}>
-            <Car size={16} color={Colors.neutral[600]} weight="duotone" />
-            <Text style={styles.vehicleFooterText}>
-              {trip.vehicleLabel || 'Xe 7 chỗ đã xác minh'} • Cự ly {trip.distance} (~
-              {trip.estimatedDuration})
+            <Car size={15} color={Colors.neutral[600]} weight="duotone" />
+            <Text style={styles.vehicleFooterText} numberOfLines={1}>
+              {trip.vehicleLabel || 'Xe đã xác minh'} · {trip.distance} (~{trip.estimatedDuration})
             </Text>
           </View>
         </View>
 
-        {/* ─── BANNER FREEZE / CHỐT LỊCH TRÌNH TRƯỚC 24H ─── */}
-        <View style={trip.isFrozen ? styles.freezeCardFrozen : styles.freezeCardUnfrozen}>
-          <View style={styles.freezeCardHeader}>
-            <View style={trip.isFrozen ? styles.freezeIconFrozen : styles.freezeIconUnfrozen}>
-              <LockKey size={22} color={trip.isFrozen ? '#065F46' : '#B45309'} weight="fill" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={trip.isFrozen ? styles.freezeTitleFrozen : styles.freezeTitleUnfrozen}>
-                {trip.isFrozen ? 'Chuyến đi ĐÃ CHỐT LỊCH TRÌNH (Frozen)' : 'Chưa chốt lịch (Tự động chốt lúc T_0 - 24h)'}
-              </Text>
-              <Text style={styles.freezeDesc}>
-                {trip.isFrozen
-                  ? 'Lộ trình và thời gian đón/trả đã khóa cứng. Hệ thống đã gửi thông báo In-App giờ đón cụ thể đến hành khách.'
-                  : 'Hệ thống tự động chốt trước 24h. Bạn có thể bấm "Chốt chuyến ngay" để kiểm tra tức thì mà không cần đợi.'}
-              </Text>
-            </View>
-          </View>
-
-          {!trip.isFrozen && (
-            <Pressable
-              onPress={handleFreezeTrip}
-              disabled={isFreezing}
-              style={[styles.freezeMainBtn, isFreezing && { opacity: 0.7 }]}
+        {/* ─── Dải trạng thái chốt lịch gọn 1 dòng ─── */}
+        {!isFinished && (
+          <View
+            style={
+              trip.isFrozen ? styles.statusStripFrozen : styles.statusStripPending
+            }
+          >
+            {trip.isFrozen ? (
+              <ShieldCheck size={17} color="#059669" weight="fill" />
+            ) : (
+              <LockKey size={17} color="#B45309" weight="fill" />
+            )}
+            <Text
+              style={
+                trip.isFrozen
+                  ? styles.statusStripTextFrozen
+                  : styles.statusStripTextPending
+              }
             >
-              <LockKey size={16} color="#FFFFFF" weight="bold" />
-              <Text style={styles.freezeMainBtnText}>
-                {isFreezing ? 'Đang thực thi chốt chuyến...' : '🔒 Chốt chuyến ngay (Freeze Trip Now)'}
-              </Text>
-            </Pressable>
-          )}
-        </View>
+              {trip.isFrozen
+                ? 'Đã chốt lịch trình · Giờ đón cụ thể đã gửi đến hành khách.'
+                : 'Chưa chốt lịch · Tự động chốt trước 24h hoặc bấm "Chốt chuyến" bên dưới.'}
+            </Text>
+          </View>
+        )}
 
-        {/* ─── 2. Lộ trình 3 Pha chi tiết (S -> Pha 1 -> G -> J -> H -> Pha 3 -> B) ─── */}
+        {/* ─── 2. Lộ trình đón & trả khách ─── */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionHeaderRow}>
             <View style={styles.sectionTitleWrap}>
-              <NavigationArrow size={20} color={BRAND_COLOR} weight="duotone" />
-              <Text style={styles.sectionTitle}>Lộ trình 3 pha chi tiết</Text>
+              <NavigationArrow size={18} color={BRAND_COLOR} weight="fill" />
+              <Text style={styles.sectionTitle}>Lộ trình đón & trả</Text>
             </View>
             <View style={styles.stopCountTag}>
               <Text style={styles.stopCountText}>{trip.routeStops.length} điểm dừng</Text>
             </View>
           </View>
 
-          <Text style={styles.sectionDesc}>
-            Thứ tự đón/trả được sắp xếp tự động bởi thuật toán{' '}
-            <Text style={{ fontFamily: FontFamily.bold, color: Colors.neutral[800] }}>
-              Seat-weighted Held-Karp
-            </Text>{' '}
-            để giảm thiểu thời gian ngồi xe cho hành khách.
-          </Text>
-
-          {/* PHA 1: VÙNG ĐÓN NỘI ĐÔ (PICKUP_ZONE) */}
-          <View style={styles.phaseBlock}>
-            <View style={[styles.phaseBanner, styles.phase1Banner]}>
-              <FlagBanner size={15} color="#008055" weight="fill" />
-              <Text style={styles.phase1BannerTitle}>
-                PHA 1 — VÙNG ĐÓN NỘI ĐÔ (S → Các điểm đón → G)
-              </Text>
-            </View>
-            {phase1Stops.map((stop, idx) =>
-              renderStopRow(stop, idx === phase1Stops.length - 1 && phase2Stops.length === 0 && phase3Stops.length === 0),
-            )}
-          </View>
-
-          {/* PHA 2: HÀNH LANG TUYẾN CHÍNH / CAO TỐC G -> (J) -> H */}
-          <View style={styles.phaseBlock}>
-            <View style={[styles.phaseBanner, styles.phase2Banner]}>
-              <NavigationArrow size={15} color="#0369A1" weight="fill" />
-              <Text style={styles.phase2BannerTitle}>
-                PHA 2 — HÀNH LANG CAO TỐC (G → Khách dọc đường J → H)
-              </Text>
-            </View>
-            {phase2Stops.length > 0 ? (
-              phase2Stops.map((stop, idx) =>
-                renderStopRow(stop, idx === phase2Stops.length - 1 && phase3Stops.length === 0),
-              )
-            ) : (
-              <View style={styles.directHighwayCard}>
-                <ShieldCheck size={18} color="#0284C7" weight="fill" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.directHighwayTitle}>
-                    Di chuyển thẳng từ Mốc G → Mốc H ({trip.distance})
-                  </Text>
-                  <Text style={styles.directHighwaySub}>
-                    Không có điểm dừng rẽ nhánh dọc đường cao tốc • Tối ưu tốc độ hành trình
-                  </Text>
-                </View>
+          {/* Khu vực đón khách */}
+          {phase1Stops.length > 0 && (
+            <View style={styles.phaseBlock}>
+              <View style={styles.phaseHeaderRow}>
+                <View style={[styles.phaseDot, { backgroundColor: BRAND_COLOR }]} />
+                <Text style={styles.phaseLabel}>Khu vực đón khách</Text>
               </View>
-            )}
-          </View>
-
-          {/* PHA 3: VÙNG TRẢ ĐIỂM ĐẾN (DROPOFF_ZONE) */}
-          <View style={styles.phaseBlock}>
-            <View style={[styles.phaseBanner, styles.phase3Banner]}>
-              <FlagBanner size={15} color="#C2410C" weight="fill" />
-              <Text style={styles.phase3BannerTitle}>
-                PHA 3 — VÙNG TRẢ ĐIỂM ĐẾN (H → Các điểm trả → B)
-              </Text>
+              {phase1Stops.map((stop, idx) =>
+                renderStopRow(
+                  stop,
+                  idx === phase1Stops.length - 1 &&
+                    phase2Stops.length === 0 &&
+                    phase3Stops.length === 0,
+                ),
+              )}
             </View>
-            {phase3Stops.map((stop, idx) =>
-              renderStopRow(stop, idx === phase3Stops.length - 1),
-            )}
-          </View>
+          )}
+
+          {/* Dọc tuyến chính */}
+          {phase2Stops.length > 0 ? (
+            <View style={styles.phaseBlock}>
+              <View style={styles.phaseHeaderRow}>
+                <View style={[styles.phaseDot, { backgroundColor: '#0284C7' }]} />
+                <Text style={styles.phaseLabel}>Dọc tuyến chính</Text>
+              </View>
+              {phase2Stops.map((stop, idx) =>
+                renderStopRow(stop, idx === phase2Stops.length - 1 && phase3Stops.length === 0),
+              )}
+            </View>
+          ) : (
+            phase1Stops.length > 0 &&
+            phase3Stops.length > 0 && (
+              <View style={styles.mainRoutePill}>
+                <NavigationArrow size={13} color="#0284C7" weight="fill" />
+                <Text style={styles.mainRoutePillText}>
+                  Chặng chính · {trip.distance} (~{trip.estimatedDuration})
+                </Text>
+              </View>
+            )
+          )}
+
+          {/* Khu vực trả khách */}
+          {phase3Stops.length > 0 && (
+            <View style={[styles.phaseBlock, { marginBottom: 0 }]}>
+              <View style={styles.phaseHeaderRow}>
+                <View style={[styles.phaseDot, { backgroundColor: '#EA580C' }]} />
+                <Text style={styles.phaseLabel}>Khu vực trả khách</Text>
+              </View>
+              {phase3Stops.map((stop, idx) =>
+                renderStopRow(stop, idx === phase3Stops.length - 1),
+              )}
+            </View>
+          )}
         </View>
 
-        {/* ─── 3. Danh sách hành khách đã xác nhận trên chuyến ─── */}
+        {/* ─── 3. Hành khách trên chuyến ─── */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionHeaderRow}>
             <View style={styles.sectionTitleWrap}>
-              <Users size={20} color={BRAND_COLOR} weight="duotone" />
+              <Users size={18} color={BRAND_COLOR} weight="fill" />
               <Text style={styles.sectionTitle}>
-                Hành khách trên chuyến ({trip.passengers.length})
+                Hành khách ({trip.passengers.length})
               </Text>
             </View>
+            <Text style={styles.seatsSummaryCaption}>
+              Còn trống {trip.availableSeats} ghế
+            </Text>
           </View>
 
           {trip.passengers.length === 0 ? (
             <View style={styles.emptyPassengersBox}>
               <Text style={styles.emptyPassengersText}>
-                Chuyến xe đang mở nhận đặt chỗ tự động (AUTO_ACCEPT). Khi có khách đặt vé, hệ thống sẽ tự động chèn điểm dừng tối ưu vào lộ trình 3 pha phía trên.
+                Chưa có hành khách đặt chỗ. Các điểm đón/trả sẽ tự động cập nhật khi có khách đặt vé.
               </Text>
             </View>
           ) : (
-            trip.passengers.map((p) => (
-              <View key={p.id} style={styles.passengerCard}>
-                <View style={styles.passengerHeader}>
-                  <View style={styles.passengerAvatarCircle}>
-                    <Text style={styles.passengerAvatarLetter}>
-                      {p.name.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <View style={styles.passengerNameLine}>
-                      <Text style={styles.passengerFullName}>{p.name}</Text>
-                      <View style={styles.confirmedTag}>
-                        <Text style={styles.confirmedTagText}>Đã xác nhận • {p.seats} ghế</Text>
+            <View style={styles.passengersList}>
+              {trip.passengers.map((p) => {
+                const pickupTimeLabel =
+                  p.pickupWindowStart && p.pickupWindowEnd
+                    ? `${formatStopTime(p.pickupWindowStart)}–${formatStopTime(p.pickupWindowEnd)}`
+                    : formatStopTime(p.promisedPickupTime || p.estimatedPickupTime);
+
+                return (
+                  <View key={p.id} style={styles.passengerCard}>
+                    <View style={styles.passengerHeader}>
+                      <View style={styles.passengerAvatarCircle}>
+                        <Text style={styles.passengerAvatarLetter}>
+                          {p.name.charAt(0).toUpperCase()}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.passengerNameLine}>
+                          <Text style={styles.passengerFullName} numberOfLines={1}>
+                            {p.name}
+                          </Text>
+                          <View style={styles.seatCountTag}>
+                            <Text style={styles.seatCountTagText}>{p.seats} ghế</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.passengerPhoneText}>{p.phone}</Text>
+                      </View>
+                      <View style={styles.stopContactBtns}>
+                        <Pressable
+                          onPress={() => handleCallPassenger(p.name, p.phone)}
+                          style={styles.stopCallBtn}
+                          hitSlop={4}
+                        >
+                          <Phone size={15} color={BRAND_COLOR} weight="fill" />
+                        </Pressable>
+                        <Pressable
+                          onPress={() =>
+                            handleChatPassenger(p.name, Number(p.id), p.phone)
+                          }
+                          style={styles.stopChatBtn}
+                          hitSlop={4}
+                        >
+                          <ChatCircle size={15} color="#0284C7" weight="fill" />
+                        </Pressable>
                       </View>
                     </View>
-                    <Text style={styles.passengerPhoneText}>SĐT: {p.phone}</Text>
-                  </View>
-                  <View style={styles.stopContactBtns}>
-                    <Pressable
-                      onPress={() => handleCallPassenger(p.name, p.phone)}
-                      style={styles.stopCallBtn}
-                    >
-                      <Phone size={16} color={BRAND_COLOR} weight="fill" />
-                    </Pressable>
-                    <Pressable
-                      onPress={() => handleChatPassenger(p.name)}
-                      style={styles.stopChatBtn}
-                    >
-                      <ChatCircle size={16} color="#0284C7" weight="fill" />
-                    </Pressable>
-                  </View>
-                </View>
 
-                <View style={styles.passengerRouteMini}>
-                  <Text style={styles.passengerRouteItem} numberOfLines={1}>
-                    🟢 Đón (
-                    {p.pickupWindowStart && p.pickupWindowEnd
-                      ? `${formatStopTime(p.pickupWindowStart)} - ${formatStopTime(p.pickupWindowEnd)} • Dự kiến ${formatStopTime(p.promisedPickupTime || p.estimatedPickupTime)}`
-                      : formatStopTime(p.promisedPickupTime || p.estimatedPickupTime)}
-                    ): {p.pickupLocation}
-                  </Text>
-                  {p.dropoffLocation && (
-                    <Text style={styles.passengerRouteItem} numberOfLines={1}>
-                      🔴 Trả ({formatStopTime(p.estimatedDropoffTime)}): {p.dropoffLocation}
-                    </Text>
-                  )}
-                </View>
-              </View>
-            ))
+                    <View style={styles.passengerRouteMini}>
+                      <View style={styles.passengerStopRow}>
+                        <View style={[styles.miniDot, { backgroundColor: BRAND_COLOR }]} />
+                        <Text style={styles.passengerRouteItem} numberOfLines={1}>
+                          Đón ({pickupTimeLabel}): {p.pickupLocation}
+                        </Text>
+                      </View>
+                      {p.dropoffLocation && (
+                        <View style={styles.passengerStopRow}>
+                          <View
+                            style={[styles.miniDot, { backgroundColor: Colors.error.main }]}
+                          />
+                          <Text style={styles.passengerRouteItem} numberOfLines={1}>
+                            Trả ({formatStopTime(p.estimatedDropoffTime)}): {p.dropoffLocation}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
           )}
         </View>
 
-        <View style={{ height: 110 + insets.bottom }} />
+        <View style={{ height: isFinished ? 40 : 100 + insets.bottom }} />
       </ScrollView>
 
-      {/* Bottom Action Bar */}
-      <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
-        <View style={styles.bottomBarRow}>
-          {!trip.isFrozen && (
+      {/* ── Bottom Action Bar ── */}
+      {!isFinished && (
+        <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+          <View style={styles.bottomBarRow}>
+            {!trip.isFrozen && trip.status === 'SCHEDULED' && (
+              <Pressable
+                onPress={handleFreezeTrip}
+                disabled={isFreezing}
+                style={[styles.freezeBottomBtn, isFreezing && { opacity: 0.65 }]}
+              >
+                <LockKey size={16} color="#92400E" weight="bold" />
+                <Text style={styles.freezeBottomBtnText}>
+                  {isFreezing ? 'Đang chốt...' : 'Chốt chuyến'}
+                </Text>
+              </Pressable>
+            )}
+
             <Pressable
-              onPress={handleFreezeTrip}
-              disabled={isFreezing}
-              style={[styles.freezeBottomBtn, isFreezing && { opacity: 0.7 }]}
-            >
-              <LockKey size={17} color="#92400E" weight="bold" />
-              <Text style={styles.freezeBottomBtnText}>
-                {isFreezing ? 'Đang chốt...' : 'Chốt lịch (Freeze)'}
-              </Text>
-            </Pressable>
-          )}
+              disabled={isStartingTrip}
+              onPress={async () => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-          <Pressable
-            disabled={isStartingTrip}
-            onPress={async () => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-
-              // Nếu chuyến chưa IN_PROGRESS, kích hoạt API bắt đầu chuyến và cập nhật CSDL
-              if (trip.status !== 'IN_PROGRESS' && trip.status !== 'COMPLETED') {
-                try {
-                  setIsStartingTrip(true);
-                  let startLat: number | undefined;
-                  let startLng: number | undefined;
+                if (trip.status !== 'IN_PROGRESS' && trip.status !== 'COMPLETED') {
                   try {
-                    const { status } = await Location.getForegroundPermissionsAsync();
-                    if (status === 'granted') {
-                      const pos = await Location.getCurrentPositionAsync({
-                        accuracy: Location.Accuracy.Balanced,
-                      });
-                      startLat = pos.coords.latitude;
-                      startLng = pos.coords.longitude;
+                    setIsStartingTrip(true);
+                    let startLat: number | undefined;
+                    let startLng: number | undefined;
+                    try {
+                      const { status } = await Location.getForegroundPermissionsAsync();
+                      if (status === 'granted') {
+                        const pos = await Location.getCurrentPositionAsync({
+                          accuracy: Location.Accuracy.Balanced,
+                        });
+                        startLat = pos.coords.latitude;
+                        startLng = pos.coords.longitude;
+                      }
+                    } catch {
+                      // ignore location error
                     }
-                  } catch {
-                    // ignore location error
+
+                    await startDriverTrip(trip.id, {
+                      lat: startLat,
+                      lng: startLng,
+                      bypassChecks: true,
+                    });
+
+                    Toast.show({
+                      type: 'success',
+                      text1: 'Chuyến đi đã bắt đầu!',
+                      text2: 'Đã thông báo khởi hành đến hành khách.',
+                    });
+                  } catch (err: any) {
+                    console.warn('startDriverTrip error in trip-detail:', err?.message);
+                  } finally {
+                    setIsStartingTrip(false);
                   }
-
-                  await startDriverTrip(trip.id, {
-                    lat: startLat,
-                    lng: startLng,
-                    bypassChecks: true,
-                  });
-
-                  Toast.show({
-                    type: 'success',
-                    text1: 'Chuyến đi đã bắt đầu!',
-                    text2: 'Đã xuất bến thành công & gửi thông báo cho Hành khách.',
-                  });
-                } catch (err: any) {
-                  console.warn('startDriverTrip error in trip-detail:', err?.message);
-                } finally {
-                  setIsStartingTrip(false);
                 }
-              }
 
-              router.push({
-                pathname: '/(driver)/active-trip' as any,
-                params: { tripId: trip.id },
-              });
-            }}
-            style={[styles.startTripBtn, !trip.isFrozen ? { flex: 1.4 } : { flex: 1 }]}
-          >
-            <LinearGradient
-              colors={['#00B37D', '#007A55']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.startTripGradient}
+                router.push({
+                  pathname: '/(driver)/active-trip' as any,
+                  params: { tripId: trip.id },
+                });
+              }}
+              style={[
+                styles.startTripBtn,
+                !trip.isFrozen && trip.status === 'SCHEDULED'
+                  ? { flex: 1.45 }
+                  : { flex: 1 },
+              ]}
             >
-              <NavigationArrow size={18} color="#FFFFFF" weight="fill" />
-              <Text style={styles.startTripBtnText}>
-                {isStartingTrip
-                  ? 'Đang khởi hành...'
-                  : trip.status === 'IN_PROGRESS'
-                  ? 'Tiếp tục di chuyển'
-                  : 'Bắt đầu chuyến'}
-              </Text>
-            </LinearGradient>
-          </Pressable>
+              <LinearGradient
+                colors={['#00B37D', '#008A60']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.startTripGradient}
+              >
+                <NavigationArrow size={17} color="#FFFFFF" weight="fill" />
+                <Text style={styles.startTripBtnText}>
+                  {isStartingTrip
+                    ? 'Đang khởi hành...'
+                    : trip.status === 'IN_PROGRESS'
+                    ? 'Tiếp tục di chuyển'
+                    : 'Bắt đầu chuyến'}
+                </Text>
+              </LinearGradient>
+            </Pressable>
+          </View>
         </View>
-      </View>
+      )}
 
       {/* Quick Chat Modal với hành khách */}
       <QuickChatModal
@@ -752,14 +763,14 @@ export default function DriverTripDetailScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#F6F9F7',
+    backgroundColor: '#F8FAF9',
   },
   centerScreen: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     padding: Spacing.xl,
-    backgroundColor: '#F6F9F7',
+    backgroundColor: '#F8FAF9',
     gap: 10,
   },
   loadingText: {
@@ -782,166 +793,140 @@ const styles = StyleSheet.create({
   backFallbackText: {
     fontFamily: FontFamily.bold,
     fontSize: FontSize.bodySm,
-    color: Colors.neutral[0],
+    color: '#FFFFFF',
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-    backgroundColor: Colors.neutral[0],
+    paddingHorizontal: Spacing.base,
+    paddingVertical: 10,
+    backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderBottomColor: Colors.neutral[200],
+    borderBottomColor: '#EEF2F6',
+    gap: 10,
   },
   backBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: Colors.neutral[100],
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerTitle: {
+    flex: 1,
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.h4,
+    fontSize: FontSize.bodyLg,
     color: Colors.neutral[900],
   },
-  headerSubtitle: {
-    fontFamily: FontFamily.regular,
+  headerStatusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  headerStatusText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
+  },
+  scrollContent: {
+    padding: Spacing.base,
+    gap: 14,
+  },
+  summaryCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.lg,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 14,
+    ...Shadows.xs,
+  },
+  timeGrid: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    borderColor: '#EEF2F6',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  timeBox: {
+    flex: 1,
+    gap: 3,
+  },
+  timeBoxHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  timeBoxLabel: {
+    fontFamily: FontFamily.medium,
     fontSize: 11,
     color: Colors.neutral[500],
   },
-  scrollContent: {
-    padding: Spacing.md,
-    gap: Spacing.md,
-  },
-  summaryCard: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: 18,
-    padding: Spacing.md,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    gap: 12,
-    ...Shadows.xs,
-  },
-  summaryTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  rawStatusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-  },
-  rawStatusText: {
+  timeBoxValuePrimary: {
     fontFamily: FontFamily.bold,
-    fontSize: 11,
+    fontSize: 13.5,
+    color: BRAND_COLOR,
   },
-  autoAcceptBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#E6F9F2',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-  },
-  autoAcceptText: {
+  timeBoxValue: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: '#008055',
+    fontSize: 13.5,
+    color: Colors.neutral[900],
   },
-  timeAndVehicleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 8,
+  timeBoxValuePending: {
+    fontFamily: FontFamily.medium,
+    fontSize: 13,
+    color: Colors.neutral[500],
   },
-  timePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  timePillText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[800],
-  },
-  targetArrivalPill: {
-    backgroundColor: '#E0F2FE',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  frozenBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#D1FAE5',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  frozenBadgeText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 10,
-    color: '#065F46',
-  },
-  freezeTriggerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEF3C7',
-    borderWidth: 1,
-    borderColor: '#F59E0B',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  freezeTriggerBtnText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: '#B45309',
+  timeBoxDivider: {
+    width: 1,
+    height: 30,
+    backgroundColor: '#E2E8F0',
+    marginHorizontal: 12,
   },
   originDestBox: {
-    backgroundColor: '#F8FAF9',
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E8F0EC',
-    gap: 4,
-  },
-  odRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
+    gap: 12,
+    paddingHorizontal: 2,
+  },
+  odTimelineCol: {
+    alignItems: 'center',
+    width: 12,
+    paddingTop: 5,
+    paddingBottom: 5,
   },
   odDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    marginTop: 5,
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
   },
   odLine: {
-    width: 2,
-    height: 14,
+    width: 1.5,
+    flex: 1,
+    minHeight: 24,
     backgroundColor: Colors.neutral[300],
-    marginLeft: 4,
+    marginVertical: 4,
+  },
+  odAddrCol: {
+    flex: 1,
+    gap: 12,
+  },
+  odItem: {
+    gap: 2,
   },
   odLabel: {
     fontFamily: FontFamily.medium,
-    fontSize: 10,
+    fontSize: 11,
     color: Colors.neutral[500],
   },
   odValue: {
     fontFamily: FontFamily.semiBold,
     fontSize: FontSize.bodySm,
     color: Colors.neutral[900],
+    lineHeight: 19,
   },
   metricsGrid: {
     flexDirection: 'row',
@@ -949,11 +934,11 @@ const styles = StyleSheet.create({
   },
   metricBox: {
     flex: 1,
-    backgroundColor: Colors.neutral[50],
-    borderRadius: 12,
-    padding: 10,
+    backgroundColor: '#F8FAFC',
+    borderRadius: Radius.md,
+    padding: 11,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#EEF2F6',
     gap: 4,
   },
   metricHeader: {
@@ -963,8 +948,8 @@ const styles = StyleSheet.create({
   },
   metricLabel: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[600],
+    fontSize: 11.5,
+    color: Colors.neutral[500],
   },
   metricValue: {
     fontFamily: FontFamily.bold,
@@ -973,15 +958,15 @@ const styles = StyleSheet.create({
   },
   metricSub: {
     fontFamily: FontFamily.regular,
-    fontSize: 10,
+    fontSize: 11,
     color: Colors.neutral[500],
   },
   progressBarBg: {
-    height: 6,
+    height: 5,
     backgroundColor: Colors.neutral[200],
     borderRadius: 3,
     overflow: 'hidden',
-    marginTop: 2,
+    marginTop: 4,
   },
   progressBarFill: {
     height: '100%',
@@ -991,29 +976,66 @@ const styles = StyleSheet.create({
   vehicleFooterRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingTop: 6,
+    gap: 7,
+    paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: Colors.neutral[100],
   },
   vehicleFooterText: {
+    flex: 1,
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.caption,
+    fontSize: 12.5,
     color: Colors.neutral[600],
   },
-  sectionCard: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: 18,
-    padding: Spacing.md,
+  statusStripPending: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: '#FFFBEB',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    gap: 12,
+    borderColor: '#FDE68A',
+    borderRadius: Radius.md,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  statusStripFrozen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: Radius.md,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  statusStripTextPending: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#92400E',
+    lineHeight: 17,
+  },
+  statusStripTextFrozen: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#166534',
+    lineHeight: 17,
+  },
+  sectionCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.lg,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     ...Shadows.xs,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 14,
   },
   sectionTitleWrap: {
     flexDirection: 'row',
@@ -1032,50 +1054,54 @@ const styles = StyleSheet.create({
     borderRadius: Radius.full,
   },
   stopCountText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
     color: BRAND_COLOR,
   },
-  sectionDesc: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[600],
-    lineHeight: 18,
+  seatsSummaryCaption: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: Colors.neutral[500],
   },
   phaseBlock: {
-    gap: 8,
+    marginBottom: 12,
   },
-  phaseBanner: {
+  phaseHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 7,
+    marginBottom: 10,
+  },
+  phaseDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  phaseLabel: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: Colors.neutral[600],
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  mainRoutePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    marginBottom: 14,
+    marginLeft: 32,
   },
-  phase1Banner: {
-    backgroundColor: '#E6F9F2',
-  },
-  phase1BannerTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: '#008055',
-  },
-  phase2Banner: {
-    backgroundColor: '#E0F2FE',
-  },
-  phase2BannerTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
+  mainRoutePillText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
     color: '#0369A1',
-  },
-  phase3Banner: {
-    backgroundColor: '#FFEDD5',
-  },
-  phase3BannerTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: '#C2410C',
   },
   stopItemRow: {
     flexDirection: 'row',
@@ -1083,105 +1109,78 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   stopTimelineCol: {
-    width: 26,
     alignItems: 'center',
+    width: 22,
   },
   stopOrderBadge: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stopOrderText: {
     fontFamily: FontFamily.bold,
     fontSize: 11,
-    color: Colors.neutral[0],
+    color: '#FFFFFF',
   },
   stopConnectorLine: {
-    flex: 1,
     width: 2,
-    backgroundColor: Colors.neutral[200],
+    flex: 1,
+    minHeight: 16,
+    backgroundColor: '#E2E8F0',
     marginVertical: 3,
   },
   stopContentCard: {
     flex: 1,
-    backgroundColor: '#F9FBF9',
-    borderRadius: 12,
-    padding: 10,
+    backgroundColor: '#F8FAFC',
+    borderRadius: Radius.md,
+    padding: 11,
     borderWidth: 1,
-    borderColor: '#E8F0EC',
-    marginBottom: 6,
+    borderColor: '#EEF2F6',
+    marginBottom: 10,
     gap: 6,
   },
   stopHeaderLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
-  },
-  stopRoleBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
-    flex: 1,
+    gap: 8,
   },
   stopRoleTag: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
-    letterSpacing: 0.2,
-  },
-  milestoneGTag: {
-    backgroundColor: '#D1FAE5',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  milestoneGText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 9,
-    color: '#065F46',
-  },
-  milestoneHTag: {
-    backgroundColor: '#FFEDD5',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  milestoneHText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 9,
-    color: '#9A3412',
+    fontSize: 11.5,
   },
   stopEtaPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: Colors.neutral[100],
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
   },
   stopEtaText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
     color: Colors.neutral[800],
   },
   stopAddressText: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.medium,
     fontSize: FontSize.bodySm,
     color: Colors.neutral[900],
+    lineHeight: 19,
   },
   stopPassengerBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: Colors.neutral[0],
-    padding: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    gap: 9,
+    marginTop: 4,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
   },
   stopPassengerAvatar: {
     width: 30,
@@ -1193,28 +1192,28 @@ const styles = StyleSheet.create({
   },
   stopPassengerInitial: {
     fontFamily: FontFamily.bold,
-    fontSize: 12,
-    color: Colors.primary[800],
+    fontSize: 12.5,
+    color: BRAND_COLOR,
   },
   stopPassengerName: {
-    fontFamily: FontFamily.bold,
-    fontSize: 12,
+    fontFamily: FontFamily.semiBold,
+    fontSize: 13,
     color: Colors.neutral[900],
   },
   stopPassengerMeta: {
     fontFamily: FontFamily.regular,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Colors.neutral[500],
   },
   stopContactBtns: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 7,
   },
   stopCallBtn: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#E6F9F2',
+    backgroundColor: '#ECFDF5',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1226,47 +1225,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  directHighwayCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#F0F9FF',
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#BAE6FD',
-  },
-  directHighwayTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 12,
-    color: '#0369A1',
-  },
-  directHighwaySub: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: '#0284C7',
-    marginTop: 2,
-  },
   emptyPassengersBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: Radius.md,
     padding: 14,
-    backgroundColor: Colors.neutral[50],
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
   },
   emptyPassengersText: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[600],
-    lineHeight: 18,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[500],
+    lineHeight: 19,
+  },
+  passengersList: {
+    gap: 10,
   },
   passengerCard: {
-    backgroundColor: '#F8FAF9',
-    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
+    borderRadius: Radius.md,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#E8F0EC',
-    gap: 8,
+    borderColor: '#EEF2F6',
+    gap: 10,
   },
   passengerHeader: {
     flexDirection: 'row',
@@ -1283,149 +1262,70 @@ const styles = StyleSheet.create({
   },
   passengerAvatarLetter: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: Colors.primary[800],
+    fontSize: 14,
+    color: BRAND_COLOR,
   },
   passengerNameLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
     gap: 6,
   },
   passengerFullName: {
-    fontFamily: FontFamily.bold,
+    fontFamily: FontFamily.semiBold,
     fontSize: FontSize.bodySm,
     color: Colors.neutral[900],
+    flexShrink: 1,
   },
-  confirmedTag: {
+  seatCountTag: {
     backgroundColor: '#E6F9F2',
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: Radius.full,
   },
-  confirmedTagText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: '#008055',
+  seatCountTagText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#059669',
   },
   passengerPhoneText: {
     fontFamily: FontFamily.regular,
-    fontSize: 11,
+    fontSize: 12,
     color: Colors.neutral[500],
-    marginTop: 1,
+    marginTop: 2,
   },
   passengerRouteMini: {
-    gap: 3,
-    paddingTop: 6,
+    gap: 6,
+    paddingTop: 8,
     borderTopWidth: 1,
-    borderTopColor: Colors.neutral[200],
+    borderTopColor: '#E2E8F0',
+  },
+  passengerStopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  miniDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
   passengerRouteItem: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
+    flex: 1,
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
     color: Colors.neutral[700],
   },
   bottomBar: {
     position: 'absolute',
-    bottom: 0,
     left: 0,
     right: 0,
-    backgroundColor: Colors.neutral[0],
-    paddingHorizontal: Spacing.md,
-    paddingTop: 10,
+    bottom: 0,
+    backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
-    borderTopColor: Colors.neutral[200],
-    ...Shadows.sm,
-  },
-  startTripBtn: {
-    borderRadius: 14,
-    overflow: 'hidden',
-  },
-  startTripGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 14,
-  },
-  startTripBtnText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: Colors.neutral[0],
-  },
-  freezeCardUnfrozen: {
-    backgroundColor: '#FFFBEB',
-    borderRadius: 16,
-    padding: 14,
-    marginHorizontal: Spacing.md,
-    marginBottom: Spacing.md,
-    borderWidth: 1.5,
-    borderColor: '#F59E0B',
-    gap: 12,
-    ...Shadows.sm,
-  },
-  freezeCardFrozen: {
-    backgroundColor: '#ECFDF5',
-    borderRadius: 16,
-    padding: 14,
-    marginHorizontal: Spacing.md,
-    marginBottom: Spacing.md,
-    borderWidth: 1.5,
-    borderColor: '#10B981',
-    gap: 12,
-    ...Shadows.sm,
-  },
-  freezeCardHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  freezeIconUnfrozen: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#FEF3C7',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  freezeIconFrozen: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#D1FAE5',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  freezeTitleUnfrozen: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: '#92400E',
-  },
-  freezeTitleFrozen: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: '#065F46',
-  },
-  freezeDesc: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[600],
-    marginTop: 2,
-    lineHeight: 18,
-  },
-  freezeMainBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#D97706',
-    paddingVertical: 12,
-    borderRadius: 12,
-  },
-  freezeMainBtnText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyMd,
-    color: '#FFFFFF',
+    borderTopColor: '#EEF2F6',
+    paddingHorizontal: Spacing.base,
+    paddingTop: 12,
+    ...Shadows.md,
   },
   bottomBarRow: {
     flexDirection: 'row',
@@ -1438,15 +1338,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    height: 48,
+    borderRadius: Radius.md,
     backgroundColor: '#FEF3C7',
-    borderWidth: 1.5,
-    borderColor: '#F59E0B',
-    paddingVertical: 14,
-    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FCD34D',
   },
   freezeBottomBtnText: {
-    fontFamily: FontFamily.bold,
+    fontFamily: FontFamily.semiBold,
     fontSize: FontSize.bodySm,
     color: '#92400E',
+  },
+  startTripBtn: {
+    borderRadius: Radius.md,
+    overflow: 'hidden',
+  },
+  startTripGradient: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 48,
+    borderRadius: Radius.md,
+  },
+  startTripBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyMd,
+    color: '#FFFFFF',
   },
 });

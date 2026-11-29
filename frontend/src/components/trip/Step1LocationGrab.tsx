@@ -55,10 +55,6 @@ import { CustomBottomSheet } from '@/components/common/CustomBottomSheet';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-// Snap points cho Bottom Sheet chọn toạ độ & gợi ý lân cận
-const SHEET_COLLAPSED_HEIGHT = 315;
-const SHEET_EXPANDED_HEIGHT = Math.min(Math.round(SCREEN_HEIGHT * 0.65), 500);
-
 export interface LocationItem {
   address: string;
   lat: number;
@@ -155,13 +151,11 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
   onBack,
 }) => {
   const insets = useSafeAreaInsets();
-  const sheetCollapsedHeight = useMemo(() => Math.max(340 + insets.bottom, 380), [insets.bottom]);
-  const sheetExpandedHeight = useMemo(() => Math.min(Math.round(SCREEN_HEIGHT * 0.72), 560), []);
 
   // Trạng thái màn hình con: 'search' (Tìm kiếm kiểu Be) hoặc 'map' (Bản đồ 2D xác nhận)
   const [stepMode, setStepMode] = useState<'search' | 'map'>('search');
 
-  // Trạng thái chỉnh sửa trên bản đồ: đang chỉnh 'origin' hay 'dest' (Luôn bắt đầu từ Bước 1: Điểm đón)
+  // Trạng thái chỉnh sửa trên bản đồ: đang chỉnh 'origin' hay 'dest' (Luôn bắt đầu từ 1/2: Điểm xuất phát)
   const [mapAdjustTarget, setMapAdjustTarget] = useState<'origin' | 'dest'>('origin');
 
   const mapRef = useRef<SmartMapViewRefHandle>(null);
@@ -183,7 +177,7 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
     address?: string;
   } | null>(null);
 
-  // Danh sách gợi ý Autocomplete v4 xung quanh vị trí tâm marker (tối đa 10 kết quả)
+  // Danh sách gợi ý Autocomplete v4 xung quanh vị trí tâm marker (tối đa 3 vị trí)
   const [nearbySuggestions, setNearbySuggestions] = useState<PlaceSuggestion[]>([]);
   const [isFetchingNearby, setIsFetchingNearby] = useState(false);
 
@@ -204,8 +198,8 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
           `${currentLat},${currentLng}`,
           500,
         );
-        // Chỉ lấy tối đa 5 vị trí gợi ý theo yêu cầu
-        setNearbySuggestions(results.slice(0, 5));
+        // Chỉ lấy tối đa 3 vị trí gợi ý gần nhất cho bố cục gọn gàng
+        setNearbySuggestions(results.slice(0, 3));
       } catch {
         setNearbySuggestions([]);
       } finally {
@@ -254,6 +248,16 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
   const distanceKm = useMemo(() => {
     return calcDistanceKm(origin.lat, origin.lng, destination.lat, destination.lng);
   }, [origin, destination]);
+
+  const isStepOrigin = mapAdjustTarget === 'origin';
+
+  // Tính cự ly trực tiếp (cập nhật ngay khi tài xế kéo ghim điểm đến) — đặt trước mọi early return để đảm bảo Rules of Hooks
+  const liveDistanceKm = useMemo(() => {
+    if (!isStepOrigin && centerLocation?.lat && centerLocation?.lng && origin.lat && origin.lng) {
+      return calcDistanceKm(origin.lat, origin.lng, centerLocation.lat, centerLocation.lng);
+    }
+    return distanceKm;
+  }, [isStepOrigin, centerLocation?.lat, centerLocation?.lng, origin.lat, origin.lng, distanceKm]);
 
   // Chuẩn bị markers cho bản đồ 2D
   const mapMarkers: MarkerPoint[] = useMemo(() => {
@@ -331,11 +335,11 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
       const timer = setTimeout(() => {
         const targetLoc = mapAdjustTarget === 'origin' ? origin : destination;
         if (targetLoc.lat && targetLoc.lng) {
-          mapRef.current?.flyTo([targetLoc.lng, targetLoc.lat], 15, 800);
+          mapRef.current?.flyTo([targetLoc.lng, targetLoc.lat], 15, 650);
         } else if (origin.lat && origin.lng) {
-          mapRef.current?.flyTo([origin.lng, origin.lat], 15, 800);
+          mapRef.current?.flyTo([origin.lng, origin.lat], 15, 650);
         }
-      }, 350);
+      }, 200);
       return () => clearTimeout(timer);
     }
   }, [stepMode, mapAdjustTarget]);
@@ -579,7 +583,7 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
     }
 
     if (!effectiveOrigin.lat || !effectiveDest.lat) {
-      alert('Vui lòng chọn đầy đủ Điểm đi và Điểm đến!');
+      alert('Vui lòng chọn đầy đủ Điểm xuất phát và Điểm đến!');
       return;
     }
 
@@ -634,7 +638,7 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
 
                 <TextInput
                   style={styles.beTextInput}
-                  placeholder="Nhập điểm đón..."
+                  placeholder="Nhập điểm xuất phát..."
                   placeholderTextColor="#9CA3AF"
                   value={activeInput === 'origin' ? searchQuery : origin.address}
                   onFocus={() => {
@@ -843,61 +847,95 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
   }
 
   // =========================================================================
-  // MÀN HÌNH 2: BẢN ĐỒ 2D XÁC NHẬN & ĐIỀU CHỈNH 2 BƯỚC TUẦN TỰ (1. ĐIỂM ĐÓN -> 2. ĐIỂM ĐẾN)
+  // MÀN HÌNH 2: BẢN ĐỒ 2D XÁC NHẬN & ĐIỀU CHỈNH (1/2 ĐIỂM XUẤT PHÁT -> 2/2 ĐIỂM ĐẾN)
   // =========================================================================
-  const isStepPickup = mapAdjustTarget === 'origin';
-  const activeAdjustLoc = isStepPickup ? origin : destination;
+  const activeAdjustLoc = isStepOrigin ? origin : destination;
 
-  // Xử lý chuyển sang Bước 2: Xác định Điểm đến
-  const handleConfirmPickupAndNext = () => {
+  // Tách tên đường chính & địa chỉ chi tiết cho thẻ hiển thị gọn đẹp
+  const activeFullAddress =
+    centerLocation?.address ||
+    activeAdjustLoc.address ||
+    'Đang xác định địa chỉ...';
+  const addressParts = activeFullAddress.split(',').map((s) => s.trim()).filter(Boolean);
+  const activePrimaryTitle = addressParts[0] || activeFullAddress;
+  const activeSecondarySubtitle =
+    addressParts.length > 1
+      ? addressParts.slice(1).join(', ')
+      : 'Kéo bản đồ để chỉnh vị trí chính xác';
+
+  const isDistanceTooShort = !isStepOrigin && liveDistanceKm > 0 && liveDistanceKm < 20;
+
+  // Tính chiều cao Bottom Sheet đồng nhất, ôm khít nội dung cho cả 1/2 và 2/2
+  const visibleNearby = nearbySuggestions.slice(0, 3);
+  const bottomSafe = Math.max(insets.bottom, 12);
+  const nearbySectionHeight =
+    visibleNearby.length > 0
+      ? 24 + visibleNearby.length * 42
+      : isFetchingNearby
+      ? 52
+      : 0;
+  const extraWarningHeight = isDistanceTooShort ? 34 : 0;
+  const sheetCollapsedHeight = 138 + bottomSafe + extraWarningHeight + nearbySectionHeight;
+  const sheetExpandedHeight = Math.min(
+    Math.round(SCREEN_HEIGHT * 0.62),
+    Math.max(sheetCollapsedHeight + 70, 360),
+  );
+
+  // Xử lý chuyển sang 2/2: Xác định Điểm đến
+  const handleConfirmOriginAndNext = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (centerLocation?.lat && centerLocation?.lng) {
       onSelectOrigin({
-        address: centerLocation.address || origin.address || `Toạ độ (${centerLocation.lat.toFixed(4)}, ${centerLocation.lng.toFixed(4)})`,
+        address:
+          centerLocation.address ||
+          origin.address ||
+          `Toạ độ (${centerLocation.lat.toFixed(4)}, ${centerLocation.lng.toFixed(4)})`,
         lat: centerLocation.lat,
         lng: centerLocation.lng,
-        name: centerLocation.address?.split(',')[0] || origin.name || 'Điểm đón',
+        name: centerLocation.address?.split(',')[0] || origin.name || 'Điểm xuất phát',
       });
     }
-    // Reset tâm bản đồ để tránh rò rỉ toạ độ điểm đón sang điểm đến
     setCenterLocation(null);
     setMapAdjustTarget('dest');
-    if (destination.lat && destination.lng) {
-      mapRef.current?.flyTo([destination.lng, destination.lat], 15, 800);
-    }
   };
 
-  // Xử lý quay lại Bước 1: Sửa lại Điểm đón
-  const handleBackToPickupStep = () => {
+  // Xử lý quay lại 1/2: Sửa lại Điểm xuất phát
+  const handleBackToOriginStep = () => {
     Haptics.selectionAsync();
     setCenterLocation(null);
     setMapAdjustTarget('origin');
-    if (origin.lat && origin.lng) {
-      mapRef.current?.flyTo([origin.lng, origin.lat], 15, 800);
-    }
   };
 
   return (
     <View style={styles.mapScreenContainer}>
-      {/* ─── 1. BẢN ĐỒ 2D VIETMAP TOÀN MÀN HÌNH ─── */}
-      <View style={styles.mapWrapper}>
+      {/* ─── 1. BẢN ĐỒ 2D VIETMAP (TỐI ĐA HÓA KHÔNG GIAN HIỂN THỊ) ─── */}
+      <View
+        style={[
+          styles.mapWrapper,
+          { marginBottom: Math.max(sheetCollapsedHeight - 16, 150) },
+        ]}
+      >
         <SmartMapView
           ref={mapRef}
           styleURL={VIETMAP_CONFIG.STYLE_URL}
           initialCenter={
-            isStepPickup
-              ? (origin.lng && origin.lat ? [origin.lng, origin.lat] : [108.7924, 15.1205])
-              : (destination.lng && destination.lat ? [destination.lng, destination.lat] : [108.2022, 16.0544])
+            isStepOrigin
+              ? origin.lng && origin.lat
+                ? [origin.lng, origin.lat]
+                : [108.7924, 15.1205]
+              : destination.lng && destination.lat
+              ? [destination.lng, destination.lat]
+              : [108.2022, 16.0544]
           }
           initialZoom={15}
           markers={[]}
           showCenterPin={true}
-          centerPinColor={isStepPickup ? '#00B37D' : '#EF4444'}
+          centerPinColor={isStepOrigin ? '#00B37D' : '#EF4444'}
           onCenterChange={(loc) => setCenterLocation(loc)}
           routeCoordinates={[]}
         />
 
-        {/* Nút nổi bên phải: Định vị GPS & Toàn cảnh lộ trình */}
+        {/* Nút nổi bên phải: Định vị GPS & Toàn cảnh */}
         <View style={styles.mapFloatingActions}>
           <TouchableOpacity
             style={styles.floatingActionBtn}
@@ -907,7 +945,7 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
             {isLocating ? (
               <ActivityIndicator size="small" color={BRAND_COLOR} />
             ) : (
-              <Ionicons name="locate" size={20} color={BRAND_COLOR} />
+              <Ionicons name="locate" size={19} color={BRAND_COLOR} />
             )}
           </TouchableOpacity>
 
@@ -916,97 +954,82 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
             onPress={fitRouteOverview}
             activeOpacity={0.8}
           >
-            <Ionicons name="expand-outline" size={20} color="#374151" />
+            <Ionicons name="expand-outline" size={19} color="#374151" />
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* ─── 2. HEADER NỔI PHÍA TRÊN ─── */}
-      <View style={styles.mapTopFloatingCard}>
-        {/* Hàng Header */}
-        <View style={styles.mapTopHeader}>
-          <TouchableOpacity
-            style={styles.mapBackToSearchBtn}
-            onPress={() => {
-              if (!isStepPickup) {
-                handleBackToPickupStep();
-              } else {
-                setStepMode('search');
-              }
-            }}
-            activeOpacity={0.75}
-          >
-            <Ionicons name="arrow-back" size={20} color={TEXT_PRIMARY} />
-          </TouchableOpacity>
-          <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text style={styles.mapTopTitle}>
-              {isStepPickup ? 'Bước 1/2: Xác nhận Điểm đón' : 'Bước 2/2: Xác định Điểm đến'}
-            </Text>
-            <Text style={styles.mapTopSub}>
-              {isStepPickup
-                ? 'Kéo bản đồ để đặt thanh ghim màu xanh vào đúng nơi đón'
-                : 'Kéo bản đồ để đặt thanh ghim màu đỏ vào đúng nơi đến'}
-            </Text>
-          </View>
+      {/* ─── 2. THANH ĐIỀU HƯỚNG NỔI GỌN NHẸ PHÍA TRÊN ─── */}
+      <View style={styles.mapTopBar} pointerEvents="box-none">
+        <TouchableOpacity
+          style={styles.mapBackCircleBtn}
+          onPress={() => {
+            if (!isStepOrigin) {
+              handleBackToOriginStep();
+            } else {
+              setStepMode('search');
+            }
+          }}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="arrow-back" size={20} color={TEXT_PRIMARY} />
+        </TouchableOpacity>
+
+        <View style={styles.mapStepPill}>
+          <View
+            style={[
+              styles.mapStepPillDot,
+              { backgroundColor: isStepOrigin ? '#00B37D' : '#EF4444' },
+            ]}
+          />
+          <Text style={styles.mapStepPillText}>
+            {isStepOrigin
+              ? '1/2 · Điểm xuất phát'
+              : liveDistanceKm > 0
+              ? `2/2 · Điểm đến · ${liveDistanceKm} km`
+              : '2/2 · Điểm đến'}
+          </Text>
         </View>
+
+        <View style={{ width: 40 }} />
       </View>
 
-      {/* ─── 3. BOTTOM SHEET XÁC NHẬN VỊ TRÍ & 5 GỢI Ý CUỘN DỌC ─── */}
+      {/* ─── 3. BOTTOM SHEET GỌN GÀNG, ÔM KHÍT 3 GỢI Ý LÂN CẬN ─── */}
       <CustomBottomSheet
         snapPoints={[sheetCollapsedHeight, sheetExpandedHeight]}
         initialIndex={0}
-        renderHeader={(isExpanded, toggleSnap) => (
+        renderHeader={() => (
           <View style={styles.sheetHeaderWrapper}>
-            {/* Nếu đang ở Bước 2: Hiển thị dòng tóm tắt Điểm đón đã chốt có nút (Sửa lại) */}
-            {!isStepPickup && (
-              <TouchableOpacity
-                style={styles.confirmedOriginSummary}
-                onPress={handleBackToPickupStep}
-                activeOpacity={0.7}
-              >
-                <Ionicons name="checkmark-circle" size={16} color="#00B37D" />
-                <Text style={styles.confirmedOriginSummaryText} numberOfLines={1}>
-                  Đón tại: <Text style={{ fontWeight: '600', color: '#1F2937' }}>{origin.address || 'Đã chọn điểm đón'}</Text>
-                </Text>
-                <Text style={styles.confirmedOriginEditText}>Sửa lại</Text>
-              </TouchableOpacity>
-            )}
-
-            {/* Thông tin địa chỉ tâm bản đồ đang trỏ */}
+            {/* Địa chỉ tâm ghim đang chọn — bố cục đồng nhất 100% giữa 1/2 và 2/2 */}
             <View style={styles.pinAddressRow}>
-              <Ionicons
-                name="location"
-                size={22}
-                color={isStepPickup ? '#00B37D' : '#EF4444'}
-              />
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={[styles.pinAddressTarget, { color: isStepPickup ? '#008055' : '#EF4444' }]}>
-                  {isStepPickup ? 'VỊ TRÍ ĐIỂM ĐÓN CỦA BẠN (XUẤT PHÁT)' : 'VỊ TRÍ ĐIỂM ĐẾN CỦA BẠN (TRẢ KHÁCH)'}
+              <View
+                style={[
+                  styles.pinIconBadge,
+                  { backgroundColor: isStepOrigin ? '#ECFDF5' : '#FEF2F2' },
+                ]}
+              >
+                <Ionicons
+                  name="location"
+                  size={20}
+                  color={isStepOrigin ? '#00B37D' : '#EF4444'}
+                />
+              </View>
+              <View style={styles.pinTextCol}>
+                <Text style={styles.pinPrimaryTitle} numberOfLines={1}>
+                  {activePrimaryTitle}
                 </Text>
-                <Text style={styles.pinAddressText} numberOfLines={2}>
-                  {centerLocation?.address || activeAdjustLoc.address || 'Đang xác định địa chỉ tâm bản đồ...'}
+                <Text style={styles.pinSecondaryAddress} numberOfLines={1}>
+                  {activeSecondarySubtitle}
                 </Text>
               </View>
-              <TouchableOpacity
-                style={styles.savePinBtn}
-                onPress={handleConfirmCenterToTarget}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.savePinBtnText}>Lưu vị trí</Text>
-              </TouchableOpacity>
             </View>
 
-            {/* Thông báo cự ly ước tính & Chuẩn xe ghép (chỉ hiển thị ở Bước 2) */}
-            {!isStepPickup && distanceKm > 0 && (
+            {/* Chỉ hiện cảnh báo gọn khi cự ly chưa đạt chuẩn ≥ 20km */}
+            {isDistanceTooShort && (
               <View style={styles.distanceAlertRow}>
-                <Ionicons
-                  name={distanceKm >= 20 ? 'checkmark-circle' : 'alert-circle'}
-                  size={16}
-                  color={distanceKm >= 20 ? '#10B981' : '#F59E0B'}
-                />
+                <Ionicons name="alert-circle" size={15} color="#D97706" />
                 <Text style={styles.distanceAlertText}>
-                  Cự ly: <Text style={{ fontWeight: '700' }}>{distanceKm} km</Text>
-                  {distanceKm >= 20 ? ' • Đạt chuẩn xe ghép (≥ 20km)' : ' • Chưa đạt yêu cầu tối thiểu 20km'}
+                  Cự ly <Text style={{ fontWeight: '700' }}>{liveDistanceKm} km</Text> · Yêu cầu tối thiểu 20 km
                 </Text>
               </View>
             )}
@@ -1014,105 +1037,104 @@ export const Step1LocationGrab: React.FC<Step1LocationGrabProps> = ({
         )}
         renderFooter={() => (
           <View style={styles.mapActionRow}>
-            {isStepPickup ? (
-              /* Bước 1: Nút Xác nhận Điểm đón • Tiếp tục → */
+            {isStepOrigin ? (
               <TouchableOpacity
-                style={styles.confirmPickupFullBtn}
-                onPress={handleConfirmPickupAndNext}
+                style={styles.confirmOriginFullBtn}
+                onPress={handleConfirmOriginAndNext}
                 activeOpacity={0.88}
               >
-                <Text style={styles.mapProceedBtnText}>Xác nhận Điểm đón • Tiếp tục</Text>
-                <Ionicons name="arrow-forward" size={18} color="#FFFFFF" style={{ marginLeft: 6 }} />
+                <Text style={styles.mapProceedBtnText}>Xác nhận & Tiếp tục</Text>
+                <Ionicons
+                  name="arrow-forward"
+                  size={18}
+                  color="#FFFFFF"
+                  style={{ marginLeft: 6 }}
+                />
               </TouchableOpacity>
             ) : (
-              /* Bước 2: Nút sửa điểm đón & Nút tiếp tục sang Tuyến đường */
               <>
                 <TouchableOpacity
                   style={styles.mapSwitchBtn}
-                  onPress={handleBackToPickupStep}
+                  onPress={handleBackToOriginStep}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.mapSwitchBtnText}>← Sửa điểm đón</Text>
+                  <Ionicons name="arrow-back" size={16} color="#374151" />
+                  <Text style={styles.mapSwitchBtnText}>Sửa</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[
                     styles.mapProceedBtn,
-                    (!origin.lat || !destination.lat || distanceKm < 20) && styles.mapProceedBtnDisabled,
+                    (!origin.lat || (!destination.lat && !centerLocation?.lat) || liveDistanceKm < 20) &&
+                      styles.mapProceedBtnDisabled,
                   ]}
                   onPress={handleProceedToStep2}
                   activeOpacity={0.85}
                 >
-                  <Text style={styles.mapProceedBtnText}>Tiếp tục sang Tuyến đường</Text>
-                  <Ionicons name="arrow-forward" size={18} color="#FFFFFF" style={{ marginLeft: 4 }} />
+                  <Text style={styles.mapProceedBtnText}>Chọn tuyến đường</Text>
+                  <Ionicons
+                    name="arrow-forward"
+                    size={18}
+                    color="#FFFFFF"
+                    style={{ marginLeft: 5 }}
+                  />
                 </TouchableOpacity>
               </>
             )}
           </View>
         )}
       >
-        {/* Danh sách 5 kết quả Autocomplete v4 theo vị trí tâm ghim (dạng danh sách đứng gọn gàng) */}
-        {(nearbySuggestions.length > 0 || isFetchingNearby) && (
+        {/* Danh sách tối đa 3 gợi ý lân cận gọn gàng, không thừa khoảng trống */}
+        {(visibleNearby.length > 0 || isFetchingNearby) && (
           <View style={styles.nearbyContainer}>
             <View style={styles.nearbyHeaderRow}>
-              <Text style={styles.nearbyHeaderTitle}>
-                Gợi ý địa điểm lân cận {nearbySuggestions.length > 0 ? `(${nearbySuggestions.length})` : ''}
-              </Text>
-              {isFetchingNearby && (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <ActivityIndicator size="small" color={BRAND_COLOR} />
-                  <Text style={{ fontSize: 11, color: '#6B7280' }}>Đang tìm...</Text>
-                </View>
-              )}
+              <Text style={styles.nearbyHeaderTitle}>Gợi ý gần đây</Text>
+              {isFetchingNearby && <ActivityIndicator size="small" color={BRAND_COLOR} />}
             </View>
 
-            {isFetchingNearby && nearbySuggestions.length === 0 ? (
+            {isFetchingNearby && visibleNearby.length === 0 ? (
               <View style={styles.nearbyLoadingRow}>
                 <ActivityIndicator size="small" color={BRAND_COLOR} />
-                <Text style={styles.nearbyLoadingText}>
-                  Đang tìm kiếm địa điểm xung quanh...
-                </Text>
+                <Text style={styles.nearbyLoadingText}>Đang tìm điểm lân cận...</Text>
               </View>
             ) : (
-              <View style={styles.nearbyListContainer}>
-                <ScrollView
-                  style={styles.nearbyListScroll}
-                  showsVerticalScrollIndicator={true}
-                  nestedScrollEnabled={true}
-                >
-                  {nearbySuggestions.map((item, idx) => (
-                    <TouchableOpacity
-                      key={`${item.refid}_${idx}`}
-                      style={[
-                        styles.nearbyListItem,
-                        idx === nearbySuggestions.length - 1 && { borderBottomWidth: 0 },
-                      ]}
-                      onPress={() => handleSelectNearbySuggestion(item)}
-                      activeOpacity={0.7}
-                    >
-                      <View style={styles.nearbyIndexCircle}>
-                        <Text style={styles.nearbyIndexText}>{idx + 1}</Text>
-                      </View>
+              <ScrollView
+                style={styles.nearbyListScroll}
+                showsVerticalScrollIndicator={false}
+                nestedScrollEnabled={true}
+              >
+                {visibleNearby.map((item, idx) => (
+                  <TouchableOpacity
+                    key={`${item.refid}_${idx}`}
+                    style={[
+                      styles.nearbyListItem,
+                      idx === visibleNearby.length - 1 && { borderBottomWidth: 0 },
+                    ]}
+                    onPress={() => handleSelectNearbySuggestion(item)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={styles.nearbyIndexCircle}>
+                      <Ionicons name="location-outline" size={13} color="#64748B" />
+                    </View>
 
-                      <View style={styles.nearbyInfoCol}>
-                        <View style={styles.nearbyNameRow}>
-                          <Text style={styles.nearbyItemName} numberOfLines={1}>
-                            {item.name || item.display}
-                          </Text>
-                          {typeof item.distance === 'number' && (
-                            <Text style={styles.nearbyItemDist}>{item.distance} km</Text>
-                          )}
-                        </View>
-                        <Text style={styles.nearbyItemAddress} numberOfLines={1}>
-                          {item.address}
+                    <View style={styles.nearbyInfoCol}>
+                      <View style={styles.nearbyNameRow}>
+                        <Text style={styles.nearbyItemName} numberOfLines={1}>
+                          {item.name || item.display}
                         </Text>
+                        {typeof item.distance === 'number' && (
+                          <Text style={styles.nearbyItemDist}>{item.distance} km</Text>
+                        )}
                       </View>
+                      <Text style={styles.nearbyItemAddress} numberOfLines={1}>
+                        {item.address}
+                      </Text>
+                    </View>
 
-                      <Ionicons name="chevron-forward" size={15} color="#CBD5E1" />
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-              </View>
+                    <Ionicons name="chevron-forward" size={14} color="#CBD5E1" />
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             )}
           </View>
         )}
@@ -1333,125 +1355,72 @@ const styles = StyleSheet.create({
   mapWrapper: {
     flex: 1,
     position: 'relative',
-    marginBottom: SHEET_COLLAPSED_HEIGHT - 24, // Dừng chân bản đồ ngay mép bo cong của Bottom Sheet để tâm ghim và marker không bị lệch xuống dưới
   },
   mapFloatingActions: {
     position: 'absolute',
-    right: 16,
-    top: 120,
+    right: 14,
+    bottom: 24,
     gap: 10,
     zIndex: 10,
   },
   floatingActionBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: '#FFFFFF',
     justifyContent: 'center',
     alignItems: 'center',
     ...Shadows.md,
   },
 
-  // Top Floating Card
-  mapTopFloatingCard: {
+  // Compact Top Floating Bar (không chiếm nhiều diện tích bản đồ)
+  mapTopBar: {
     position: 'absolute',
-    top: 10,
+    top: 12,
     left: 14,
     right: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    borderRadius: 18,
-    padding: 12,
-    ...Shadows.md,
-    zIndex: 20,
-  },
-  mapTopHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
+    zIndex: 20,
   },
-  mapBackToSearchBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#F3F4F6',
+  mapBackCircleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
+    ...Shadows.md,
   },
-  mapTopTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: TEXT_PRIMARY,
-  },
-  mapTopSub: {
-    fontSize: 11,
-    color: '#6B7280',
-    marginTop: 1,
-  },
-  segmentedTabsRow: {
-    flexDirection: 'row',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
-    padding: 3,
-    gap: 4,
-  },
-  segmentedTab: {
-    flex: 1,
+  mapStepPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 7,
-    paddingHorizontal: 8,
-    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 22,
+    gap: 8,
+    ...Shadows.md,
   },
-  segmentedTabActiveOrigin: {
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#10B981',
+  mapStepPillDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
   },
-  segmentedTabActiveDest: {
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#EF4444',
-  },
-  tabDotOrigin: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#10B981',
-    marginRight: 6,
-  },
-  tabDotDest: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#EF4444',
-    marginRight: 6,
-  },
-  segmentedTabText: {
-    fontSize: 12,
-    color: '#6B7280',
-    fontWeight: '500',
-  },
-  segmentedTabTextActive: {
+  mapStepPillText: {
+    fontSize: 13.5,
     fontWeight: '700',
     color: TEXT_PRIMARY,
   },
 
-  // Bottom Card
-  mapBottomCard: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+  // Bottom Sheet Header & Content (gọn gàng, ôm khít nội dung)
+  sheetHeaderWrapper: {
     paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: Platform.OS === 'ios' ? 24 : 16,
-    ...Shadows.lg,
-    zIndex: 25,
+    paddingTop: 0,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
   confirmedOriginSummary: {
     flexDirection: 'row',
@@ -1460,10 +1429,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#BBF7D0',
     borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     marginBottom: 8,
-    gap: 8,
+    gap: 6,
   },
   confirmedOriginSummaryText: {
     flex: 1,
@@ -1474,79 +1443,79 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#008055',
-    textDecorationLine: 'underline',
   },
   pinAddressRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 10,
+    gap: 11,
   },
-  pinAddressTarget: {
-    fontSize: 11,
+  pinIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pinTextCol: {
+    flex: 1,
+  },
+  pinPrimaryTitle: {
+    fontSize: 15,
     fontWeight: '700',
-    color: '#6B7280',
-    letterSpacing: 0.5,
-  },
-  pinAddressText: {
-    fontSize: 14,
-    fontWeight: '600',
     color: TEXT_PRIMARY,
+  },
+  pinSecondaryAddress: {
+    fontSize: 12.5,
+    color: TEXT_SECONDARY,
     marginTop: 2,
-  },
-  savePinBtn: {
-    backgroundColor: '#F3F4F6',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  savePinBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: BRAND_COLOR,
   },
   distanceAlertRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F9FAFB',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: 8,
-    marginBottom: 12,
+    marginTop: 8,
     gap: 6,
   },
   distanceAlertText: {
     fontSize: 12,
-    color: TEXT_PRIMARY,
+    color: '#92400E',
   },
   mapActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 16,
-    paddingTop: 12,
+    paddingTop: 10,
   },
   mapSwitchBtn: {
-    paddingHorizontal: 16,
-    height: 50,
-    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 14,
+    height: 46,
+    borderRadius: 13,
     borderWidth: 1,
     borderColor: '#D1D5DB',
     backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   mapSwitchBtnText: {
     fontSize: 14,
     fontWeight: '600',
     color: '#374151',
   },
-  confirmPickupFullBtn: {
+  confirmOriginFullBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 50,
-    borderRadius: 14,
+    height: 46,
+    borderRadius: 13,
     backgroundColor: '#00B37D',
     ...Shadows.sm,
   },
@@ -1555,8 +1524,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 50,
-    borderRadius: 14,
+    height: 46,
+    borderRadius: 13,
     backgroundColor: BRAND_COLOR,
     ...Shadows.sm,
   },
@@ -1568,68 +1537,54 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  sheetHeaderWrapper: {
-    paddingHorizontal: 16,
-    paddingTop: 2,
-    paddingBottom: 2,
-  },
   nearbyContainer: {
+    flex: 1,
     paddingHorizontal: 16,
-    paddingTop: 4,
-    paddingBottom: 2,
+    paddingTop: 6,
   },
   nearbyHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 4,
+    marginBottom: 2,
   },
   nearbyHeaderTitle: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
-    color: '#4B5563',
+    color: '#64748B',
     textTransform: 'uppercase',
-    letterSpacing: 0.3,
+    letterSpacing: 0.4,
   },
   nearbyLoadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 14,
+    paddingVertical: 10,
   },
   nearbyLoadingText: {
     fontSize: 12,
     color: '#6B7280',
     fontWeight: '500',
   },
-  nearbyListContainer: {
-    height: 104,
-    overflow: 'hidden',
-  },
   nearbyListScroll: {
-    height: 104,
+    flex: 1,
   },
   nearbyListItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 7,
+    height: 42,
     borderBottomWidth: 1,
-    borderBottomColor: '#F3F4F6',
+    borderBottomColor: '#F1F5F9',
   },
   nearbyIndexCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: '#F3F4F6',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 10,
-  },
-  nearbyIndexText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#374151',
   },
   nearbyInfoCol: {
     flex: 1,
@@ -1639,7 +1594,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 2,
   },
   nearbyItemName: {
     flex: 1,
@@ -1651,10 +1605,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: '#059669',
-    marginLeft: 6,
+    marginLeft: 8,
   },
   nearbyItemAddress: {
-    fontSize: 11.5,
-    color: '#6B7280',
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 1,
   },
 });

@@ -172,6 +172,8 @@ enum ServiceMode {
 enum LuggagePolicy {
   NONE
   SMALL_ONLY
+  MEDIUM_SUITCASE
+  LARGE_LUGGAGE
   ANY
 }
 
@@ -496,6 +498,7 @@ model Trip {
   entryPointLng       Float?           @map("entry_point_lng")
   allowRoutePickups   Boolean          @default(true) @map("allow_route_pickups")
   luggagePolicy       LuggagePolicy    @default(NONE) @map("luggage_policy")
+  images              String[]         @default([]) @map("images")
   freezeBeforeMin     Int              @default(120) @map("freeze_before_min")
   isFrozen            Boolean          @default(false) @map("is_frozen")
   frozenAt            DateTime?        @map("frozen_at")

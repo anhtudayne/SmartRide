@@ -20,7 +20,6 @@ import {
   ShapeSource,
   LineLayer,
   CircleLayer,
-  PointAnnotation,
   type MapViewRef,
   type CameraRef,
 } from '@vietmap/vietmap-gl-react-native';
@@ -29,8 +28,6 @@ import {
   ArrowsOutSimple,
   Compass,
   CarProfile,
-  Car,
-  MapPin,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import { VIETMAP_CONFIG } from '@/constants/config';
@@ -182,6 +179,67 @@ export const DriverMapView = React.memo(function DriverMapView({
     };
   }, [nextStop, previousCompletedStop, isSimulatorMode]);
 
+  // GeoJSON WebGL cho vị trí Xe Tài xế (thay hoàn toàn PointAnnotation để chống crash RCTComponentViewRegistry trên iOS Fabric)
+  const driverVehicleShape: any = useMemo(() => {
+    if (
+      !Number.isFinite(driverLocation.latitude) ||
+      !Number.isFinite(driverLocation.longitude) ||
+      Math.abs(driverLocation.latitude) <= 0.1
+    ) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          id: 'driver_vehicle_point',
+          properties: {
+            heading: driverLocation.heading || 0,
+          },
+          geometry: {
+            type: 'Point',
+            coordinates: [driverLocation.longitude, driverLocation.latitude],
+          },
+        },
+      ],
+    };
+  }, [driverLocation.latitude, driverLocation.longitude, driverLocation.heading]);
+
+  // Mũi tên chỉ hướng di chuyển của xe vẽ thuần WebGL (LineString ngắn theo heading)
+  const driverHeadingShape: any = useMemo(() => {
+    if (
+      !Number.isFinite(driverLocation.latitude) ||
+      !Number.isFinite(driverLocation.longitude) ||
+      Math.abs(driverLocation.latitude) <= 0.1
+    ) {
+      return { type: 'FeatureCollection', features: [] };
+    }
+    const headingRad = ((driverLocation.heading || 0) * Math.PI) / 180;
+    const distDegLat = 0.00045; // ~50m trên bản đồ
+    const cosLat = Math.max(0.2, Math.cos((driverLocation.latitude * Math.PI) / 180));
+    const tipLat = driverLocation.latitude + Math.cos(headingRad) * distDegLat;
+    const tipLng = driverLocation.longitude + (Math.sin(headingRad) * distDegLat) / cosLat;
+
+    return {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          id: 'driver_heading_vec',
+          properties: {},
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [driverLocation.longitude, driverLocation.latitude],
+              [tipLng, tipLat],
+            ],
+          },
+        },
+      ],
+    };
+  }, [driverLocation.latitude, driverLocation.longitude, driverLocation.heading]);
+
   /**
    * Căn chỉnh camera VietMap GL theo chế độ `FOLLOW_VEHICLE` hoặc `OVERVIEW`
    */
@@ -293,10 +351,11 @@ export const DriverMapView = React.memo(function DriverMapView({
       >
         <Camera
           ref={cameraRef}
-          centerCoordinate={initialCenterRef.current}
-          zoomLevel={13}
-          animationMode="flyTo"
-          pitch={0}
+          defaultSettings={{
+            centerCoordinate: initialCenterRef.current,
+            zoomLevel: 13,
+            pitch: 0,
+          }}
         />
 
         {/* 1. Đường Polyline Chặng Hiện Tại (Viền đậm #1E3A8A + Lõi xanh tím #3B49DF chuẩn Google Maps) */}
@@ -321,12 +380,12 @@ export const DriverMapView = React.memo(function DriverMapView({
           />
         </ShapeSource>
 
-        {/* 2. Marker Điểm Dừng Kế Tiếp (S_next) & Điểm vừa qua */}
+        {/* 2. Marker Điểm Dừng Kế Tiếp (S_next) & Điểm vừa qua — thuần WebGL chống crash Fabric */}
         <ShapeSource id="driverStopsSource" shape={stopsShape}>
           <CircleLayer
             id="driverStopsPulseLayer"
             style={{
-              circleRadius: 18,
+              circleRadius: 20,
               circleColor: ['get', 'color'],
               circleOpacity: 0.22,
             }}
@@ -334,100 +393,63 @@ export const DriverMapView = React.memo(function DriverMapView({
           <CircleLayer
             id="driverStopsHaloLayer"
             style={{
-              circleRadius: 12,
+              circleRadius: 13,
               circleColor: '#FFFFFF',
             }}
           />
           <CircleLayer
             id="driverStopsCoreLayer"
             style={{
-              circleRadius: 8.5,
+              circleRadius: 9,
               circleColor: ['get', 'color'],
             }}
           />
         </ShapeSource>
 
-        {/* 2b. Marker Ghim Điểm Dừng Kế Tiếp (Pickup / Dropoff Pin có icon) */}
-        {nextStop &&
-          Number.isFinite(nextStop.latitude) &&
-          Number.isFinite(nextStop.longitude) &&
-          Math.abs(nextStop.latitude) > 0.1 && (
-            <PointAnnotation
-              id={`next_stop_pin_${nextStop.id}`}
-              coordinate={[nextStop.longitude, nextStop.latitude]}
-              anchor={{ x: 0.5, y: 1.0 }}
-            >
-              <View style={styles.stopPinContainer}>
-                <View
-                  style={[
-                    styles.stopPinBadge,
-                    {
-                      backgroundColor:
-                        nextStop.stopType === 'PICKUP'
-                          ? '#0D6847'
-                          : nextStop.stopType === 'DROPOFF'
-                          ? '#EF4444'
-                          : '#1E3A8A',
-                    },
-                  ]}
-                >
-                  <MapPin size={15} color="#FFFFFF" weight="fill" />
-                  <Text style={styles.stopPinText} numberOfLines={1}>
-                    {nextStop.stopType === 'PICKUP'
-                      ? `Đón ${nextStop.passengerName ? `• ${nextStop.passengerName}` : ''}`
-                      : nextStop.stopType === 'DROPOFF'
-                      ? `Trả ${nextStop.passengerName ? `• ${nextStop.passengerName}` : ''}`
-                      : 'Điểm đến'}
-                  </Text>
-                </View>
-                <View
-                  style={[
-                    styles.stopPinTriangle,
-                    {
-                      borderTopColor:
-                        nextStop.stopType === 'PICKUP'
-                          ? '#0D6847'
-                          : nextStop.stopType === 'DROPOFF'
-                          ? '#EF4444'
-                          : '#1E3A8A',
-                    },
-                  ]}
-                />
-              </View>
-            </PointAnnotation>
-          )}
+        {/* 3. Hướng di chuyển & Marker Xe Tài Xế — 100% WebGL ShapeSource (không dùng PointAnnotation để tránh crash RCTComponentViewRegistry trên iOS Fabric) */}
+        <ShapeSource id="driverHeadingSource" shape={driverHeadingShape}>
+          <LineLayer
+            id="driverHeadingBeamLayer"
+            style={{
+              lineColor: '#2563EB',
+              lineWidth: 5,
+              lineCap: 'round',
+              lineOpacity: 0.8,
+            }}
+          />
+        </ShapeSource>
 
-        {/* 3. Marker Xe Ô Tô Tài Xế — Biểu tượng Chuyến xe chuẩn Navigation kèm hướng xoay */}
-        {Number.isFinite(driverLocation.latitude) &&
-          Number.isFinite(driverLocation.longitude) &&
-          Math.abs(driverLocation.latitude) > 0.1 && (
-            <PointAnnotation
-              id="driverVehicleMarker"
-              coordinate={[driverLocation.longitude, driverLocation.latitude]}
-              anchor={{ x: 0.5, y: 0.5 }}
-            >
-              <View style={styles.carMarkerContainer}>
-                {/* Vòng hào quang Radar nhấp nháy phát sóng */}
-                <View style={styles.carMarkerPulseRing} />
-
-                {/* Huy hiệu Icon Xe Ô tô (Chuyến xe) xoay linh hoạt theo Heading */}
-                <View
-                  style={[
-                    styles.carMarkerBadge,
-                    {
-                      transform: [
-                        { rotate: `${driverLocation.heading || 0}deg` },
-                      ],
-                    },
-                  ]}
-                >
-                  {/* Mũi tên chỉ hướng đi ở đỉnh đầu xe */}
-                  <View style={styles.carHeadingArrow} />
-                  <Car size={24} color="#FFFFFF" weight="fill" />
-                </View>
-              </View>
-            </PointAnnotation>
-          )}
+        <ShapeSource id="driverVehicleSource" shape={driverVehicleShape}>
+          <CircleLayer
+            id="driverVehiclePulseLayer"
+            style={{
+              circleRadius: 24,
+              circleColor: '#2563EB',
+              circleOpacity: 0.2,
+            }}
+          />
+          <CircleLayer
+            id="driverVehicleHaloLayer"
+            style={{
+              circleRadius: 13,
+              circleColor: '#FFFFFF',
+            }}
+          />
+          <CircleLayer
+            id="driverVehicleCoreLayer"
+            style={{
+              circleRadius: 9.5,
+              circleColor: '#2563EB',
+            }}
+          />
+          <CircleLayer
+            id="driverVehicleDotLayer"
+            style={{
+              circleRadius: 3.5,
+              circleColor: '#FFFFFF',
+            }}
+          />
+        </ShapeSource>
       </MapView>
 
       {/* Nút "▲ Về giữa" góc trái dưới (Chuẩn thiết kế Google Maps Navigation ảnh 2) */}
@@ -584,104 +606,5 @@ const styles = StyleSheet.create({
   externalMapRoundBtn: {
     backgroundColor: '#0D6847',
     borderColor: '#0D6847',
-  },
-
-  // ─── Biểu Tượng Xe Ô Tô Tài Xế (Chuyến xe) ───
-  carMarkerContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 76,
-    height: 76,
-  },
-  carMarkerPulseRing: {
-    position: 'absolute',
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    backgroundColor: 'rgba(37, 99, 235, 0.18)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(37, 99, 235, 0.35)',
-  },
-  carMarkerBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#2563EB',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2.5,
-    borderColor: '#FFFFFF',
-    ...Shadows.md,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.35,
-    shadowRadius: 5,
-  },
-  carHeadingArrow: {
-    position: 'absolute',
-    top: -5,
-    width: 0,
-    height: 0,
-    borderLeftWidth: 5,
-    borderRightWidth: 5,
-    borderBottomWidth: 7,
-    borderLeftColor: 'transparent',
-    borderRightColor: 'transparent',
-    borderBottomColor: '#1D4ED8',
-  },
-  carPlateTag: {
-    position: 'absolute',
-    bottom: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.88)',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.6)',
-  },
-  carPlateText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 9.5,
-    color: '#FFFFFF',
-    letterSpacing: 0.2,
-  },
-
-  // ─── Biểu Tượng Điểm Dừng (Pickup / Dropoff Pin) ───
-  stopPinContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stopPinBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 16,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    ...Shadows.md,
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3,
-    maxWidth: 160,
-  },
-  stopPinText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: '#FFFFFF',
-  },
-  stopPinTriangle: {
-    width: 0,
-    height: 0,
-    borderLeftWidth: 6,
-    borderRightWidth: 6,
-    borderTopWidth: 8,
-    borderLeftColor: 'transparent',
-    borderRightColor: 'transparent',
-    marginTop: -1,
   },
 });

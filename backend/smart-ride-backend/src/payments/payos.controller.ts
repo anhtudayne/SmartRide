@@ -31,6 +31,17 @@ export class CreateBookingPaymentDto {
   customCancelUrl?: string;
 }
 
+export class TestConfirmBookingPaymentDto {
+  @ApiProperty({ description: 'Mã đơn PayOS cần xác nhận test', example: 266466530 })
+  @IsNumber()
+  orderCode: number;
+
+  @ApiProperty({ required: false, description: 'ID booking tương ứng' })
+  @IsOptional()
+  @IsNumber()
+  bookingId?: number;
+}
+
 @ApiTags('PayOS')
 @Controller('payments')
 export class PayosController {
@@ -59,6 +70,16 @@ export class PayosController {
   @ApiResponse({ status: 200, description: 'Trạng thái thanh toán vé xe' })
   checkBookingStatus(@Param('orderCode', ParseIntPipe) orderCode: number) {
     return this.payosService.checkBookingPaymentStatus(orderCode);
+  }
+
+  @Roles(Role.PASSENGER, Role.DRIVER, Role.ADMIN)
+  @ApiBearerAuth('access-token')
+  @Post('booking/test-confirm')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '[TEST] Xác nhận thanh toán vé xe không cần chuyển khoản thật' })
+  @ApiResponse({ status: 200, description: 'Đã ghi nhận thanh toán thành công vào DB' })
+  testConfirmBookingPayment(@Body() dto: TestConfirmBookingPaymentDto) {
+    return this.payosService.simulateTestBookingPayment(dto.orderCode, dto.bookingId);
   }
 
   @Public()

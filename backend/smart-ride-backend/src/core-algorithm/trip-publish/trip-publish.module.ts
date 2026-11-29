@@ -6,9 +6,10 @@ import { PostgisModule } from '../postgis/postgis.module.js';
 import { RoutingModule } from '../routing/routing.module.js';
 import { SystemConfigModule } from '../system-config/system-config.module.js';
 import { SchedulerModule } from '../scheduler/scheduler.module.js';
+import { CloudinaryModule } from '../../common/cloudinary/cloudinary.module.js';
 
 @Module({
-  imports: [PostgisModule, RoutingModule, SystemConfigModule, SchedulerModule],
+  imports: [PostgisModule, RoutingModule, SystemConfigModule, SchedulerModule, CloudinaryModule],
   controllers: [TripPublishController],
   providers: [TripPublishService, RouteCalculatorService],
   exports: [TripPublishService, RouteCalculatorService],

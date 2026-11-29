@@ -16,6 +16,8 @@ import {
   IsDateString,
   IsEnum,
   IsInt,
+  IsArray,
+  ArrayMaxSize,
   Min,
   Max,
   MinLength,
@@ -30,6 +32,8 @@ export enum OptimizationModeDto {
 export enum LuggagePolicyDto {
   NONE = 'NONE',
   SMALL_ONLY = 'SMALL_ONLY',
+  MEDIUM_SUITCASE = 'MEDIUM_SUITCASE',
+  LARGE_LUGGAGE = 'LARGE_LUGGAGE',
   ANY = 'ANY',
 }
 
@@ -141,6 +145,12 @@ export class CreateTripDto {
   @IsOptional()
   @IsString()
   driverNote?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @ArrayMaxSize(6)
+  images?: string[];
 }
 
 // ── Response ──

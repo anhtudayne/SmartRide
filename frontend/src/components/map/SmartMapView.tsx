@@ -309,10 +309,11 @@ export const SmartMapView = forwardRef<SmartMapViewRefHandle, SmartMapViewProps>
         >
           <Camera
             ref={cameraRef}
-            centerCoordinate={lockedInitialCenterRef.current}
-            zoomLevel={lockedInitialZoomRef.current}
-            animationMode="flyTo"
-            pitch={0}
+            defaultSettings={{
+              centerCoordinate: lockedInitialCenterRef.current,
+              zoomLevel: lockedInitialZoomRef.current,
+              pitch: 0,
+            }}
           />
 
           {/* Vẽ Polyline tuyến đường */}
