@@ -22,6 +22,7 @@ export class CloudinaryService {
   async uploadImage(
     file: Express.Multer.File,
     folderName?: string,
+    maxDimension: number = 500,
   ): Promise<UploadApiResponse> {
     const folder =
       folderName || this.configService.get<string>('CLOUDINARY_FOLDER', 'my-ride-app/avatars');
@@ -32,8 +33,8 @@ export class CloudinaryService {
           folder,
           resource_type: 'image',
           transformation: [
-            { width: 500, height: 500, crop: 'limit' },
-            { quality: 'auto' },
+            { width: maxDimension, height: maxDimension, crop: 'limit' },
+            { quality: 'auto:good' },
             { fetch_format: 'auto' },
           ],
         },

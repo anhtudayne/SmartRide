@@ -57,6 +57,8 @@ import {
   DownloadSimple,
   DeviceMobile,
   ArrowUpRight,
+  Images,
+  ChatText,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -68,6 +70,7 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { formatCurrency } from '@/utils/formatters';
+import { getLuggagePolicyMeta } from '@/utils/luggagePolicy';
 import { tripService, TripSearchItem } from '@/services/tripService';
 import { paymentService, type BookingPaymentLinkResponse } from '@/services/paymentService';
 
@@ -239,8 +242,10 @@ export default function TripDetailScreen() {
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
   const [paymentData, setPaymentData] = useState<BookingPaymentLinkResponse | null>(null);
   const [isCheckingPayment, setIsCheckingPayment] = useState<boolean>(false);
+  const [isTestPaying, setIsTestPaying] = useState<boolean>(false);
   const [isSavingQR, setIsSavingQR] = useState<boolean>(false);
   const [showAppChooser, setShowAppChooser] = useState<boolean>(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   // Polling PayOS VietQR status every 2.5s while showPaymentModal is open
   useEffect(() => {
@@ -406,6 +411,38 @@ export default function TripDetailScreen() {
       });
     } finally {
       setIsCheckingPayment(false);
+    }
+  };
+
+  const handleTestBypassPayment = async () => {
+    if (!paymentData?.orderCode) return;
+    setIsTestPaying(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    try {
+      const res = await paymentService.testConfirmBookingPayment(
+        paymentData.orderCode,
+        paymentData.bookingId,
+      );
+      if (res.status === 'PAID') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setShowPaymentModal(false);
+        setPaymentData(null);
+        setBookingSuccessModal(true);
+        Toast.show({
+          type: 'success',
+          text1: 'Thanh toán thành công (Test)! 🎉',
+          text2: `Đã ghi nhận vé ${bookingId} vào hệ thống mà không cần chuyển khoản.`,
+          visibilityTime: 4000,
+        });
+      }
+    } catch (err: any) {
+      Toast.show({
+        type: 'error',
+        text1: 'Thanh toán Test thất bại',
+        text2: err?.response?.data?.message || err?.message || 'Không thể xác nhận thanh toán test.',
+      });
+    } finally {
+      setIsTestPaying(false);
     }
   };
 
@@ -699,6 +736,57 @@ export default function TripDetailScreen() {
           </View>
         </View>
 
+        {/* ─── Trip Vehicle & Interior Photos (Cloudinary Gallery) ─── */}
+        {Array.isArray(trip.images) && trip.images.length > 0 && (
+          <View style={styles.sectionCard}>
+            <View style={styles.galleryHeaderRow}>
+              <View style={styles.galleryTitleRow}>
+                <Images size={18} color={BRAND_COLOR} weight="fill" />
+                <Text style={styles.cardHeadingInline}>Hình ảnh xe & nội thất</Text>
+              </View>
+              <View style={styles.galleryCountBadge}>
+                <Text style={styles.galleryCountText}>{trip.images.length} ảnh</Text>
+              </View>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={styles.galleryRow}>
+                {trip.images.map((imgUrl, idx) => (
+                  <TouchableOpacity
+                    key={`${imgUrl}-${idx}`}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setPreviewImageUrl(imgUrl);
+                    }}
+                    style={styles.galleryPhotoWrap}
+                  >
+                    <Image source={{ uri: imgUrl }} style={styles.galleryPhoto} />
+                    {idx === 0 && (
+                      <View style={styles.galleryCoverBadge}>
+                        <Text style={styles.galleryCoverText}>Ảnh chính</Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </ScrollView>
+            <Text style={styles.galleryHintText}>Chạm vào ảnh để xem kích thước đầy đủ</Text>
+          </View>
+        )}
+
+        {/* ─── Driver Note Card ─── */}
+        {trip.driverNote && trip.driverNote.trim().length > 0 && (
+          <View style={styles.sectionCard}>
+            <View style={styles.galleryTitleRow}>
+              <ChatText size={18} color={BRAND_COLOR} weight="fill" />
+              <Text style={styles.cardHeadingInline}>Ghi chú của tài xế</Text>
+            </View>
+            <View style={styles.driverNoteBox}>
+              <Text style={styles.driverNoteText}>{trip.driverNote.trim()}</Text>
+            </View>
+          </View>
+        )}
+
         {/* ─── Amenities & Policies ─── */}
         <View style={styles.sectionCard}>
           <Text style={styles.cardHeading}>Chính sách chuyến đi</Text>
@@ -706,9 +794,11 @@ export default function TripDetailScreen() {
           <View style={styles.policyRow}>
             <Suitcase size={18} color="#FF9800" weight="bold" />
             <View style={styles.policyTextWrapper}>
-              <Text style={styles.policyTitle}>Hành lý mang theo</Text>
+              <Text style={styles.policyTitle}>
+                Hành lý: {getLuggagePolicyMeta(trip.luggagePolicy).label}
+              </Text>
               <Text style={styles.policyDesc}>
-                1 kiện hành lý xách tay + 1 vali cỡ trung (dưới 20kg).
+                {getLuggagePolicyMeta(trip.luggagePolicy).detailDesc}
               </Text>
             </View>
           </View>
@@ -965,13 +1055,28 @@ export default function TripDetailScreen() {
 
                 <Pressable
                   onPress={handleManualCheckPayment}
-                  disabled={isCheckingPayment}
-                  style={[styles.confirmPaidBtn, isCheckingPayment && { opacity: 0.6 }]}
+                  disabled={isCheckingPayment || isTestPaying}
+                  style={[styles.confirmPaidBtn, (isCheckingPayment || isTestPaying) && { opacity: 0.6 }]}
                 >
                   {isCheckingPayment ? (
                     <ActivityIndicator color="#FFFFFF" size="small" />
                   ) : (
                     <Text style={styles.confirmWithdrawText}>Tôi đã chuyển khoản xong</Text>
+                  )}
+                </Pressable>
+
+                {/* Nút Thanh toán nhanh không cần chuyển khoản phục vụ kiểm thử */}
+                <Pressable
+                  onPress={handleTestBypassPayment}
+                  disabled={isTestPaying || isCheckingPayment}
+                  style={[styles.testBypassPayBtn, (isTestPaying || isCheckingPayment) && { opacity: 0.6 }]}
+                >
+                  {isTestPaying ? (
+                    <ActivityIndicator color="#B45309" size="small" />
+                  ) : (
+                    <Text style={styles.testBypassPayText}>
+                      ⚡ Thanh toán không cần chuyển khoản (Test)
+                    </Text>
                   )}
                 </Pressable>
               </View>
@@ -1186,6 +1291,31 @@ export default function TripDetailScreen() {
               <Text style={styles.modalSecondaryBtnText}>Đóng</Text>
             </TouchableOpacity>
           </View>
+        </View>
+      </Modal>
+
+      {/* ─── Fullscreen Photo Preview Modal (Lightbox) ─── */}
+      <Modal
+        visible={Boolean(previewImageUrl)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewImageUrl(null)}
+      >
+        <View style={styles.lightboxOverlay}>
+          <TouchableOpacity
+            style={[styles.lightboxCloseBtn, { top: Math.max(insets.top + 12, 44) }]}
+            onPress={() => setPreviewImageUrl(null)}
+            hitSlop={12}
+          >
+            <X size={24} color="#FFFFFF" weight="bold" />
+          </TouchableOpacity>
+          {previewImageUrl && (
+            <Image
+              source={{ uri: previewImageUrl }}
+              style={styles.lightboxImage}
+              resizeMode="contain"
+            />
+          )}
         </View>
       </Modal>
     </View>
@@ -2046,5 +2176,124 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: 12,
     color: '#008055',
+  },
+  // ── Trip Photo Gallery & Driver Note Styles ──
+  galleryHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  galleryTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  cardHeadingInline: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.subtitle,
+    color: Colors.neutral[900],
+  },
+  galleryCountBadge: {
+    backgroundColor: '#E6F9F2',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  galleryCountText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#008055',
+  },
+  galleryRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  galleryPhotoWrap: {
+    width: 156,
+    height: 112,
+    borderRadius: Radius.md,
+    overflow: 'hidden',
+    backgroundColor: Colors.neutral[100],
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    position: 'relative',
+  },
+  galleryPhoto: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  galleryCoverBadge: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    backgroundColor: 'rgba(0, 179, 125, 0.92)',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  galleryCoverText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+    color: '#FFFFFF',
+  },
+  galleryHintText: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: Colors.neutral[500],
+    marginTop: 8,
+  },
+  driverNoteBox: {
+    marginTop: 10,
+    backgroundColor: '#F8FAFC',
+    borderLeftWidth: 3,
+    borderLeftColor: BRAND_COLOR,
+    borderRadius: Radius.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  driverNoteText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.sm,
+    color: Colors.neutral[700],
+    lineHeight: 20,
+  },
+  lightboxOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.94)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  lightboxCloseBtn: {
+    position: 'absolute',
+    right: 20,
+    zIndex: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lightboxImage: {
+    width: '100%',
+    height: '80%',
+  },
+  testBypassPayBtn: {
+    height: 46,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#F59E0B',
+    backgroundColor: '#FFFBEB',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  testBypassPayText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.sm,
+    color: '#B45309',
   },
 });

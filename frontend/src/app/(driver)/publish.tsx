@@ -23,6 +23,9 @@ import {
   Dimensions,
   Platform,
   KeyboardAvoidingView,
+  Image,
+  Alert,
+  Modal,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -67,8 +70,14 @@ import {
   CheckCircle,
   Info,
   ArrowsCounterClockwise,
+  CalendarBlank,
+  Camera,
+  Images,
+  X,
+  Suitcase,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
 import Toast from 'react-native-toast-message';
 import { useForm, Controller } from 'react-hook-form';
 import { z } from 'zod';
@@ -79,12 +88,16 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { LocationInput, SelectedLocation } from '@/components/input/LocationInput';
+import { CalendarDatePickerModal } from '@/components/common/CalendarDatePickerModal';
 import { useRouteOptions, useZonePreview, useCreateTrip, useMyVehicles } from '@/hooks/useTrip';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { tripService } from '@/services/tripService';
+import { LUGGAGE_POLICY_LIST, getLuggagePolicyMeta, type LuggagePolicyType } from '@/utils/luggagePolicy';
 import polyline from '@mapbox/polyline';
 import { SmartMapView, MarkerPoint, MapPolygon, SmartMapViewRefHandle } from '@/components/map/SmartMapView';
 import { Step1LocationGrab } from '@/components/trip/Step1LocationGrab';
 import { Step2RouteGrab } from '@/components/trip/Step2RouteGrab';
+import { Step3ZoneGrab } from '@/components/trip/Step3ZoneGrab';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -118,8 +131,9 @@ const createTripSchema = z.object({
   acceptanceStrategy: z.literal('AUTO_ACCEPT'),
   bookingCutoffMin: z.number().optional(),
   freezeBeforeMin: z.number().optional(),
-  luggagePolicy: z.enum(['NONE', 'SMALL_ONLY', 'ANY']),
-  driverNote: z.string().optional(),
+  luggagePolicy: z.enum(['NONE', 'SMALL_ONLY', 'MEDIUM_SUITCASE', 'LARGE_LUGGAGE', 'ANY']),
+  driverNote: z.string().max(500).optional(),
+  images: z.array(z.string()).max(6).optional(),
 });
 
 type CreateTripFormData = z.infer<typeof createTripSchema>;
@@ -163,11 +177,23 @@ const OPTIMIZATION_MODES = [
   },
 ];
 
-const LUGGAGE_OPTIONS = [
-  { value: 'NONE' as const, label: 'Không nhận', icon: Prohibit, desc: 'Không mang hành lý lớn' },
-  { value: 'SMALL_ONLY' as const, label: 'Hành lý nhỏ', icon: Package, desc: 'Ba lô, túi xách' },
-  { value: 'ANY' as const, label: 'Bất kỳ', icon: SuitcaseSimple, desc: 'Vali, hành lý lớn OK' },
+const LUGGAGE_ICON_MAP: Record<LuggagePolicyType, any> = {
+  NONE: Prohibit,
+  SMALL_ONLY: Package,
+  MEDIUM_SUITCASE: SuitcaseSimple,
+  LARGE_LUGGAGE: Suitcase,
+  ANY: Sparkle,
+};
+
+const QUICK_NOTE_TAGS = [
+  'Xe đời mới, máy lạnh mát',
+  'Nước suối & khăn lạnh miễn phí',
+  'Chạy thẳng cao tốc',
+  'Đón trả linh hoạt tận nơi',
+  'Không hút thuốc trên xe',
 ];
+
+const MAX_TRIP_IMAGES = 6;
 
 // ──────────────────────────────────────────────────────────────
 // Component
@@ -219,8 +245,9 @@ export default function CreateTripScreen() {
       acceptanceStrategy: 'AUTO_ACCEPT',
       bookingCutoffMin: 1440,
       freezeBeforeMin: 1440,
-      luggagePolicy: 'SMALL_ONLY',
+      luggagePolicy: 'MEDIUM_SUITCASE',
       driverNote: '',
+      images: [],
     },
   });
 
@@ -298,13 +325,13 @@ export default function CreateTripScreen() {
     }
   }, [routeOptionsQuery.data]);
 
-  // Generate departure time options
+  // Generate quick-pick date options (Hôm nay, Ngày mai, Ngày kia)
   const departureDateOptions = useMemo(() => {
     const now = new Date();
-    const today = new Date(now);
-    const tomorrow = new Date(now);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
-    const dayAfter = new Date(now);
+    const dayAfter = new Date(today);
     dayAfter.setDate(dayAfter.getDate() + 2);
 
     return [
@@ -314,38 +341,74 @@ export default function CreateTripScreen() {
     ];
   }, []);
 
-  const [selectedDateIdx, setSelectedDateIdx] = useState(1); // default ngày mai
+  const [selectedArrivalDate, setSelectedArrivalDate] = useState<Date>(
+    () => departureDateOptions[1].date, // default Ngày mai
+  );
+  const [showCalendarModal, setShowCalendarModal] = useState(false);
   const [selectedTimeSlot, setSelectedTimeSlot] = useState('10:00');
-  const TIME_SLOTS = ['05:00', '06:00', '07:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
+  const [isUploadingImages, setIsUploadingImages] = useState(false);
+  const [pendingUploadUris, setPendingUploadUris] = useState<string[]>([]);
+  const tripImages = watch('images') || [];
+
+  const TIME_SLOTS = [
+    '05:00', '06:00', '07:00', '08:00',
+    '09:00', '10:00', '11:00', '12:00',
+    '13:00', '14:00', '15:00', '16:00',
+    '17:00', '18:00', '20:00', '22:00',
+  ];
+
+  const isSameDayLocal = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+
+  const selectedDateIdx = useMemo(
+    () => departureDateOptions.findIndex((opt) => isSameDayLocal(opt.date, selectedArrivalDate)),
+    [departureDateOptions, selectedArrivalDate],
+  );
+
+  const selectedDateDisplayLabel = useMemo(() => {
+    if (selectedDateIdx >= 0) {
+      return departureDateOptions[selectedDateIdx].label;
+    }
+    return selectedArrivalDate.toLocaleDateString('vi-VN', {
+      weekday: 'short',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  }, [selectedDateIdx, departureDateOptions, selectedArrivalDate]);
 
   const routeDurationSec = watch('routeDurationSec') || 0;
 
   // Auto-update targetArrivalTime and calculated departureTime (R1)
   useEffect(() => {
-    if (departureDateOptions[selectedDateIdx]) {
-      const targetArrival = new Date(departureDateOptions[selectedDateIdx].date);
-      const [hours, minutes] = selectedTimeSlot.split(':').map(Number);
-      targetArrival.setHours(hours, minutes, 0, 0);
-      setValue('targetArrivalTime', targetArrival.toISOString());
+    if (!/^\d{2}:\d{2}$/.test(selectedTimeSlot)) return;
+    const [hours, minutes] = selectedTimeSlot.split(':').map(Number);
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return;
 
-      // Initial calculated departure: T_dep = T_0 - routeDurationSec * 1000
-      const initialDep = new Date(targetArrival.getTime() - routeDurationSec * 1000);
-      setValue('departureTime', initialDep.toISOString());
-    }
-  }, [selectedDateIdx, selectedTimeSlot, routeDurationSec]);
+    const targetArrival = new Date(selectedArrivalDate);
+    targetArrival.setHours(hours, minutes, 0, 0);
+    setValue('targetArrivalTime', targetArrival.toISOString());
+
+    // Initial calculated departure: T_dep = T_0 - routeDurationSec * 1000
+    const initialDep = new Date(targetArrival.getTime() - routeDurationSec * 1000);
+    setValue('departureTime', initialDep.toISOString());
+  }, [selectedArrivalDate, selectedTimeSlot, routeDurationSec]);
 
   // Auto-adjust selectedTimeSlot if arriving today and calculated departure is in the past
   useEffect(() => {
-    if (selectedDateIdx === 0) {
+    const isTodaySelected = isSameDayLocal(selectedArrivalDate, departureDateOptions[0].date);
+    if (isTodaySelected && /^\d{2}:\d{2}$/.test(selectedTimeSlot)) {
       const [h, m] = selectedTimeSlot.split(':').map(Number);
-      const currentSlotDate = new Date();
+      const currentSlotDate = new Date(selectedArrivalDate);
       currentSlotDate.setHours(h, m, 0, 0);
       const currentDepMs = currentSlotDate.getTime() - routeDurationSec * 1000;
 
       if (currentDepMs <= Date.now()) {
         const firstValidSlot = TIME_SLOTS.find((slot) => {
           const [sh, sm] = slot.split(':').map(Number);
-          const sd = new Date();
+          const sd = new Date(selectedArrivalDate);
           sd.setHours(sh, sm, 0, 0);
           return sd.getTime() - routeDurationSec * 1000 > Date.now();
         });
@@ -353,7 +416,7 @@ export default function CreateTripScreen() {
         if (firstValidSlot) {
           setSelectedTimeSlot(firstValidSlot);
         } else {
-          setSelectedDateIdx(1);
+          setSelectedArrivalDate(departureDateOptions[1].date);
           Toast.show({
             type: 'info',
             text1: 'Chuyển sang Ngày mai',
@@ -362,7 +425,138 @@ export default function CreateTripScreen() {
         }
       }
     }
-  }, [selectedDateIdx, routeDurationSec]);
+  }, [selectedArrivalDate, routeDurationSec]);
+
+  // ──── Upload ảnh chuyến xe lên Cloudinary (Song song + Optimistic Preview tức thì) ────
+  const uploadSelectedUris = useCallback(
+    async (uris: string[]) => {
+      if (uris.length === 0) return;
+      const current = getValues('images') || [];
+      const remaining = Math.max(0, MAX_TRIP_IMAGES - current.length);
+      const toUpload = uris.slice(0, remaining);
+      if (toUpload.length === 0) {
+        Toast.show({
+          type: 'info',
+          text1: `Tối đa ${MAX_TRIP_IMAGES} ảnh`,
+          text2: 'Vui lòng xóa bớt ảnh cũ nếu muốn thêm ảnh mới.',
+        });
+        return;
+      }
+
+      // Hiển thị preview cục bộ ngay lập tức (0ms) trong lúc tải song song lên Cloudinary
+      setPendingUploadUris((prev) => [...prev, ...toUpload]);
+      setIsUploadingImages(true);
+      try {
+        const results = await Promise.allSettled(
+          toUpload.map((uri) => tripService.uploadTripImage(uri)),
+        );
+        const uploadedUrls = results
+          .filter(
+            (r): r is PromiseFulfilledResult<{ url: string; publicId?: string }> =>
+              r.status === 'fulfilled' && Boolean(r.value?.url),
+          )
+          .map((r) => r.value.url);
+
+        if (uploadedUrls.length > 0) {
+          const next = [...(getValues('images') || []), ...uploadedUrls].slice(0, MAX_TRIP_IMAGES);
+          setValue('images', next);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+
+        const failedCount = toUpload.length - uploadedUrls.length;
+        if (failedCount > 0) {
+          Toast.show({
+            type: 'error',
+            text1: `Có ${failedCount} ảnh tải lên thất bại`,
+            text2: 'Vui lòng kiểm tra kết nối mạng và thử lại.',
+          });
+        }
+      } catch (err: any) {
+        Toast.show({
+          type: 'error',
+          text1: 'Tải ảnh thất bại',
+          text2: err?.response?.data?.message || err?.message || 'Không thể tải ảnh lên máy chủ.',
+        });
+      } finally {
+        setPendingUploadUris((prev) => prev.filter((u) => !toUpload.includes(u)));
+        setIsUploadingImages(false);
+      }
+    },
+    [getValues, setValue],
+  );
+
+  const handlePickFromLibrary = useCallback(async () => {
+    const current = getValues('images') || [];
+    const remaining = Math.max(0, MAX_TRIP_IMAGES - current.length);
+    if (remaining === 0) return;
+
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Toast.show({
+        type: 'error',
+        text1: 'Chưa cấp quyền thư viện ảnh',
+        text2: 'Vui lòng cấp quyền truy cập ảnh trong Cài đặt.',
+      });
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsMultipleSelection: true,
+      selectionLimit: remaining,
+      quality: 0.45,
+    });
+
+    if (!result.canceled && result.assets?.length) {
+      await uploadSelectedUris(result.assets.map((a) => a.uri));
+    }
+  }, [getValues, uploadSelectedUris]);
+
+  const handleTakePhoto = useCallback(async () => {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      Toast.show({
+        type: 'error',
+        text1: 'Chưa cấp quyền máy ảnh',
+        text2: 'Vui lòng cấp quyền sử dụng Camera trong Cài đặt.',
+      });
+      return;
+    }
+
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 0.45,
+    });
+
+    if (!result.canceled && result.assets?.[0]?.uri) {
+      await uploadSelectedUris([result.assets[0].uri]);
+    }
+  }, [uploadSelectedUris]);
+
+  const handleAddTripImages = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Alert.alert(
+      'Thêm ảnh giới thiệu xe',
+      'Chọn nguồn ảnh để tải lên (nội thất, ngoại thất, khoang hành lý...)',
+      [
+        { text: 'Chọn từ thư viện ảnh', onPress: () => void handlePickFromLibrary() },
+        { text: 'Chụp ảnh mới', onPress: () => void handleTakePhoto() },
+        { text: 'Huỷ', style: 'cancel' },
+      ],
+    );
+  }, [handlePickFromLibrary, handleTakePhoto]);
+
+  const handleRemoveTripImage = useCallback(
+    (idx: number) => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const current = getValues('images') || [];
+      setValue(
+        'images',
+        current.filter((_, i) => i !== idx),
+      );
+    },
+    [getValues, setValue],
+  );
 
   // ──── Navigation ────
   const canGoNext = useCallback(() => {
@@ -491,6 +685,7 @@ export default function CreateTripScreen() {
         bookingCutoffMin: data.bookingCutoffMin,
         luggagePolicy: data.luggagePolicy,
         driverNote: data.driverNote,
+        images: data.images && data.images.length > 0 ? data.images : [],
       });
 
       Toast.show({
@@ -616,6 +811,24 @@ export default function CreateTripScreen() {
             insetsBottom={insets.bottom}
           />
         </View>
+      ) : currentStep === 2 ? (
+        <View style={{ flex: 1 }}>
+          <Step3ZoneGrab
+            pickupMin={pickupMin}
+            dropoffMin={dropoffMin}
+            onPickupChange={(v) => setValue('pickupTimeLimitMin', v)}
+            onDropoffChange={(v) => setValue('dropoffTimeLimitMin', v)}
+            pickupLoading={pickupZoneQuery.isLoading}
+            dropoffLoading={dropoffZoneQuery.isLoading}
+            pickupGeoJson={pickupZoneQuery.data}
+            dropoffGeoJson={dropoffZoneQuery.data}
+            originCoords={{ lat: originLat, lng: originLng }}
+            destCoords={{ lat: destLat, lng: destLng }}
+            fallbackCircleGenerator={generateClientGeodesicCircle}
+            onBack={handleBack}
+            onNext={handleNext}
+          />
+        </View>
       ) : (
         <KeyboardAvoidingView
           style={{ flex: 1 }}
@@ -626,25 +839,6 @@ export default function CreateTripScreen() {
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
           >
-            {currentStep === 2 && (
-              <Step3ZoneRange
-                pickupMin={pickupMin}
-                dropoffMin={dropoffMin}
-                onPickupChange={(v) => setValue('pickupTimeLimitMin', v)}
-                onDropoffChange={(v) => setValue('dropoffTimeLimitMin', v)}
-                pickupLoading={pickupZoneQuery.isLoading}
-                dropoffLoading={dropoffZoneQuery.isLoading}
-                pickupGeoJson={pickupZoneQuery.data}
-                dropoffGeoJson={dropoffZoneQuery.data}
-                originCoords={{ lat: originLat, lng: originLng }}
-                destCoords={{ lat: destLat, lng: destLng }}
-                hasError={Boolean(pickupZoneQuery.isError || dropoffZoneQuery.isError)}
-                onRetry={() => {
-                  pickupZoneQuery.refetch();
-                  dropoffZoneQuery.refetch();
-                }}
-              />
-            )}
             {currentStep === 3 && (
               <Step4Config
                 control={control}
@@ -657,10 +851,18 @@ export default function CreateTripScreen() {
                 luggagePolicy={luggagePolicy}
                 departureDateOptions={departureDateOptions}
                 selectedDateIdx={selectedDateIdx}
-                setSelectedDateIdx={setSelectedDateIdx}
+                selectedArrivalDate={selectedArrivalDate}
+                selectedDateDisplayLabel={selectedDateDisplayLabel}
+                onSelectQuickDate={(date: Date) => setSelectedArrivalDate(date)}
+                onOpenCalendar={() => setShowCalendarModal(true)}
                 timeSlots={TIME_SLOTS}
                 selectedTimeSlot={selectedTimeSlot}
                 setSelectedTimeSlot={setSelectedTimeSlot}
+                tripImages={tripImages}
+                pendingUploadUris={pendingUploadUris}
+                isUploadingImages={isUploadingImages}
+                onAddTripImages={handleAddTripImages}
+                onRemoveTripImage={handleRemoveTripImage}
                 routeHours={routeHours}
                 routeMinutes={routeMinutes}
                 routeKm={routeKm}
@@ -677,14 +879,18 @@ export default function CreateTripScreen() {
                 routeKm={routeKm}
                 routeHours={routeHours}
                 routeMinutes={routeMinutes}
+                onEditStep={(step: number) => {
+                  Haptics.selectionAsync();
+                  setCurrentStep(step);
+                }}
               />
             )}
           </ScrollView>
         </KeyboardAvoidingView>
       )}
 
-      {/* ─── Bottom Action Bar (Chỉ hiển thị cho các Bước 3, 4, 5. Bước 1 & 2 đã có thanh điều hướng riêng tích hợp) ─── */}
-      {currentStep >= 2 && (
+      {/* ─── Bottom Action Bar (Chỉ hiển thị cho Bước 4 & 5. Bước 1, 2, 3 đã có thanh điều hướng riêng tích hợp) ─── */}
+      {currentStep >= 3 && (
         <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
           {currentStep > 0 && (
             <Pressable onPress={handleBack} style={styles.secondaryBtn}>
@@ -694,10 +900,10 @@ export default function CreateTripScreen() {
           )}
         <Pressable
           onPress={currentStep < 4 ? handleNext : handleSubmit(onSubmit)}
-          disabled={!canGoNext() || createTripMutation.isPending}
+          disabled={!canGoNext() || createTripMutation.isPending || isUploadingImages}
           style={[
             styles.primaryBtn,
-            (!canGoNext() || createTripMutation.isPending) && styles.primaryBtnDisabled,
+            (!canGoNext() || createTripMutation.isPending || isUploadingImages) && styles.primaryBtnDisabled,
           ]}
         >
           {createTripMutation.isPending ? (
@@ -717,6 +923,19 @@ export default function CreateTripScreen() {
         </Pressable>
       </View>
     )}
+
+      {/* ─── Modal Chọn ngày trên Lịch (CalendarDatePickerModal) ─── */}
+      <CalendarDatePickerModal
+        visible={showCalendarModal}
+        selectedDate={selectedArrivalDate}
+        minDate={new Date()}
+        title="Chọn ngày đến mong muốn"
+        onSelectDate={(date) => {
+          setSelectedArrivalDate(date);
+          setShowCalendarModal(false);
+        }}
+        onClose={() => setShowCalendarModal(false)}
+      />
   </View>
 );
 }
@@ -1619,29 +1838,111 @@ const zoneStyles = StyleSheet.create({
 // ════════════════════════════════════════════════════════════════
 
 function Step4Config({
-  control, setValue, vehicleId, driverVehicles, seatsOffered, pricePerSeat, optimizationMode,
-  luggagePolicy, departureDateOptions, selectedDateIdx, setSelectedDateIdx,
-  timeSlots, selectedTimeSlot, setSelectedTimeSlot,
-  routeHours, routeMinutes, routeKm, routeDurationSec,
+  control,
+  setValue,
+  vehicleId,
+  driverVehicles,
+  seatsOffered,
+  pricePerSeat,
+  optimizationMode,
+  luggagePolicy,
+  departureDateOptions,
+  selectedDateIdx,
+  selectedArrivalDate,
+  selectedDateDisplayLabel,
+  onSelectQuickDate,
+  onOpenCalendar,
+  timeSlots,
+  selectedTimeSlot,
+  setSelectedTimeSlot,
+  tripImages,
+  pendingUploadUris = [],
+  isUploadingImages,
+  onAddTripImages,
+  onRemoveTripImage,
+  routeHours,
+  routeMinutes,
+  routeKm,
+  routeDurationSec,
 }: any) {
-  const targetArrivalDate = useMemo(() => {
-    if (!departureDateOptions[selectedDateIdx]) return null;
-    const d = new Date(departureDateOptions[selectedDateIdx].date);
-    const [h, m] = selectedTimeSlot.split(':').map(Number);
-    d.setHours(h, m, 0, 0);
-    return d;
-  }, [departureDateOptions, selectedDateIdx, selectedTimeSlot]);
+  const [showTimeModal, setShowTimeModal] = useState(false);
+  const [showLuggageModal, setShowLuggageModal] = useState(false);
+  const [customTimeText, setCustomTimeText] = useState<string>(selectedTimeSlot || '10:00');
+  const [customTimeError, setCustomTimeError] = useState<string | null>(null);
+
+  const activeLuggage = useMemo(
+    () => LUGGAGE_POLICY_LIST.find((opt) => opt.value === luggagePolicy) || LUGGAGE_POLICY_LIST[2],
+    [luggagePolicy],
+  );
+  const ActiveLuggageIcon = LUGGAGE_ICON_MAP[activeLuggage.value] || SuitcaseSimple;
+
+  const isSlotDisabled = useCallback(
+    (t: string) => {
+      if (selectedDateIdx === 0) {
+        const [h, m] = t.split(':').map(Number);
+        const slotDate = new Date(selectedArrivalDate);
+        slotDate.setHours(h, m, 0, 0);
+        const calcDep = slotDate.getTime() - (routeDurationSec || 0) * 1000;
+        return calcDep <= Date.now();
+      }
+      return false;
+    },
+    [selectedDateIdx, selectedArrivalDate, routeDurationSec],
+  );
+
+  const openTimeModal = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCustomTimeText(selectedTimeSlot || '10:00');
+    setCustomTimeError(null);
+    setShowTimeModal(true);
+  };
+
+  const handleCustomTimeChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    let formatted = digits;
+    if (digits.length >= 3) {
+      formatted = `${digits.slice(0, 2)}:${digits.slice(2)}`;
+    } else if (raw.endsWith(':') && digits.length === 2) {
+      formatted = `${digits}:`;
+    }
+    setCustomTimeText(formatted);
+    if (customTimeError) setCustomTimeError(null);
+  };
+
+  const handleApplyCustomTime = () => {
+    const trimmed = customTimeText.trim();
+    const match = trimmed.match(/^(\d{1,2}):?(\d{2})$/);
+    if (!match) {
+      setCustomTimeError('Nhập đúng định dạng HH:MM (VD: 07:30)');
+      return;
+    }
+    const hh = parseInt(match[1], 10);
+    const mm = parseInt(match[2], 10);
+    if (hh > 23 || mm > 59) {
+      setCustomTimeError('Giờ không hợp lệ (00:00 – 23:59)');
+      return;
+    }
+    const nextSlot = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    if (isSlotDisabled(nextSlot)) {
+      setCustomTimeError('Giờ đến quá sớm so với thời gian di chuyển hôm nay');
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setCustomTimeError(null);
+    setSelectedTimeSlot(nextSlot);
+    setShowTimeModal(false);
+  };
 
   return (
     <Animated.View entering={FadeInDown.duration(300)}>
-      {/* ── Phương tiện đăng ký (Dữ liệu thật từ DB) ── */}
+      {/* ── Phương tiện ── */}
       {Array.isArray(driverVehicles) && driverVehicles.length > 0 && (
-        <View style={stepStyles.section}>
+        <View style={stepStyles.configSection}>
           <View style={stepStyles.sectionHeader}>
-            <Car size={20} color={BRAND_COLOR} weight="fill" />
-            <Text style={stepStyles.sectionTitle}>Phương tiện đăng ký</Text>
+            <Car size={18} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.sectionTitle}>Phương tiện</Text>
           </View>
-          {driverVehicles.map((v: any) => {
+          {driverVehicles.map((v: any, idx: number) => {
             const isSelected = vehicleId === v.id;
             return (
               <Pressable
@@ -1651,18 +1952,22 @@ function Step4Config({
                   setValue('vehicleId', v.id);
                 }}
                 style={[
-                  stepStyles.modeCard,
+                  stepStyles.vehicleCompactCard,
+                  idx < driverVehicles.length - 1 && { marginBottom: 8 },
                   isSelected && { borderColor: BRAND_COLOR, backgroundColor: `${BRAND_COLOR}08` },
                 ]}
               >
-                <View style={[stepStyles.modeIconWrap, { backgroundColor: `${BRAND_COLOR}15` }]}>
-                  <Car size={20} color={BRAND_COLOR} weight="fill" />
+                <View style={[stepStyles.selectorIconWrap, { backgroundColor: `${BRAND_COLOR}15` }]}>
+                  <Car size={19} color={BRAND_COLOR} weight="fill" />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={[stepStyles.modeLabel, isSelected && { color: BRAND_COLOR }]}>
+                  <Text
+                    style={[stepStyles.selectorTitle, isSelected && { color: BRAND_COLOR }]}
+                    numberOfLines={1}
+                  >
                     {v.brand} {v.model} · {v.licensePlate}
                   </Text>
-                  <Text style={stepStyles.modeDesc}>
+                  <Text style={stepStyles.selectorSub} numberOfLines={1}>
                     {v.seatCapacity} chỗ{v.color ? ` · Màu ${v.color}` : ''}
                   </Text>
                 </View>
@@ -1673,104 +1978,112 @@ function Step4Config({
         </View>
       )}
 
-      {/* ── Ngày đến mong muốn ── */}
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <Calendar size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Ngày đến mong muốn</Text>
+      {/* ── Thời gian đến đích (Ngày + Giờ Popup + Tóm tắt gộp) ── */}
+      <View style={stepStyles.configSection}>
+        <View style={stepStyles.sectionHeaderRow}>
+          <View style={[stepStyles.sectionHeader, { marginBottom: 0 }]}>
+            <Calendar size={18} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.sectionTitle}>Thời gian đến đích</Text>
+          </View>
+          {selectedDateIdx === -1 && (
+            <View style={stepStyles.customDatePill}>
+              <Text style={stepStyles.customDatePillText}>{selectedDateDisplayLabel}</Text>
+            </View>
+          )}
         </View>
-        <View style={stepStyles.optionRow}>
+
+        {/* Hàng chọn nhanh ngày + nút mở lịch */}
+        <View style={[stepStyles.datePickerRow, { marginTop: 10 }]}>
           {departureDateOptions.map((opt: any, idx: number) => (
             <Pressable
               key={idx}
-              onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setSelectedDateIdx(idx); }}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                onSelectQuickDate(opt.date);
+              }}
               style={[stepStyles.dateChip, selectedDateIdx === idx && stepStyles.dateChipActive]}
             >
-              <Text style={[stepStyles.dateChipText, selectedDateIdx === idx && stepStyles.dateChipTextActive]}>
+              <Text
+                style={[
+                  stepStyles.dateChipText,
+                  selectedDateIdx === idx && stepStyles.dateChipTextActive,
+                ]}
+                numberOfLines={1}
+              >
                 {opt.label}
               </Text>
             </Pressable>
           ))}
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              onOpenCalendar();
+            }}
+            style={[
+              stepStyles.calendarIconBtn,
+              selectedDateIdx === -1 && stepStyles.calendarIconBtnActive,
+            ]}
+            accessibilityLabel="Chọn ngày trên lịch"
+          >
+            <CalendarBlank
+              size={20}
+              color={selectedDateIdx === -1 ? '#FFFFFF' : BRAND_COLOR}
+              weight={selectedDateIdx === -1 ? 'fill' : 'bold'}
+            />
+          </Pressable>
+        </View>
+
+        {/* Dòng chọn giờ đến đích gọn gàng → mở Popup */}
+        <Pressable
+          onPress={openTimeModal}
+          style={({ pressed }) => [
+            stepStyles.selectorRow,
+            { marginTop: 10 },
+            pressed && stepStyles.selectorRowPressed,
+          ]}
+        >
+          <View style={[stepStyles.selectorIconWrap, { backgroundColor: `${BRAND_COLOR}14` }]}>
+            <Clock size={19} color={BRAND_COLOR} weight="fill" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={stepStyles.selectorTitle}>Giờ đến đích mong muốn</Text>
+            <Text style={stepStyles.selectorSub}>Chạm để chọn mốc giờ hoặc nhập cụ thể</Text>
+          </View>
+          <View style={stepStyles.selectorValueBadge}>
+            <Text style={stepStyles.selectorValueBadgeText}>{selectedTimeSlot}</Text>
+          </View>
+          <CaretRight size={17} color={TEXT_SECONDARY} weight="bold" />
+        </Pressable>
+
+        {/* Thẻ tóm tắt hành trình & chốt lịch gộp gọn 1 khối */}
+        <View style={stepStyles.scheduleSummaryCard}>
+          <View style={stepStyles.scheduleSummaryTop}>
+            <View style={stepStyles.scheduleSummaryLeft}>
+              <Clock size={15} color={BRAND_COLOR} weight="fill" />
+              <Text style={stepStyles.scheduleSummaryTime} numberOfLines={1}>
+                Đến {selectedTimeSlot} · {selectedDateDisplayLabel}
+              </Text>
+            </View>
+            <View style={stepStyles.scheduleSummaryBadge}>
+              <Text style={stepStyles.scheduleSummaryBadgeText}>
+                ~{routeHours > 0 ? `${routeHours}h` : ''}{routeMinutes}p · {routeKm.toFixed(1)} km
+              </Text>
+            </View>
+          </View>
+          <View style={stepStyles.scheduleSummaryDivider} />
+          <View style={stepStyles.scheduleSummaryNoteRow}>
+            <ShieldCheck size={15} color="#15803D" weight="fill" />
+            <Text style={stepStyles.scheduleSummaryNote}>
+              Tự động chốt chuyến & báo giờ đón cụ thể trước 24 giờ
+            </Text>
+          </View>
         </View>
       </View>
 
-      {/* ── Giờ đến đích mong muốn (Target Arrival Time) ── */}
-      <View style={stepStyles.section}>
+      {/* ── Số ghế & Giá vé ── */}
+      <View style={stepStyles.configSection}>
         <View style={stepStyles.sectionHeader}>
-          <Clock size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Giờ đến đích mong muốn (Target Arrival Time)</Text>
-        </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={stepStyles.timeSlotRow}>
-            {timeSlots.map((t: string) => {
-              const isDisabled = (() => {
-                if (selectedDateIdx === 0) {
-                  const [h, m] = t.split(':').map(Number);
-                  const slotDate = new Date();
-                  slotDate.setHours(h, m, 0, 0);
-                  const calcDep = slotDate.getTime() - (routeDurationSec || 0) * 1000;
-                  return calcDep <= Date.now();
-                }
-                return false;
-              })();
-
-              return (
-                <Pressable
-                  key={t}
-                  disabled={isDisabled}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setSelectedTimeSlot(t);
-                  }}
-                  style={[
-                    stepStyles.timeChip,
-                    selectedTimeSlot === t && stepStyles.timeChipActive,
-                    isDisabled && stepStyles.timeChipDisabled,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      stepStyles.timeChipText,
-                      selectedTimeSlot === t && stepStyles.timeChipTextActive,
-                      isDisabled && stepStyles.timeChipTextDisabled,
-                    ]}
-                  >
-                    {t}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </ScrollView>
-
-        {/* ── Thẻ hiển thị tính toán thời gian tự động (R1 Live Calculation Card) ── */}
-        <View style={stepStyles.arrivalCalcCard}>
-          <View style={stepStyles.arrivalCalcHeader}>
-            <Clock size={18} color={BRAND_COLOR} weight="bold" />
-            <Text style={stepStyles.arrivalCalcTitle}>Hành trình tính toán tự động</Text>
-          </View>
-          <View style={stepStyles.arrivalCalcRow}>
-            <Text style={stepStyles.arrivalCalcLabel}>🏁 Giờ đến đích cam kết:</Text>
-            <Text style={stepStyles.arrivalCalcValueHighlight}>
-              {selectedTimeSlot} · {departureDateOptions[selectedDateIdx]?.label}
-            </Text>
-          </View>
-          <View style={stepStyles.arrivalCalcRow}>
-            <Text style={stepStyles.arrivalCalcLabel}>⏱️ Thời gian chạy trực tiếp:</Text>
-            <Text style={stepStyles.arrivalCalcValue}>
-              ~{routeHours > 0 ? `${routeHours}h` : ''}{routeMinutes}p ({routeKm.toFixed(1)} km)
-            </Text>
-          </View>
-          <Text style={stepStyles.arrivalCalcHint}>
-            💡 Giờ xuất phát chính xác và thứ tự đón/trả sẽ được chốt trước 24 giờ ($T_0 - 24h$). Hệ thống sẽ gửi thông báo In-App nhắc bạn vào màn hình Chi tiết chuyến đi để xem toàn bộ lộ trình hoàn chỉnh.
-          </Text>
-        </View>
-      </View>
-
-      {/* ── Số ghế + Giá ── */}
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <Users size={20} color={BRAND_COLOR} weight="fill" />
+          <Users size={18} color={BRAND_COLOR} weight="fill" />
           <Text style={stepStyles.sectionTitle}>Số ghế & Giá vé</Text>
         </View>
 
@@ -1816,102 +2129,335 @@ function Step4Config({
         </View>
       </View>
 
-      {/* ── Chế độ ưu tiên ── */}
-      <View style={stepStyles.section}>
+      {/* ── Chính sách hành lý (Gọn 1 dòng → mở Popup chọn) ── */}
+      <View style={stepStyles.configSection}>
         <View style={stepStyles.sectionHeader}>
-          <Lightning size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Chế độ tối ưu</Text>
-        </View>
-
-        {OPTIMIZATION_MODES.map((mode) => {
-          const isActive = optimizationMode === mode.value;
-          const ModeIcon = mode.icon;
-          return (
-            <Pressable
-              key={mode.value}
-              onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setValue('optimizationMode', mode.value); }}
-              style={[stepStyles.modeCard, isActive && { borderColor: mode.color, backgroundColor: `${mode.color}08` }]}
-            >
-              <View style={[stepStyles.modeIconWrap, { backgroundColor: `${mode.color}15` }]}>
-                <ModeIcon size={20} color={mode.color} weight="fill" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[stepStyles.modeLabel, isActive && { color: mode.color }]}>{mode.label}</Text>
-                <Text style={stepStyles.modeDesc}>{mode.desc}</Text>
-              </View>
-              {isActive && <CheckCircle size={20} color={mode.color} weight="fill" />}
-            </Pressable>
-          );
-        })}
-      </View>
-
-      {/* ── Hạn chót nhận khách ── */}
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <Timer size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Hạn chót chốt chuyến (Freeze)</Text>
-        </View>
-        <View style={stepStyles.cutoffInfoCard}>
-          <View style={stepStyles.cutoffInfoIcon}>
-            <Clock size={18} color={BRAND_COLOR} weight="fill" />
-          </View>
-          <View style={stepStyles.cutoffInfoContent}>
-            <Text style={stepStyles.cutoffInfoTitle}>Tự động chốt chuyến 24 giờ trước giờ đến đích</Text>
-            <Text style={stepStyles.cutoffInfoDesc}>
-              Hệ thống SmartRide tự động chốt (freeze) chuyến 24h trước giờ đến đích ($T_0 - 24h$) để khóa lịch trình, không nhận thêm khách và gửi thông báo xác nhận giờ đón cụ thể đến từng hành khách.
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      {/* ── Hành lý ── */}
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <SuitcaseSimple size={20} color={BRAND_COLOR} weight="fill" />
+          <SuitcaseSimple size={18} color={BRAND_COLOR} weight="fill" />
           <Text style={stepStyles.sectionTitle}>Chính sách hành lý</Text>
         </View>
-        <View style={stepStyles.optionRow}>
-          {LUGGAGE_OPTIONS.map((opt) => {
-            const isActive = luggagePolicy === opt.value;
-            const OptIcon = opt.icon;
-            return (
-              <Pressable
-                key={opt.value}
-                onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setValue('luggagePolicy', opt.value); }}
-                style={[stepStyles.luggageChip, isActive && stepStyles.luggageChipActive]}
-              >
-                <OptIcon size={18} color={isActive ? BRAND_COLOR : TEXT_SECONDARY} weight={isActive ? 'fill' : 'regular'} />
-                <Text style={[stepStyles.luggageChipLabel, isActive && { color: BRAND_COLOR, fontFamily: FontFamily.semiBold }]}>
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setShowLuggageModal(true);
+          }}
+          style={({ pressed }) => [
+            stepStyles.selectorRow,
+            pressed && stepStyles.selectorRowPressed,
+          ]}
+        >
+          <View style={[stepStyles.selectorIconWrap, { backgroundColor: `${BRAND_COLOR}14` }]}>
+            <ActiveLuggageIcon size={19} color={BRAND_COLOR} weight="fill" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={stepStyles.selectorTitle} numberOfLines={1}>
+              {activeLuggage.label}
+            </Text>
+            <Text style={stepStyles.selectorSub} numberOfLines={1}>
+              {activeLuggage.desc}
+            </Text>
+          </View>
+          <CaretRight size={17} color={TEXT_SECONDARY} weight="bold" />
+        </Pressable>
       </View>
 
-      {/* ── Ghi chú ── */}
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <Info size={20} color={BRAND_COLOR} />
-          <Text style={stepStyles.sectionTitle}>Ghi chú (tuỳ chọn)</Text>
+      {/* ── Ghi chú chuyến đi (Tag cuộn ngang 1 dòng gọn gàng) ── */}
+      <View style={stepStyles.configSection}>
+        <View style={stepStyles.sectionHeaderRow}>
+          <View style={[stepStyles.sectionHeader, { marginBottom: 0 }]}>
+            <Info size={18} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.sectionTitle}>Ghi chú chuyến đi</Text>
+          </View>
+          <Text style={stepStyles.optionalCaption}>Tuỳ chọn</Text>
         </View>
         <Controller
           control={control}
           name="driverNote"
           render={({ field }) => (
-            <TextInput
-              style={stepStyles.noteInput}
-              value={field.value}
-              onChangeText={field.onChange}
-              placeholder="VD: Xe 7 chỗ mới đẹp, đón trả linh hoạt, chạy cao tốc Dầu Giây..."
-              placeholderTextColor={Colors.neutral[400]}
-              multiline
-              maxLength={200}
-            />
+            <View style={{ marginTop: 10 }}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={stepStyles.quickTagScrollContent}
+              >
+                {QUICK_NOTE_TAGS.map((tag) => {
+                  const isAdded = (field.value || '').includes(tag);
+                  return (
+                    <Pressable
+                      key={tag}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        const current = (field.value || '').trim();
+                        if (current.includes(tag)) return;
+                        const next = current ? `${current}. ${tag}` : tag;
+                        field.onChange(next.slice(0, 500));
+                      }}
+                      style={[
+                        stepStyles.quickTagChip,
+                        isAdded && stepStyles.quickTagChipAdded,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          stepStyles.quickTagText,
+                          isAdded && stepStyles.quickTagTextAdded,
+                        ]}
+                      >
+                        {isAdded ? `✓ ${tag}` : `+ ${tag}`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              <TextInput
+                style={stepStyles.noteInputCompact}
+                value={field.value}
+                onChangeText={field.onChange}
+                placeholder="VD: Xe mới sạch sẽ, đón trả linh hoạt, chạy cao tốc..."
+                placeholderTextColor={Colors.neutral[400]}
+                multiline
+                maxLength={500}
+              />
+              <Text style={stepStyles.charCounter}>{(field.value || '').length}/500</Text>
+            </View>
           )}
         />
       </View>
+
+      {/* ── Hình ảnh giới thiệu xe & nội thất (Cloudinary) ── */}
+      <View style={stepStyles.configSection}>
+        <View style={stepStyles.sectionHeaderRow}>
+          <View style={[stepStyles.sectionHeader, { marginBottom: 0 }]}>
+            <Images size={18} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.sectionTitle}>Ảnh giới thiệu xe</Text>
+          </View>
+          <Text style={stepStyles.photoCountText}>
+            {tripImages.length}/{MAX_TRIP_IMAGES} ảnh
+          </Text>
+        </View>
+        <Text style={stepStyles.photoHelperCompact}>
+          Thêm ảnh ngoại thất, ghế ngồi giúp hành khách tin tưởng hơn.
+        </Text>
+
+        <View style={stepStyles.photoGrid}>
+          {tripImages.map((url: string, idx: number) => (
+            <View key={`${url}-${idx}`} style={stepStyles.photoTile}>
+              <Image source={{ uri: url }} style={stepStyles.photoThumb} />
+              {idx === 0 && (
+                <View style={stepStyles.coverBadge}>
+                  <Text style={stepStyles.coverBadgeText}>Ảnh bìa</Text>
+                </View>
+              )}
+              <Pressable
+                onPress={() => onRemoveTripImage(idx)}
+                style={stepStyles.photoRemoveBtn}
+                hitSlop={6}
+              >
+                <X size={12} color="#FFFFFF" weight="bold" />
+              </Pressable>
+            </View>
+          ))}
+
+          {pendingUploadUris.map((localUri: string, idx: number) => (
+            <View key={`pending-${localUri}-${idx}`} style={stepStyles.photoTile}>
+              <Image source={{ uri: localUri }} style={[stepStyles.photoThumb, { opacity: 0.65 }]} />
+              <View style={stepStyles.photoUploadingOverlay}>
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              </View>
+            </View>
+          ))}
+
+          {tripImages.length + pendingUploadUris.length < MAX_TRIP_IMAGES && (
+            <Pressable
+              onPress={onAddTripImages}
+              disabled={isUploadingImages}
+              style={stepStyles.photoAddTile}
+            >
+              <Camera size={22} color={BRAND_COLOR} weight="duotone" />
+              <Text style={stepStyles.photoAddText}>Thêm ảnh</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+
+      {/* ── POPUP 1: Chọn Giờ đến đích + Nhập giờ cụ thể ── */}
+      <Modal
+        visible={showTimeModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowTimeModal(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={stepStyles.popupOverlay}
+        >
+          <Pressable
+            style={stepStyles.popupBackdrop}
+            onPress={() => setShowTimeModal(false)}
+          />
+          <View style={stepStyles.popupSheet}>
+            <View style={stepStyles.popupHandle} />
+            <View style={stepStyles.popupHeader}>
+              <View style={stepStyles.popupTitleRow}>
+                <Clock size={20} color={BRAND_COLOR} weight="fill" />
+                <Text style={stepStyles.popupTitle}>Giờ đến đích mong muốn</Text>
+              </View>
+              <Pressable
+                onPress={() => setShowTimeModal(false)}
+                style={stepStyles.popupCloseBtn}
+                hitSlop={8}
+              >
+                <X size={18} color={TEXT_SECONDARY} weight="bold" />
+              </Pressable>
+            </View>
+
+            <Text style={stepStyles.popupSubLabel}>Mốc giờ phổ biến</Text>
+            <View style={stepStyles.timeGrid}>
+              {timeSlots.map((t: string) => {
+                const disabled = isSlotDisabled(t);
+                const isSelected = selectedTimeSlot === t;
+                return (
+                  <Pressable
+                    key={t}
+                    disabled={disabled}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setSelectedTimeSlot(t);
+                      setCustomTimeError(null);
+                      setShowTimeModal(false);
+                    }}
+                    style={[
+                      stepStyles.timeGridItem,
+                      isSelected && stepStyles.timeGridItemActive,
+                      disabled && stepStyles.timeChipDisabled,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        stepStyles.timeGridText,
+                        isSelected && stepStyles.timeGridTextActive,
+                        disabled && stepStyles.timeChipTextDisabled,
+                      ]}
+                    >
+                      {t}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={stepStyles.popupDivider} />
+
+            <Text style={stepStyles.popupSubLabel}>Hoặc nhập giờ cụ thể (HH:MM)</Text>
+            <View style={stepStyles.popupCustomRow}>
+              <View
+                style={[
+                  stepStyles.popupCustomInputWrap,
+                  customTimeError && { borderColor: Colors.error.main },
+                ]}
+              >
+                <Clock size={17} color={BRAND_COLOR} weight="bold" />
+                <TextInput
+                  style={stepStyles.popupCustomInput}
+                  value={customTimeText}
+                  onChangeText={handleCustomTimeChange}
+                  placeholder="VD: 07:30"
+                  placeholderTextColor={Colors.neutral[400]}
+                  keyboardType="numbers-and-punctuation"
+                  returnKeyType="done"
+                  onSubmitEditing={handleApplyCustomTime}
+                  maxLength={5}
+                />
+              </View>
+              <Pressable
+                onPress={handleApplyCustomTime}
+                style={({ pressed }) => [
+                  stepStyles.popupApplyBtn,
+                  pressed && { opacity: 0.88 },
+                ]}
+              >
+                <Text style={stepStyles.popupApplyBtnText}>Áp dụng</Text>
+              </Pressable>
+            </View>
+            {customTimeError ? (
+              <Text style={stepStyles.customTimeErrorText}>{customTimeError}</Text>
+            ) : null}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* ── POPUP 2: Chọn Chính sách hành lý ── */}
+      <Modal
+        visible={showLuggageModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowLuggageModal(false)}
+      >
+        <View style={stepStyles.popupOverlay}>
+          <Pressable
+            style={stepStyles.popupBackdrop}
+            onPress={() => setShowLuggageModal(false)}
+          />
+          <View style={stepStyles.popupSheet}>
+            <View style={stepStyles.popupHandle} />
+            <View style={stepStyles.popupHeader}>
+              <View style={stepStyles.popupTitleRow}>
+                <SuitcaseSimple size={20} color={BRAND_COLOR} weight="fill" />
+                <Text style={stepStyles.popupTitle}>Chính sách hành lý</Text>
+              </View>
+              <Pressable
+                onPress={() => setShowLuggageModal(false)}
+                style={stepStyles.popupCloseBtn}
+                hitSlop={8}
+              >
+                <X size={18} color={TEXT_SECONDARY} weight="bold" />
+              </Pressable>
+            </View>
+
+            <View style={stepStyles.luggageList}>
+              {LUGGAGE_POLICY_LIST.map((opt) => {
+                const isActive = luggagePolicy === opt.value;
+                const OptIcon = LUGGAGE_ICON_MAP[opt.value] || SuitcaseSimple;
+                return (
+                  <Pressable
+                    key={opt.value}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setValue('luggagePolicy', opt.value);
+                      setShowLuggageModal(false);
+                    }}
+                    style={[stepStyles.luggageCard, isActive && stepStyles.luggageCardActive]}
+                  >
+                    <View
+                      style={[
+                        stepStyles.luggageIconWrap,
+                        isActive && { backgroundColor: `${BRAND_COLOR}18` },
+                      ]}
+                    >
+                      <OptIcon
+                        size={20}
+                        color={isActive ? BRAND_COLOR : TEXT_SECONDARY}
+                        weight={isActive ? 'fill' : 'regular'}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          stepStyles.luggageCardTitle,
+                          isActive && { color: BRAND_COLOR, fontFamily: FontFamily.semiBold },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                      <Text style={stepStyles.luggageCardDesc}>{opt.desc}</Text>
+                    </View>
+                    {isActive && <CheckCircle size={20} color={BRAND_COLOR} weight="fill" />}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        </View>
+      </Modal>
     </Animated.View>
   );
 }
@@ -1920,104 +2466,217 @@ function Step4Config({
 // STEP 5: Xem lại + Đăng
 // ════════════════════════════════════════════════════════════════
 
-function Step5Review({ values, driverVehicles, totalGross, platformFee, driverNet, routeKm, routeHours, routeMinutes }: any) {
+function Step5Review({
+  values,
+  driverVehicles,
+  totalGross,
+  platformFee,
+  driverNet,
+  routeKm,
+  routeHours,
+  routeMinutes,
+  onEditStep,
+}: any) {
   const targetArrivalDate = values.targetArrivalTime ? new Date(values.targetArrivalTime) : null;
   const selectedVehicle = Array.isArray(driverVehicles)
     ? driverVehicles.find((v: any) => v.id === values.vehicleId) ?? driverVehicles[0]
     : null;
 
-  return (
-    <Animated.View entering={FadeInDown.duration(300)}>
-      <View style={stepStyles.sectionHeader}>
-        <CheckCircle size={20} color={BRAND_COLOR} weight="fill" />
-        <Text style={stepStyles.sectionTitle}>Xem lại chuyến xe</Text>
-      </View>
+  const arrivalTimeText = targetArrivalDate
+    ? `${String(targetArrivalDate.getHours()).padStart(2, '0')}:${String(targetArrivalDate.getMinutes()).padStart(2, '0')}`
+    : '—';
+  const arrivalDateText = targetArrivalDate
+    ? `${String(targetArrivalDate.getDate()).padStart(2, '0')}/${String(targetArrivalDate.getMonth() + 1).padStart(2, '0')}/${targetArrivalDate.getFullYear()}`
+    : '';
+  const durationLabel = `${routeHours > 0 ? `${routeHours}h` : ''}${routeMinutes}p`;
+  const hasImages = Array.isArray(values.images) && values.images.length > 0;
+  const hasNote = Boolean(values.driverNote && values.driverNote.trim().length > 0);
 
-      {/* Route summary card */}
+  return (
+    <Animated.View entering={FadeInDown.duration(300)} style={stepStyles.reviewContainer}>
+      {/* ── Thẻ 1: Hành trình & Lịch trình ── */}
       <View style={stepStyles.reviewCard}>
+        <View style={stepStyles.reviewCardTopRow}>
+          <View style={stepStyles.reviewTimeBadge}>
+            <Clock size={14} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.reviewTimeBadgeText}>
+              {arrivalTimeText}
+              {arrivalDateText ? ` · ${arrivalDateText}` : ''}
+            </Text>
+          </View>
+          <View style={stepStyles.reviewTopRight}>
+            <Text style={stepStyles.reviewDistancePill}>
+              {routeKm.toFixed(1)} km · ~{durationLabel}
+            </Text>
+            {onEditStep && (
+              <Pressable onPress={() => onEditStep(0)} hitSlop={8}>
+                <Text style={stepStyles.reviewEditLink}>Sửa</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+
         <View style={stepStyles.reviewRoute}>
           <View style={stepStyles.reviewDotLine}>
             <View style={[stepStyles.reviewDot, { backgroundColor: BRAND_COLOR }]} />
             <View style={stepStyles.reviewLine} />
             <View style={[stepStyles.reviewDot, { backgroundColor: Colors.error.main }]} />
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={stepStyles.reviewAddr} numberOfLines={2}>{values.originAddress || '—'}</Text>
-            <View style={stepStyles.reviewRouteInfo}>
-              <Text style={stepStyles.reviewRouteStat}>
-                {routeKm.toFixed(1)} km · {routeHours > 0 ? `${routeHours}h` : ''}{routeMinutes}p
+          <View style={stepStyles.reviewEndpoints}>
+            <View style={stepStyles.reviewEndpointBlock}>
+              <Text style={stepStyles.reviewEndpointLabel}>Điểm xuất phát</Text>
+              <Text style={stepStyles.reviewAddr} numberOfLines={2}>
+                {values.originAddress || '—'}
               </Text>
             </View>
-            <Text style={stepStyles.reviewAddr} numberOfLines={2}>{values.destinationAddress || '—'}</Text>
+            <View style={stepStyles.reviewEndpointBlock}>
+              <Text style={stepStyles.reviewEndpointLabel}>Điểm đến</Text>
+              <Text style={stepStyles.reviewAddr} numberOfLines={2}>
+                {values.destinationAddress || '—'}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Tóm tắt nhanh phạm vi & quy tắc chốt lịch */}
+        <View style={stepStyles.reviewMetaStrip}>
+          <View style={stepStyles.reviewMetaChip}>
+            <NavigationArrow size={13} color={BRAND_COLOR} weight="fill" />
+            <Text style={stepStyles.reviewMetaChipText}>Đón {values.pickupTimeLimitMin}p</Text>
+          </View>
+          <View style={stepStyles.reviewMetaDot} />
+          <View style={stepStyles.reviewMetaChip}>
+            <MapPin size={13} color={Colors.error.main} weight="fill" />
+            <Text style={stepStyles.reviewMetaChipText}>Trả {values.dropoffTimeLimitMin}p</Text>
+          </View>
+          <View style={stepStyles.reviewMetaDot} />
+          <View style={stepStyles.reviewMetaChip}>
+            <ShieldCheck size={13} color="#15803D" weight="fill" />
+            <Text style={stepStyles.reviewMetaChipText}>Chốt trước 24h</Text>
           </View>
         </View>
       </View>
 
-      {/* Details grid */}
-      <View style={stepStyles.reviewGrid}>
-        <ReviewItem
-          icon={Car}
-          label="Phương tiện"
-          value={selectedVehicle ? `${selectedVehicle.brand} ${selectedVehicle.model} (${selectedVehicle.licensePlate})` : `Xe #${values.vehicleId}`}
-        />
-        <ReviewItem icon={Clock} label="Đến đích ($T_0$)" value={targetArrivalDate ? formatDateTime(targetArrivalDate) : '—'} />
-        <ReviewItem icon={Users} label="Số ghế" value={`${values.seatsOffered} chỗ`} />
-        <ReviewItem icon={CurrencyCircleDollar} label="Giá/ghế" value={formatCurrency(values.pricePerSeat) + 'đ'} />
-        <ReviewItem
-          icon={Lightning}
-          label="Chế độ"
-          value={OPTIMIZATION_MODES.find((m) => m.value === values.optimizationMode)?.label ?? '—'}
-        />
-        <ReviewItem
-          icon={Timer}
-          label="Hạn chốt"
-          value="24h trước giờ đến"
-        />
-        <ReviewItem icon={NavigationArrow} label="Vùng đón" value={`${values.pickupTimeLimitMin} phút lái`} />
-        <ReviewItem icon={MapPin} label="Vùng trả" value={`${values.dropoffTimeLimitMin} phút lái`} />
-        <ReviewItem
-          icon={SuitcaseSimple}
-          label="Hành lý"
-          value={LUGGAGE_OPTIONS.find((l) => l.value === values.luggagePolicy)?.label ?? '—'}
-        />
+      {/* ── Thẻ 2: Thông tin chuyến xe ── */}
+      <View style={stepStyles.reviewCard}>
+        <View style={stepStyles.reviewSectionHeader}>
+          <Text style={stepStyles.reviewCardHeading}>Thông tin chuyến xe</Text>
+          {onEditStep && (
+            <Pressable onPress={() => onEditStep(3)} hitSlop={8}>
+              <Text style={stepStyles.reviewEditLink}>Chỉnh sửa</Text>
+            </Pressable>
+          )}
+        </View>
+
+        <View style={stepStyles.reviewRowList}>
+          <ReviewSummaryRow
+            icon={Car}
+            label="Phương tiện"
+            value={
+              selectedVehicle
+                ? `${selectedVehicle.brand} ${selectedVehicle.model} · ${selectedVehicle.licensePlate}`
+                : `Xe #${values.vehicleId}`
+            }
+          />
+          <View style={stepStyles.reviewRowDivider} />
+          <ReviewSummaryRow
+            icon={Users}
+            label="Ghế & giá vé"
+            value={`${values.seatsOffered} ghế · ${formatCurrency(values.pricePerSeat)}đ/ghế`}
+          />
+          <View style={stepStyles.reviewRowDivider} />
+          <ReviewSummaryRow
+            icon={SuitcaseSimple}
+            label="Hành lý"
+            value={getLuggagePolicyMeta(values.luggagePolicy).label}
+          />
+        </View>
+
+        {hasNote && (
+          <View style={stepStyles.reviewNoteBox}>
+            <Info size={15} color={TEXT_SECONDARY} weight="fill" style={{ marginTop: 1 }} />
+            <Text style={stepStyles.reviewNoteText}>{values.driverNote.trim()}</Text>
+          </View>
+        )}
+
+        {hasImages && (
+          <View style={stepStyles.reviewPhotosBlock}>
+            <View style={stepStyles.reviewPhotosHeader}>
+              <Images size={15} color={BRAND_COLOR} weight="fill" />
+              <Text style={stepStyles.reviewPhotosLabel}>
+                Ảnh giới thiệu ({values.images.length})
+              </Text>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={stepStyles.reviewPhotosRow}>
+                {values.images.map((url: string, idx: number) => (
+                  <Image
+                    key={`${url}-${idx}`}
+                    source={{ uri: url }}
+                    style={stepStyles.reviewPhotoItem}
+                  />
+                ))}
+              </View>
+            </ScrollView>
+          </View>
+        )}
       </View>
 
-      {/* Revenue estimate */}
+      {/* ── Thẻ 3: Doanh thu ước tính (Fintech style tối giản) ── */}
       <View style={stepStyles.revenueCard}>
-        <Text style={stepStyles.revenueTitle}>💰 Doanh thu ước tính</Text>
-        <View style={stepStyles.revenueLine}>
-          <Text style={stepStyles.revenueLabel}>Tổng ({values.seatsOffered} ghế × {formatCurrency(values.pricePerSeat)}đ)</Text>
-          <Text style={stepStyles.revenueValue}>{formatCurrency(totalGross)}đ</Text>
-        </View>
-        <View style={stepStyles.revenueLine}>
-          <Text style={stepStyles.revenueLabel}>Phí nền tảng (10%)</Text>
-          <Text style={[stepStyles.revenueValue, { color: Colors.error.main }]}>-{formatCurrency(platformFee)}đ</Text>
-        </View>
-        <View style={stepStyles.revenueDivider} />
-        <View style={stepStyles.revenueLine}>
-          <Text style={stepStyles.revenueNetLabel}>Bạn nhận</Text>
+        <View style={stepStyles.revenueHeroRow}>
+          <View style={{ flex: 1 }}>
+            <View style={stepStyles.revenueBadgeRow}>
+              <CurrencyCircleDollar size={17} color={BRAND_COLOR} weight="fill" />
+              <Text style={stepStyles.revenueHeroLabel}>Thực nhận ước tính</Text>
+            </View>
+            <Text style={stepStyles.revenueHeroSub}>
+              Khi bán đủ {values.seatsOffered} ghế
+            </Text>
+          </View>
           <Text style={stepStyles.revenueNetValue}>{formatCurrency(driverNet)}đ</Text>
         </View>
-      </View>
 
-      {values.driverNote ? (
-        <View style={stepStyles.notePreview}>
-          <Info size={16} color={TEXT_SECONDARY} />
-          <Text style={stepStyles.notePreviewText}>{values.driverNote}</Text>
+        <View style={stepStyles.revenueDivider} />
+
+        <View style={stepStyles.revenueBreakdownRow}>
+          <View style={stepStyles.revenueBreakdownItem}>
+            <Text style={stepStyles.revenueBreakdownLabel}>Tổng doanh thu</Text>
+            <Text style={stepStyles.revenueBreakdownValue}>{formatCurrency(totalGross)}đ</Text>
+          </View>
+          <View style={stepStyles.revenueBreakdownSep} />
+          <View style={stepStyles.revenueBreakdownItem}>
+            <Text style={stepStyles.revenueBreakdownLabel}>Phí nền tảng (10%)</Text>
+            <Text style={[stepStyles.revenueBreakdownValue, { color: Colors.error.main }]}>
+              -{formatCurrency(platformFee)}đ
+            </Text>
+          </View>
         </View>
-      ) : null}
+      </View>
     </Animated.View>
   );
 }
 
-function ReviewItem({ icon: Icon, label, value }: { icon: any; label: string; value: string }) {
+function ReviewSummaryRow({
+  icon: Icon,
+  label,
+  value,
+}: {
+  icon: any;
+  label: string;
+  value: string;
+}) {
   return (
-    <View style={stepStyles.reviewItem}>
-      <Icon size={16} color={BRAND_COLOR} weight="fill" />
-      <View>
-        <Text style={stepStyles.reviewItemLabel}>{label}</Text>
-        <Text style={stepStyles.reviewItemValue}>{value}</Text>
+    <View style={stepStyles.reviewRow}>
+      <View style={stepStyles.reviewRowLeft}>
+        <View style={stepStyles.reviewRowIcon}>
+          <Icon size={15} color={BRAND_COLOR} weight="fill" />
+        </View>
+        <Text style={stepStyles.reviewRowLabel}>{label}</Text>
       </View>
+      <Text style={stepStyles.reviewRowValue} numberOfLines={1}>
+        {value}
+      </Text>
     </View>
   );
 }
@@ -2397,74 +3056,266 @@ const stepStyles = StyleSheet.create({
     fontFamily: FontFamily.regular, fontSize: FontSize.bodyMd, color: TEXT_PRIMARY,
     backgroundColor: BACKGROUND,
   },
-  // ── Review styles ──
+  // ── Review styles (Step 5 Modern Minimalist) ──
+  reviewContainer: {
+    gap: 14,
+  },
   reviewCard: {
-    padding: 16, borderRadius: Radius.lg, backgroundColor: BACKGROUND,
-    borderWidth: 1, borderColor: BORDER_LIGHT, marginBottom: 16, ...Shadows.sm,
+    padding: 16,
+    borderRadius: Radius.lg,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: BORDER_LIGHT,
+    ...Shadows.xs,
   },
-  reviewRoute: { flexDirection: 'row', gap: 14 },
-  reviewDotLine: { alignItems: 'center', width: 16, paddingTop: 4 },
-  reviewDot: { width: 10, height: 10, borderRadius: 5 },
-  reviewLine: { width: 2, flex: 1, backgroundColor: Colors.neutral[300], marginVertical: 4 },
+  reviewCardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 14,
+  },
+  reviewTimeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Colors.primary[50],
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  reviewTimeBadgeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.caption,
+    color: BRAND_COLOR,
+  },
+  reviewTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  reviewDistancePill: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: TEXT_SECONDARY,
+  },
+  reviewEditLink: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: BRAND_COLOR,
+  },
+  reviewRoute: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  reviewDotLine: {
+    alignItems: 'center',
+    width: 14,
+    paddingTop: 5,
+    paddingBottom: 6,
+  },
+  reviewDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  reviewLine: {
+    width: 2,
+    flex: 1,
+    minHeight: 28,
+    backgroundColor: Colors.neutral[200],
+    marginVertical: 4,
+  },
+  reviewEndpoints: {
+    flex: 1,
+    gap: 12,
+  },
+  reviewEndpointBlock: {
+    gap: 2,
+  },
+  reviewEndpointLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: TEXT_SECONDARY,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
   reviewAddr: {
-    fontFamily: FontFamily.medium, fontSize: FontSize.bodyMd, color: TEXT_PRIMARY, lineHeight: 20,
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+    lineHeight: 20,
   },
-  reviewRouteInfo: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingVertical: 8,
+  reviewMetaStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: Colors.neutral[100],
   },
-  reviewRouteStat: {
-    fontFamily: FontFamily.regular, fontSize: FontSize.bodySm, color: TEXT_SECONDARY,
+  reviewMetaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
-  reviewGrid: {
-    flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16,
+  reviewMetaChipText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: TEXT_SECONDARY,
   },
-  reviewItem: {
-    width: (SCREEN_WIDTH - 60) / 3, flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingVertical: 10, paddingHorizontal: 10,
-    backgroundColor: Colors.neutral[50], borderRadius: Radius.sm,
+  reviewMetaDot: {
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: Colors.neutral[300],
   },
-  reviewItemLabel: {
-    fontFamily: FontFamily.regular, fontSize: 10, color: TEXT_SECONDARY,
+  reviewSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
   },
-  reviewItemValue: {
-    fontFamily: FontFamily.semiBold, fontSize: FontSize.bodySm, color: TEXT_PRIMARY,
+  reviewCardHeading: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyLg,
+    color: TEXT_PRIMARY,
+  },
+  reviewRowList: {
+    gap: 0,
+  },
+  reviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 9,
+  },
+  reviewRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  reviewRowIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: Colors.primary[50],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reviewRowLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodySm,
+    color: TEXT_SECONDARY,
+  },
+  reviewRowValue: {
+    flex: 1,
+    textAlign: 'right',
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: TEXT_PRIMARY,
+  },
+  reviewRowDivider: {
+    height: 1,
+    backgroundColor: Colors.neutral[100],
+  },
+  reviewNoteBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginTop: 10,
+    padding: 10,
+    backgroundColor: Colors.neutral[50],
+    borderRadius: Radius.sm,
+  },
+  reviewNoteText: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12.5,
+    color: TEXT_SECONDARY,
+    flex: 1,
+    lineHeight: 18,
+  },
+  reviewPhotosBlock: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: Colors.neutral[100],
+  },
+  reviewPhotosHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  reviewPhotosLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: TEXT_SECONDARY,
   },
   revenueCard: {
-    padding: 16, borderRadius: Radius.lg,
-    backgroundColor: Colors.primary[50], borderWidth: 1, borderColor: Colors.primary[200],
-    marginBottom: 16,
+    padding: 16,
+    borderRadius: Radius.lg,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
   },
-  revenueTitle: {
-    fontFamily: FontFamily.semiBold, fontSize: FontSize.bodyLg,
-    color: TEXT_PRIMARY, marginBottom: 12,
+  revenueHeroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
   },
-  revenueLine: {
-    flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'center', marginBottom: 6,
+  revenueBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
-  revenueLabel: {
-    fontFamily: FontFamily.regular, fontSize: FontSize.bodyMd, color: TEXT_SECONDARY,
+  revenueHeroLabel: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: '#166534',
   },
-  revenueValue: {
-    fontFamily: FontFamily.medium, fontSize: FontSize.bodyMd, color: TEXT_PRIMARY,
-  },
-  revenueDivider: {
-    height: 1, backgroundColor: Colors.primary[200], marginVertical: 10,
-  },
-  revenueNetLabel: {
-    fontFamily: FontFamily.semiBold, fontSize: FontSize.bodyLg, color: TEXT_PRIMARY,
+  revenueHeroSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: '#15803D',
+    marginTop: 2,
   },
   revenueNetValue: {
-    fontFamily: FontFamily.bold, fontSize: FontSize.h3, color: BRAND_COLOR,
+    fontFamily: FontFamily.bold,
+    fontSize: 22,
+    color: BRAND_COLOR,
   },
-  notePreview: {
-    flexDirection: 'row', alignItems: 'flex-start', gap: 8,
-    padding: 12, backgroundColor: Colors.neutral[50], borderRadius: Radius.sm,
+  revenueDivider: {
+    height: 1,
+    backgroundColor: '#DCFCE7',
+    marginVertical: 12,
   },
-  notePreviewText: {
-    fontFamily: FontFamily.regular, fontSize: FontSize.bodySm,
-    color: TEXT_SECONDARY, flex: 1, fontStyle: 'italic',
+  revenueBreakdownRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  revenueBreakdownItem: {
+    flex: 1,
+    gap: 2,
+  },
+  revenueBreakdownSep: {
+    width: 1,
+    height: 28,
+    backgroundColor: '#BBF7D0',
+    marginHorizontal: 14,
+  },
+  revenueBreakdownLabel: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11.5,
+    color: TEXT_SECONDARY,
+  },
+  revenueBreakdownValue: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
   },
   // ── R1: Target Arrival Calculation Card Styles ──
   arrivalCalcCard: {
@@ -2532,5 +3383,547 @@ const stepStyles = StyleSheet.create({
     color: '#166534',
     lineHeight: 16,
     marginTop: 4,
+  },
+  // ── Enhanced Step 4: Date Picker, Custom Time, Rich Luggage & Photo Upload ──
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  datePickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  calendarIconBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: BRAND_COLOR,
+    backgroundColor: Colors.primary[50],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  calendarIconBtnActive: {
+    backgroundColor: BRAND_COLOR,
+    borderColor: BRAND_COLOR,
+  },
+  customDatePill: {
+    backgroundColor: Colors.primary[50],
+    borderWidth: 1,
+    borderColor: BRAND_COLOR,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+  },
+  customDatePillText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: BRAND_COLOR,
+  },
+  customTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    backgroundColor: Colors.neutral[50],
+    borderWidth: 1,
+    borderColor: BORDER_LIGHT,
+    gap: 10,
+  },
+  customTimeLabelWrap: {
+    flex: 1,
+  },
+  customTimeLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodySm,
+    color: TEXT_PRIMARY,
+  },
+  customTimeSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: TEXT_SECONDARY,
+    marginTop: 2,
+  },
+  customTimeInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: BRAND_COLOR,
+    borderRadius: Radius.sm,
+    paddingHorizontal: 10,
+    height: 40,
+    width: 104,
+  },
+  customTimeInput: {
+    flex: 1,
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+    paddingVertical: 0,
+  },
+  customTimeErrorText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: Colors.error.main,
+    marginTop: 6,
+  },
+  luggageList: {
+    gap: 8,
+  },
+  luggageCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: BORDER_COLOR,
+    backgroundColor: BACKGROUND,
+  },
+  luggageCardActive: {
+    borderColor: BRAND_COLOR,
+    backgroundColor: Colors.primary[50],
+  },
+  luggageIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  luggageCardTitle: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+  },
+  luggageCardDesc: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: TEXT_SECONDARY,
+    marginTop: 2,
+  },
+  quickTagWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 10,
+  },
+  quickTagChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+    backgroundColor: Colors.primary[50],
+    borderWidth: 1,
+    borderColor: Colors.primary[200],
+  },
+  quickTagText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: BRAND_COLOR,
+  },
+  charCounter: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: TEXT_SECONDARY,
+    textAlign: 'right',
+    marginTop: 4,
+  },
+  photoCountText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.caption,
+    color: BRAND_COLOR,
+  },
+  photoHelperText: {
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.caption,
+    color: TEXT_SECONDARY,
+    marginBottom: 12,
+    lineHeight: 17,
+  },
+  photoGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  photoTile: {
+    width: (SCREEN_WIDTH - 60) / 3,
+    height: (SCREEN_WIDTH - 60) / 3,
+    borderRadius: Radius.md,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: Colors.neutral[100],
+    borderWidth: 1,
+    borderColor: BORDER_LIGHT,
+  },
+  photoThumb: {
+    width: '100%',
+    height: '100%',
+    resizeMode: 'cover',
+  },
+  coverBadge: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    backgroundColor: 'rgba(0, 179, 125, 0.92)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  coverBadgeText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10,
+    color: '#FFFFFF',
+  },
+  photoRemoveBtn: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoAddTile: {
+    width: (SCREEN_WIDTH - 60) / 3,
+    height: (SCREEN_WIDTH - 60) / 3,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: BRAND_COLOR,
+    backgroundColor: Colors.primary[50],
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  photoUploadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoAddText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: BRAND_COLOR,
+  },
+  reviewPhotosCard: {
+    padding: 14,
+    borderRadius: Radius.lg,
+    backgroundColor: BACKGROUND,
+    borderWidth: 1,
+    borderColor: BORDER_LIGHT,
+    marginBottom: 14,
+  },
+  reviewPhotosTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+  },
+  reviewPhotosRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  reviewPhotoItem: {
+    width: 68,
+    height: 68,
+    borderRadius: Radius.sm,
+    backgroundColor: Colors.neutral[100],
+  },
+  // ── Refactored Step 4 Compact UI & Popups ──
+  configSection: {
+    marginBottom: 18,
+  },
+  vehicleCompactCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: BORDER_LIGHT,
+    backgroundColor: BACKGROUND,
+  },
+  selectorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: BORDER_COLOR,
+    backgroundColor: BACKGROUND,
+  },
+  selectorRowPressed: {
+    backgroundColor: Colors.neutral[50],
+    borderColor: BRAND_COLOR,
+  },
+  selectorIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectorTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+  },
+  selectorSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: TEXT_SECONDARY,
+    marginTop: 1,
+  },
+  selectorValueBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.sm,
+    backgroundColor: Colors.primary[50],
+    borderWidth: 1,
+    borderColor: Colors.primary[200],
+  },
+  selectorValueBadgeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyMd,
+    color: BRAND_COLOR,
+  },
+  scheduleSummaryCard: {
+    marginTop: 10,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: Radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  scheduleSummaryTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  scheduleSummaryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  scheduleSummaryTime: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: '#15803D',
+    flexShrink: 1,
+  },
+  scheduleSummaryBadge: {
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  scheduleSummaryBadgeText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: '#166534',
+  },
+  scheduleSummaryDivider: {
+    height: 1,
+    backgroundColor: '#DCFCE7',
+    marginVertical: 8,
+  },
+  scheduleSummaryNoteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  scheduleSummaryNote: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: '#166534',
+    flex: 1,
+    lineHeight: 16,
+  },
+  optionalCaption: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: TEXT_SECONDARY,
+  },
+  quickTagScrollContent: {
+    gap: 8,
+    paddingBottom: 10,
+    paddingRight: 8,
+  },
+  quickTagChipAdded: {
+    backgroundColor: BRAND_COLOR,
+    borderColor: BRAND_COLOR,
+  },
+  quickTagTextAdded: {
+    color: '#FFFFFF',
+  },
+  noteInputCompact: {
+    borderWidth: 1.5,
+    borderColor: BORDER_COLOR,
+    borderRadius: Radius.md,
+    padding: 12,
+    minHeight: 72,
+    textAlignVertical: 'top',
+    fontFamily: FontFamily.regular,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+    backgroundColor: BACKGROUND,
+  },
+  photoHelperCompact: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: TEXT_SECONDARY,
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  // ── Popup Bottom Sheet Modals (Time & Luggage) ──
+  popupOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  popupBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+  },
+  popupSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 24,
+    ...Shadows.lg,
+  },
+  popupHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: Colors.neutral[300],
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  popupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  popupTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  popupTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.h4,
+    color: TEXT_PRIMARY,
+  },
+  popupCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: Colors.neutral[100],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  popupSubLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodySm,
+    color: TEXT_SECONDARY,
+    marginBottom: 10,
+  },
+  timeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  timeGridItem: {
+    width: Math.floor((SCREEN_WIDTH - 40 - 26) / 4),
+    paddingVertical: 11,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: BORDER_COLOR,
+    backgroundColor: BACKGROUND,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timeGridItemActive: {
+    borderColor: BRAND_COLOR,
+    backgroundColor: Colors.primary[50],
+  },
+  timeGridText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: TEXT_PRIMARY,
+  },
+  timeGridTextActive: {
+    color: BRAND_COLOR,
+  },
+  popupDivider: {
+    height: 1,
+    backgroundColor: BORDER_LIGHT,
+    marginVertical: 16,
+  },
+  popupCustomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  popupCustomInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 46,
+    paddingHorizontal: 14,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: BORDER_COLOR,
+    backgroundColor: Colors.neutral[50],
+  },
+  popupCustomInput: {
+    flex: 1,
+    fontFamily: FontFamily.bold,
+    fontSize: FontSize.bodyLg,
+    color: TEXT_PRIMARY,
+    paddingVertical: 0,
+  },
+  popupApplyBtn: {
+    height: 46,
+    paddingHorizontal: 20,
+    borderRadius: Radius.md,
+    backgroundColor: BRAND_COLOR,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  popupApplyBtnText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodyMd,
+    color: '#FFFFFF',
   },
 });

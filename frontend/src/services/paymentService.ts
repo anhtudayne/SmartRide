@@ -51,6 +51,20 @@ export const paymentService = {
   },
 
   /**
+   * [TEST] Xác nhận thanh toán nhanh không cần chuyển khoản thật (ghi nhận đầy đủ vào DB)
+   */
+  async testConfirmBookingPayment(
+    orderCode: number,
+    bookingId?: number,
+  ): Promise<BookingPaymentStatusResponse> {
+    const res = await api.post<any>('/payments/booking/test-confirm', {
+      orderCode,
+      bookingId,
+    });
+    return res.data?.data ?? res.data;
+  },
+
+  /**
    * Lấy chi tiết thông tin thanh toán của vé xe
    */
   async getBookingPaymentInfo(bookingId: number): Promise<any> {

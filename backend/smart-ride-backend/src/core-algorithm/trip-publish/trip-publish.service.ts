@@ -186,6 +186,7 @@ export class TripPublishService {
         entryPointLat: exitEntry.entryLat,
         entryPointLng: exitEntry.entryLng,
         luggagePolicy: dto.luggagePolicy ?? 'NONE',
+        images: Array.isArray(dto.images) ? dto.images.slice(0, 6) : [],
         freezeBeforeMin: dto.freezeBeforeMin ?? 1440,
         driverNote: dto.driverNote ?? null,
         status: 'OPEN_FOR_BOOKING',

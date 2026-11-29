@@ -59,6 +59,7 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { CalendarDatePickerModal } from '@/components/common/CalendarDatePickerModal';
+import { getLuggagePolicyMeta } from '@/utils/luggagePolicy';
 import {
   tripService,
   TripSearchItem,
@@ -678,7 +679,9 @@ export default function SearchResultsScreen() {
 
                     <View style={styles.luggagePill}>
                       <Suitcase size={14} color="#555555" weight="bold" />
-                      <Text style={styles.luggagePillText}>Hành lý xách tay</Text>
+                      <Text style={styles.luggagePillText}>
+                        {getLuggagePolicyMeta(item.luggagePolicy).shortLabel}
+                      </Text>
                     </View>
                   </View>
 

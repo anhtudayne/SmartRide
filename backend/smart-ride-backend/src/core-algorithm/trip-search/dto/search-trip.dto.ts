@@ -133,6 +133,9 @@ export interface TripSearchItemDto {
   badges: TripBadge[];
   acceptanceMode: 'AUTO_ACCEPT';
   etaQuality: 'ESTIMATED' | 'COMMITTED';
+  luggagePolicy?: LuggagePolicy;
+  driverNote?: string | null;
+  images?: string[];
 }
 
 export interface TripSearchResponseDto {

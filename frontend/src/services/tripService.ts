@@ -7,9 +7,11 @@
  * - Create Trip: đăng chuyến mới
  */
 
+import { Platform } from 'react-native';
 import { api } from './api';
 import { useAuthStore } from '@/stores/useAuthStore';
 import type { DriverVehicleSummary } from '@/types/user.types';
+import type { LuggagePolicyType } from '@/utils/luggagePolicy';
 
 // ──────────── Types ────────────
 
@@ -64,8 +66,9 @@ export interface CreateTripRequest {
   acceptanceStrategy?: 'AUTO_ACCEPT';
   bookingCutoffMin?: number;
   freezeBeforeMin?: number;
-  luggagePolicy?: 'NONE' | 'SMALL_ONLY' | 'ANY';
+  luggagePolicy?: LuggagePolicyType;
   driverNote?: string;
+  images?: string[];
 }
 
 export interface CreateTripResponse {
@@ -149,6 +152,38 @@ export const tripService = {
       payload,
       driverId ? { params: { driverId } } : undefined,
     );
+    return res.data?.data ?? res.data;
+  },
+
+  /**
+   * Tải ảnh giới thiệu xe / nội thất chuyến đi lên Cloudinary (POST /api/v1/trips/upload-image)
+   */
+  async uploadTripImage(imageUri: string): Promise<{ url: string; publicId?: string }> {
+    const formData = new FormData();
+    const filename = imageUri.split('/').pop() || `trip_${Date.now()}.jpg`;
+    const match = /\.(\w+)$/.exec(filename);
+    const ext = match ? match[1].toLowerCase() : 'jpeg';
+    const mimeType =
+      ext === 'png'
+        ? 'image/png'
+        : ext === 'webp'
+        ? 'image/webp'
+        : ext === 'heic'
+        ? 'image/heic'
+        : 'image/jpeg';
+
+    formData.append('file', {
+      uri: Platform.OS === 'ios' ? imageUri.replace('file://', '') : imageUri,
+      name: filename,
+      type: mimeType,
+    } as any);
+
+    const res = await api.post<any>('/v1/trips/upload-image', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+      timeout: 30000,
+    });
     return res.data?.data ?? res.data;
   },
 
@@ -291,7 +326,7 @@ export interface SearchTripParams {
   latestDeparture?: string; // HH:mm
   maxPrice?: number;
   doorToDoorOnly?: boolean;
-  luggagePolicy?: 'NONE' | 'SMALL_ONLY' | 'ANY';
+  luggagePolicy?: LuggagePolicyType;
   passengerId?: number;
   page?: number;
   limit?: number;
@@ -339,7 +374,9 @@ export interface TripSearchItem {
   badges: TripBadge[];
   acceptanceMode: 'AUTO_ACCEPT';
   etaQuality: 'ESTIMATED' | 'COMMITTED';
-  luggagePolicy?: 'NONE' | 'SMALL_ONLY' | 'ANY';
+  luggagePolicy?: LuggagePolicyType;
+  driverNote?: string | null;
+  images?: string[];
 }
 
 export interface TripSearchResponse {

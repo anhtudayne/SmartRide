@@ -142,6 +142,9 @@ export class TripSearchService {
         badges: ranked.badges,
         acceptanceMode: 'AUTO_ACCEPT',
         etaQuality: trip.isFrozen ? 'COMMITTED' : 'ESTIMATED',
+        luggagePolicy: trip.luggagePolicy,
+        driverNote: trip.driverNote || null,
+        images: Array.isArray((trip as any).images) ? (trip as any).images : [],
       };
     });
 

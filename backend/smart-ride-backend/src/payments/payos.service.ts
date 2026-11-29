@@ -604,6 +604,71 @@ export class PayosService {
   }
 
   /**
+   * Xác nhận thanh toán nhanh phục vụ kiểm thử (không cần chuyển khoản thật)
+   * Tái sử dụng 100% luồng ghi nhận DB `handleBookingPaymentSuccess` như chuyển khoản VietQR thật.
+   */
+  async simulateTestBookingPayment(orderCode: number, bookingId?: number) {
+    let resolvedBookingId = bookingId ?? null;
+    let amount = 0;
+
+    try {
+      const cached = await this.redis.get(`payos:booking:${orderCode}`);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (!resolvedBookingId && parsed.bookingId) {
+          resolvedBookingId = Number(parsed.bookingId);
+        }
+        if (parsed.amount) {
+          amount = Number(parsed.amount);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (resolvedBookingId) {
+      const booking = await this.prisma.booking.findUnique({
+        where: { id: resolvedBookingId },
+      });
+      if (!booking) {
+        throw new NotFoundException(`Không tìm thấy đặt vé #${resolvedBookingId}`);
+      }
+      if (!amount || amount <= 0) {
+        amount = Number(booking.totalPrice || 0);
+      }
+      try {
+        await this.redis.set(
+          `payos:booking:${orderCode}`,
+          JSON.stringify({ bookingId: resolvedBookingId, amount }),
+          'EX',
+          3600,
+        );
+      } catch {
+        // ignore
+      }
+    }
+
+    this.logger.log(
+      `[TEST PAYMENT] Giả lập thanh toán thành công cho orderCode=${orderCode}, bookingId=${resolvedBookingId}, amount=${amount}`,
+    );
+
+    const res = await this.handleBookingPaymentSuccess(
+      orderCode,
+      amount,
+      `TEST_NO_TRANSFER_${orderCode}`,
+    );
+
+    return {
+      status: 'PAID',
+      isProcessed: true,
+      orderCode,
+      amount,
+      bookingId: resolvedBookingId ?? res?.booking?.id,
+      booking: res?.booking,
+    };
+  }
+
+  /**
    * Kiểm tra trạng thái thanh toán vé xe theo orderCode
    */
   async checkBookingPaymentStatus(orderCode: number) {
