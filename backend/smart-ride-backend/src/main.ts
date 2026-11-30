@@ -80,6 +80,12 @@ async function bootstrap() {
 
   const port = process.env.PORT ?? 3000;
   await app.listen(port, '0.0.0.0');
+  // Tăng Keep-Alive timeout (> 60s) để tránh race-condition đóng socket sau 5s gây "Network Error" trên iOS NSURLSession
+  const httpServer = app.getHttpServer();
+  if (httpServer) {
+    httpServer.keepAliveTimeout = 65000;
+    httpServer.headersTimeout = 66000;
+  }
   console.log(`🚀 SmartRide API running on http://0.0.0.0:${port} (LAN & Localhost)`);
   console.log(`📖 Swagger docs at http://localhost:${port}/api/docs`);
 }

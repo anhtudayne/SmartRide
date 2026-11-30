@@ -1,25 +1,61 @@
 /**
  * SmartRide — HomeHeader Component
  *
- * Header chính: Avatar + Greeting + Location + Notification Bell
+ * Header Gradient Cyan -> Emerald bo góc đồng bộ với Profile, Chuyến đi và Tìm kiếm:
+ * - Avatar viền trắng + lời chào theo khung giờ + tên gọn (tự lọc phần trong ngoặc như "(Hành khách)")
+ * - Badge vị trí dạng kính mờ
+ * - Nút thông báo kính mờ kèm badge số chưa đọc + hiệu ứng nhấn mượt
+ * - Khoảng đệm dưới để thẻ SearchBarButton nổi gối lên đường cong header
  */
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet, Image } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Bell, MapPin } from 'phosphor-react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
+import Animated, {
+  FadeIn,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
+import { Colors } from '@/constants/colors';
+import { FontFamily } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
 
 interface HomeHeaderProps {
   userName: string;
   location?: string;
   avatarUrl?: string;
   unreadCount: number;
+  topInset?: number;
   onBellPress: () => void;
   onAvatarPress: () => void;
+}
+
+function getTimeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) return 'Chào buổi sáng';
+  if (hour >= 12 && hour < 18) return 'Chào buổi chiều';
+  return 'Chào buổi tối';
+}
+
+function sanitizeDisplayName(rawName: string): {
+  firstName: string;
+  initial: string;
+} {
+  const cleaned = (rawName || '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) {
+    return { firstName: 'Bạn', initial: 'B' };
+  }
+  const parts = cleaned.split(' ').filter(Boolean);
+  const firstName = parts[parts.length - 1] || cleaned;
+  const initial = firstName.charAt(0).toUpperCase();
+  return { firstName, initial };
 }
 
 export default function HomeHeader({
@@ -27,161 +63,245 @@ export default function HomeHeader({
   location = 'TP. Hồ Chí Minh',
   avatarUrl,
   unreadCount,
+  topInset = 0,
   onBellPress,
   onAvatarPress,
 }: HomeHeaderProps) {
-  return (
-    <Animated.View entering={FadeInDown.duration(400).delay(100)} style={styles.container}>
-      {/* Avatar + Greeting */}
-      <Pressable onPress={onAvatarPress} style={styles.leftSection}>
-        <View style={styles.avatarContainer}>
-          {avatarUrl ? (
-            <Image source={{ uri: avatarUrl }} style={styles.avatar} />
-          ) : (
-            <View style={styles.avatarFallback}>
-              <Text style={styles.avatarText}>{userName.charAt(0).toUpperCase()}</Text>
-            </View>
-          )}
-          <View style={styles.onlineDot} />
-        </View>
-        <View style={styles.greetingContainer}>
-          <Text style={styles.greeting}>
-            Xin chào, <Text style={styles.userName}>{userName}</Text>! 👋
-          </Text>
-          <View style={styles.locationRow}>
-            <MapPin size={14} color={BRAND_COLOR} weight="fill" />
-            <Text style={styles.location} numberOfLines={1}>{location}</Text>
-          </View>
-        </View>
-      </Pressable>
+  const bellScale = useSharedValue(1);
+  const { firstName, initial } = sanitizeDisplayName(userName);
+  const timeGreeting = getTimeGreeting();
 
-      {/* Bell Icon */}
-      <Pressable
-        onPress={onBellPress}
-        style={({ pressed }) => [styles.bellButton, pressed && styles.bellPressed]}
-        hitSlop={8}
-      >
-        <Bell size={24} color={Colors.neutral[800]} weight="regular" />
-        {unreadCount > 0 && (
-          <Animated.View entering={FadeInDown.duration(300)} style={styles.badge}>
-            <Text style={styles.badgeText}>
-              {unreadCount > 9 ? '9+' : unreadCount}
+  const bellAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: bellScale.value }],
+  }));
+
+  return (
+    <LinearGradient
+      colors={['#009EFD', '#12C9B4', '#2AF598']}
+      locations={[0, 0.55, 1]}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={[
+        styles.headerGradient,
+        { paddingTop: topInset + Spacing.sm },
+      ]}
+    >
+      {/* Lớp họa tiết vòng sáng nhẹ tạo chiều sâu hiện đại */}
+      <View style={styles.orbTopRight} pointerEvents="none" />
+      <View style={styles.orbBottomLeft} pointerEvents="none" />
+
+      <View style={styles.topRow}>
+        {/* Avatar + Lời chào */}
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync();
+            onAvatarPress();
+          }}
+          style={({ pressed }) => [
+            styles.leftSection,
+            pressed && { opacity: 0.88 },
+          ]}
+        >
+          <View style={styles.avatarWrap}>
+            {avatarUrl ? (
+              <Image source={{ uri: avatarUrl }} style={styles.avatarImg} />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <Text style={styles.avatarInitial}>{initial}</Text>
+              </View>
+            )}
+            <View style={styles.onlineDot} />
+          </View>
+
+          <View style={styles.greetingCol}>
+            <Text style={styles.subGreeting}>{timeGreeting}</Text>
+            <Text style={styles.userName} numberOfLines={1}>
+              {firstName}
             </Text>
-          </Animated.View>
-        )}
-      </Pressable>
-    </Animated.View>
+            <View style={styles.locationPill}>
+              <MapPin size={11} color="#FFFFFF" weight="fill" />
+              <Text style={styles.locationText} numberOfLines={1}>
+                {location}
+              </Text>
+            </View>
+          </View>
+        </Pressable>
+
+        {/* Nút chuông thông báo kính mờ */}
+        <Animated.View style={bellAnimStyle}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync();
+              onBellPress();
+            }}
+            onPressIn={() => {
+              bellScale.value = withSpring(0.92, { damping: 16 });
+            }}
+            onPressOut={() => {
+              bellScale.value = withSpring(1, { damping: 16 });
+            }}
+            style={styles.bellButton}
+            hitSlop={8}
+            accessibilityLabel="Thông báo"
+          >
+            <Bell size={22} color="#FFFFFF" weight="bold" />
+            {unreadCount > 0 && (
+              <Animated.View entering={FadeIn.duration(250)} style={styles.badge}>
+                <Text style={styles.badgeText}>
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </Text>
+              </Animated.View>
+            )}
+          </Pressable>
+        </Animated.View>
+      </View>
+    </LinearGradient>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  headerGradient: {
+    paddingHorizontal: Spacing.lg,
+    paddingBottom: 56,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+    position: 'relative',
+    overflow: 'hidden',
+    shadowColor: '#005F73',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.16,
+    shadowRadius: 16,
+    elevation: 7,
+  },
+  orbTopRight: {
+    position: 'absolute',
+    top: -36,
+    right: -24,
+    width: 150,
+    height: 150,
+    borderRadius: 75,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  orbBottomLeft: {
+    position: 'absolute',
+    bottom: -48,
+    left: -28,
+    width: 130,
+    height: 130,
+    borderRadius: 65,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.xl,
-    paddingVertical: Spacing.md,
+    gap: 12,
+    paddingTop: 4,
   },
   leftSection: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
-    gap: Spacing.md,
+    gap: 13,
   },
-  avatarContainer: {
+  avatarWrap: {
     position: 'relative',
   },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: Colors.neutral[200],
+  avatarImg: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    borderWidth: 2.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
   },
   avatarFallback: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: Colors.primary[100],
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    borderWidth: 2.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: Colors.neutral[0],
-    ...Shadows.sm,
   },
-  avatarText: {
+  avatarInitial: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.h4,
-    color: Colors.primary[700],
+    fontSize: 20,
+    color: '#FFFFFF',
   },
   onlineDot: {
     position: 'absolute',
     bottom: 1,
     right: 1,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: Colors.success.main,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#22C55E',
     borderWidth: 2,
-    borderColor: Colors.neutral[0],
+    borderColor: '#FFFFFF',
   },
-  greetingContainer: {
+  greetingCol: {
     flex: 1,
     gap: 2,
   },
-  greeting: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodyMd,
-    color: Colors.neutral[700],
+  subGreeting: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.9)',
   },
   userName: {
-    fontFamily: FontFamily.semiBold,
-    color: Colors.neutral[900],
+    fontFamily: FontFamily.bold,
+    fontSize: 20,
+    color: '#FFFFFF',
+    letterSpacing: -0.3,
+    lineHeight: 24,
   },
-  locationRow: {
+  locationPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'flex-start',
     gap: 4,
+    marginTop: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
   },
-  location: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[500],
-    flex: 1,
+  locationText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#FFFFFF',
   },
   bellButton: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: Colors.neutral[0],
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.32)',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 0, 0, 0.05)',
-    ...Shadows.sm,
-  },
-  bellPressed: {
-    backgroundColor: Colors.neutral[100],
-    transform: [{ scale: 0.95 }],
   },
   badge: {
     position: 'absolute',
-    top: 6,
-    right: 6,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
+    top: -2,
+    right: -2,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: Colors.error.main,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
     borderWidth: 2,
-    borderColor: Colors.neutral[0],
+    borderColor: '#FFFFFF',
   },
   badgeText: {
     fontFamily: FontFamily.bold,
     fontSize: 10,
-    color: Colors.neutral[0],
+    color: '#FFFFFF',
     lineHeight: 12,
   },
 });

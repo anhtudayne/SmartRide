@@ -1,28 +1,39 @@
 /**
- * SmartRide — Passenger Home Screen (Stage 3A)
+ * SmartRide — Passenger Home Screen
  *
- * Màn hình chính hành khách — 8 sections:
- * 1. Header (Avatar + Greeting + Bell)
- * 2. Search Bar (Pressable)
- * 3. Active Trip Card (conditional)
- * 4. Promotions Carousel
- * 5. Recent Trips (horizontal chips)
- * 6. Popular Routes (vertical cards)
- * 7. Safety Tips (expandable)
- * 8. Why SmartRide (feature cards)
+ * Bố cục khoa học, hiện đại và đồng bộ hệ thống giao diện SmartRide:
+ * 1. Header Gradient Cyan -> Emerald bo góc (Lời chào gọn + Vị trí + Thông báo)
+ * 2. Thẻ Tìm kiếm nổi gối lên đường cong Header (Bạn muốn đi tới đâu? + Đặt hộ + Điểm đến nhanh)
+ * 3. Thẻ Chuyến đi đang chạy / Sắp tới (nếu có) — nhấn mở trực tiếp Theo dõi hoặc Vé
+ * 4. Carousel Banner Ưu đãi & Tiện ích (hiệu ứng scale + phân trang mượt)
+ * 5. Chuyến đi gần đây (định dạng ngày giờ VN chuẩn + nút Đặt lại nhanh)
+ * 6. Tuyến phổ biến (thẻ nền sáng hiện đại + nhấn tìm tuyến ngay)
+ * 7. Mẹo di chuyển an toàn (mở rộng mượt)
+ * 8. Tại sao chọn SmartRide?
  */
 
 import React, { useCallback } from 'react';
-import { ScrollView, View, RefreshControl, StyleSheet, Text } from 'react-native';
+import {
+  ScrollView,
+  View,
+  RefreshControl,
+  StyleSheet,
+  Text,
+} from 'react-native';
 import LottieView from 'lottie-react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { useHomeStore } from '@/stores/useHomeStore';
 import { useNotificationStore } from '@/stores/useNotificationStore';
 import { useAuthStore } from '@/stores/useAuthStore';
+import type {
+  PopularRoute,
+  Promotion,
+  RecentTrip,
+} from '@/types/notification.types';
 import {
   HomeHeader,
   SearchBarButton,
@@ -34,13 +45,13 @@ import {
   WhySmartRideSection,
   SectionHeader,
 } from '@/components/home';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+const SCREEN_BG = '#F3F7F6';
 
 export default function HomeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  // Stores
   const {
     popularRoutes,
     recentTrips,
@@ -55,19 +66,17 @@ export default function HomeScreen() {
   const { unreadCount, fetchUnreadCount } = useNotificationStore();
   const user = useAuthStore((s) => s.user);
 
-  // Fetch data on screen focus
   useFocusEffect(
     useCallback(() => {
       fetchHomeData();
       fetchUnreadCount();
-    }, []),
+    }, [fetchHomeData, fetchUnreadCount]),
   );
 
-  // Pull-to-Refresh
   const onRefresh = useCallback(() => {
     refreshHomeData();
     fetchUnreadCount();
-  }, []);
+  }, [refreshHomeData, fetchUnreadCount]);
 
   // Navigation handlers
   const handleSearchPress = () => {
@@ -88,6 +97,27 @@ export default function HomeScreen() {
     });
   };
 
+  const handlePromotionPress = (promo: Promotion) => {
+    if (promo.iconType === 'users') {
+      handleBookForOther();
+    } else {
+      handleSearchPress();
+    }
+  };
+
+  const handleRecentTripPress = (trip: RecentTrip) => {
+    const dest = trip.rawDestination || trip.destination;
+    if (dest) {
+      handleQuickDestination(dest);
+    } else {
+      handleSearchPress();
+    }
+  };
+
+  const handlePopularRoutePress = (route: PopularRoute) => {
+    handleQuickDestination(route.destination);
+  };
+
   const handleBellPress = () => {
     router.push('/(passenger)/notifications');
   };
@@ -97,6 +127,22 @@ export default function HomeScreen() {
   };
 
   const handleActiveTripPress = () => {
+    if (
+      activeTrip &&
+      (activeTrip.status === 'IN_PROGRESS' ||
+        activeTrip.status === 'PICKED_UP' ||
+        activeTrip.status === 'DRIVER_ARRIVING') &&
+      activeTrip.tripId
+    ) {
+      router.push({
+        pathname: '/(passenger)/trips/live-tracking' as any,
+        params: {
+          bookingId: String(activeTrip.id),
+          tripId: String(activeTrip.tripId),
+        },
+      });
+      return;
+    }
     router.push('/(passenger)/trips' as any);
   };
 
@@ -115,19 +161,13 @@ export default function HomeScreen() {
   }
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      {/* ─── Ambient Top Aura (Be & GreenSM style) ─── */}
-      <LinearGradient
-        colors={['rgba(0, 179, 125, 0.15)', 'rgba(0, 179, 125, 0.03)', 'transparent']}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 1 }}
-        style={styles.ambientAura}
-        pointerEvents="none"
-      />
-
+    <View style={styles.screen}>
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: insets.bottom + 98 },
+        ]}
         showsVerticalScrollIndicator={false}
         bounces
         refreshControl={
@@ -139,33 +179,37 @@ export default function HomeScreen() {
           />
         }
       >
-        {/* ─── Section 1: Header ─── */}
+        {/* ─── 1. Header Gradient bo góc đồng bộ ─── */}
         <HomeHeader
-          userName={user?.fullname?.split(' ').pop() || 'Bạn'}
+          userName={user?.fullname || 'Bạn'}
           avatarUrl={user?.avatarUrl || undefined}
           unreadCount={unreadCount}
+          topInset={insets.top}
           onBellPress={handleBellPress}
           onAvatarPress={handleAvatarPress}
         />
 
-        {/* ─── Section 2: Search Bar ─── */}
+        {/* ─── 2. Thẻ Tìm kiếm nổi gối lên Header ─── */}
         <SearchBarButton
           onPress={handleSearchPress}
           onBookForOtherPress={handleBookForOther}
           onQuickDestinationPress={handleQuickDestination}
         />
 
-        {/* ─── Section 3: Active Trip Card (conditional) ─── */}
+        {/* ─── 3. Thẻ Chuyến đi hoạt động / Sắp tới ─── */}
         {activeTrip && (
           <ActiveTripCard trip={activeTrip} onPress={handleActiveTripPress} />
         )}
 
-        {/* ─── Section 4: Promotions Carousel ─── */}
+        {/* ─── 4. Carousel Banner Ưu đãi & Tiện ích ─── */}
         {promotions.length > 0 && (
-          <PromotionCarousel promotions={promotions} />
+          <PromotionCarousel
+            promotions={promotions}
+            onPress={handlePromotionPress}
+          />
         )}
 
-        {/* ─── Section 5: Recent Trips ─── */}
+        {/* ─── 5. Chuyến đi gần đây ─── */}
         {recentTrips.length > 0 && (
           <View style={styles.section}>
             <SectionHeader
@@ -173,37 +217,43 @@ export default function HomeScreen() {
               actionText="Xem tất cả"
               onAction={() => router.push('/(passenger)/trips')}
             />
-            <RecentTripChips trips={recentTrips} />
+            <RecentTripChips
+              trips={recentTrips}
+              onPress={handleRecentTripPress}
+            />
           </View>
         )}
 
-        {/* ─── Section 6: Popular Routes ─── */}
+        {/* ─── 6. Tuyến phổ biến ─── */}
         {popularRoutes.length > 0 && (
           <View style={styles.section}>
             <SectionHeader
               title="Tuyến phổ biến"
-              actionText="Xem tất cả"
-              onAction={() => {}}
+              subtitle="Chọn nhanh tuyến xe ghép đang mở chỗ"
+              actionText="Tìm thêm"
+              onAction={handleSearchPress}
             />
             {popularRoutes.map((route, index) => (
-              <PopularRouteCard key={route.id} route={route} index={index} />
+              <PopularRouteCard
+                key={route.id}
+                route={route}
+                index={index}
+                onPress={handlePopularRoutePress}
+              />
             ))}
           </View>
         )}
 
-        {/* ─── Section 7: Safety Tips ─── */}
+        {/* ─── 7. Mẹo an toàn ─── */}
         <View style={styles.section}>
           <SafetyTipsSection />
         </View>
 
-        {/* ─── Section 8: Why SmartRide ─── */}
+        {/* ─── 8. Tại sao chọn SmartRide? ─── */}
         <View style={styles.section}>
           <SectionHeader title="Tại sao chọn SmartRide?" />
           <WhySmartRideSection />
         </View>
-
-        {/* Bottom padding (avoid tab bar overlap) */}
-        <View style={styles.bottomPadding} />
       </ScrollView>
     </View>
   );
@@ -212,20 +262,13 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#F8FAF9', // Porcelain white-mint background
-  },
-  ambientAura: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 300,
+    backgroundColor: SCREEN_BG,
   },
   loadingContainer: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Colors.neutral[50],
+    backgroundColor: SCREEN_BG,
     gap: Spacing.md,
   },
   loadingLottie: {
@@ -241,12 +284,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingBottom: 20,
+    flexGrow: 1,
   },
   section: {
-    marginBottom: Spacing.lg,
-  },
-  bottomPadding: {
-    height: 96, // Tab bar height + safe area
+    marginBottom: 20,
   },
 });

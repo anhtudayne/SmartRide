@@ -23,7 +23,7 @@ interface HomeState {
   clearActiveTrip: () => void;
 }
 
-export const useHomeStore = create<HomeState>((set) => ({
+export const useHomeStore = create<HomeState>((set, get) => ({
   // ─── Initial State ───
   popularRoutes: [],
   recentTrips: [],
@@ -34,9 +34,16 @@ export const useHomeStore = create<HomeState>((set) => ({
 
   // ─── Actions ───
 
-  /** Fetch tất cả data cho Home Screen */
+  /** Fetch tất cả data cho Home Screen (không flash loading toàn màn hình khi đã có cache) */
   fetchHomeData: async () => {
-    set({ isLoading: true });
+    const state = get();
+    const hasCachedData =
+      state.promotions.length > 0 ||
+      state.popularRoutes.length > 0 ||
+      state.recentTrips.length > 0;
+    if (!hasCachedData) {
+      set({ isLoading: true });
+    }
     try {
       const [popularRoutes, recentTrips, activeTrip, promotions] = await Promise.all([
         homeService.getPopularRoutes(),

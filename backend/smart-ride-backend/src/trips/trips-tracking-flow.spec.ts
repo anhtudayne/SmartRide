@@ -448,4 +448,31 @@ describe('TripsService Tracking Lifecycle & Privacy (Sprint 6 Tasks 6.3, 6.4, 6.
     });
     expect(driverView.routeStops).toHaveLength(6);
   });
+
+  it('tracks passenger pickup up to 100% and locks progress at 100% once PICKED_UP', async () => {
+    await service.startTrip(10, 20);
+
+    // Driver confirms Passenger 1 pickup (Stop 2 -> ARRIVED -> COMPLETED)
+    await service.updateStopStatus(10, 2, 20, { status: StopStatus.ARRIVED });
+    const arrivedView: any = await service.getTrackingOverview(10, {
+      userId: 501,
+      role: Role.PASSENGER,
+      bookingId: 101,
+    });
+    expect(arrivedView.myBooking.journeyStatus).toBe('ARRIVED');
+    expect(arrivedView.myBooking.progressPercent).toBe(100);
+    expect(arrivedView.myBooking.etaMin).toBe(0);
+
+    await service.updateStopStatus(10, 2, 20, { status: StopStatus.COMPLETED });
+    const boardedView: any = await service.getTrackingOverview(10, {
+      userId: 501,
+      role: Role.PASSENGER,
+      bookingId: 101,
+    });
+    expect(boardedView.myBooking.status).toBe(BookingStatus.PICKED_UP);
+    expect(boardedView.myBooking.journeyStatus).toBe('IN_TRANSIT');
+    expect(boardedView.myBooking.progressPercent).toBe(100);
+    expect(boardedView.myBooking.etaMin).toBe(0);
+    expect(boardedView.myBooking.distanceM).toBe(0);
+  });
 });

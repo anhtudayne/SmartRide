@@ -5,6 +5,7 @@ import {
   Patch,
   Body,
   Param,
+  Query,
   ParseIntPipe,
 } from '@nestjs/common';
 import {
@@ -177,11 +178,17 @@ export class TripsController {
     @CurrentUser('userId') userId: number,
     @CurrentUser('role') role: string,
     @CurrentUser('driverId') driverId?: number,
+    @Query('bookingId') bookingId?: string,
   ) {
+    const parsedBookingId =
+      bookingId && !Number.isNaN(Number(bookingId))
+        ? Number(bookingId)
+        : undefined;
     return this.tripsService.getTrackingOverview(id, {
       userId,
       role,
       driverId,
+      bookingId: parsedBookingId,
     });
   }
 

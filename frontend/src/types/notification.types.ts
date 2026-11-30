@@ -8,6 +8,7 @@
 export type NotificationType =
   | 'BOOKING_CONFIRMED'
   | 'BOOKING_CANCELLED'
+  | 'BOOKING_REFUND'
   | 'TRIP_FROZEN'
   | 'TRIP_REMINDER'
   | 'DRIVER_ARRIVING'
@@ -15,7 +16,8 @@ export type NotificationType =
   | 'TRIP_COMPLETED'
   | 'PROMOTION'
   | 'SYSTEM'
-  | 'REVIEW_RECEIVED';
+  | 'REVIEW_RECEIVED'
+  | 'REVIEW_REMINDER';
 
 // ─── Notification ───
 export interface Notification {
@@ -36,17 +38,22 @@ export interface PopularRoute {
   minPrice: number;
   tripCount: number;
   emoji: string;
+  imageHint?: 'mountain' | 'beach' | 'city';
 }
 
 export interface RecentTrip {
   id: string;
   destination: string;
+  rawDestination?: string;
+  origin?: string;
   price: number;
   date: string;
+  status?: string;
 }
 
 export interface ActiveTrip {
   id: string;
+  tripId?: string;
   driverName: string;
   driverAvatar?: string;
   vehicleName: string;
@@ -54,7 +61,11 @@ export interface ActiveTrip {
   etaMinutes: number;
   origin: string;
   destination: string;
-  status: 'DRIVER_ARRIVING' | 'IN_PROGRESS';
+  isFrozen?: boolean;
+  isPickedUp?: boolean;
+  departureTimeIso?: string;
+  targetArrivalTimeIso?: string;
+  status: 'DRIVER_ARRIVING' | 'IN_PROGRESS' | 'PICKED_UP' | 'UPCOMING';
 }
 
 export interface Promotion {
@@ -62,6 +73,9 @@ export interface Promotion {
   title: string;
   description: string;
   discountPercent?: number;
+  badge?: string;
+  iconType?: 'discount' | 'clock' | 'users';
+  ctaText?: string;
   route?: string;
   validUntil: string;
   gradient: [string, string];

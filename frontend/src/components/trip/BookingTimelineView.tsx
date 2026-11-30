@@ -1,42 +1,31 @@
 /**
- * SmartRide — BookingTimelineView Component (Sprint 5 — Task 5.7)
+ * SmartRide — Compact 4-Step Horizontal Trip Stepper (BookingTimelineView)
  *
- * Hiển thị tiến trình trực quan 7 mốc của một đặt chỗ:
- * 1. Đặt chỗ thành công (Xác nhận tức thì AUTO_ACCEPT)
- * 2. Tối ưu ghép chuyến ngầm (Sắp xếp lộ trình đón/trả tiện nhất)
- * 3. Chốt lịch cam kết (Freeze T-2h): Khung giờ đón cam kết ±10 phút được khóa cố định
- * 4. Nhắc nhở chuẩn bị (T-30p): Chuẩn bị tại điểm đón đã hẹn
- * 5. Bắt đầu hành trình: Xe xuất phát đón khách
- * 6. Đón bạn tận nơi: Lên xe theo khung giờ cam kết
- * 7. Đến nơi an toàn & Hoàn thành chuyến đi
- *
- * - Mốc đã qua: màu xanh Emerald kèm dấu tick
- * - Mốc hiện tại: viền sáng Emerald nổi bật
- * - Mốc tương lai: màu xám trung tính
+ * Hiển thị tiến trình chuyến đi gọn gàng theo chiều ngang (tối đa 4 bước đến mốc Đã đón):
+ * 1. Đặt vé   -> Đã xác nhận chỗ
+ * 2. Chốt giờ -> Chốt khung giờ đón trước 24h
+ * 3. Đang đón -> Tài xế đã xuất phát và đang đến điểm đón
+ * 4. Đã đón   -> Hành khách đã lên xe an toàn (100%)
  */
 
-import React, { useState } from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import React from 'react';
+import { View, Text, StyleSheet } from 'react-native';
 import {
-  CheckCircle,
-  LockKey,
-  BellRinging,
+  Check,
+  Ticket,
+  Clock,
   Car,
-  MapPin,
-  FlagCheckered,
-  Sparkle,
-  CaretDown,
-  CaretUp,
+  UserCheck,
 } from 'phosphor-react-native';
-import * as Haptics from 'expo-haptics';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius } from '@/constants/spacing';
+import { FontFamily } from '@/constants/typography';
+import type { PassengerJourneyStatus } from '@/hooks/useTripTrackingSocket';
 
 export interface BookingTimelineViewProps {
   isFrozen: boolean;
   bookingStatus: string;
   tripStatus?: string;
+  journeyStatus?: PassengerJourneyStatus;
   departureTimeIso?: string;
   windowRangeStr: string;
   promisedTimeStr: string;
@@ -45,379 +34,293 @@ export interface BookingTimelineViewProps {
 
 type StepState = 'COMPLETED' | 'CURRENT' | 'UPCOMING';
 
-interface TimelineMilestone {
-  id: string;
-  title: string;
-  subtitle: string;
-  icon: any;
-  state: StepState;
-}
-
 export default function BookingTimelineView({
   isFrozen,
   bookingStatus,
   tripStatus,
-  departureTimeIso,
+  journeyStatus,
   windowRangeStr,
-  promisedTimeStr,
-  defaultExpanded = false,
 }: BookingTimelineViewProps) {
-  const [expanded, setExpanded] = useState<boolean>(defaultExpanded);
-
   const isCompleted =
+    journeyStatus === 'COMPLETED' ||
     bookingStatus === 'COMPLETED' ||
     bookingStatus === 'DROPPED_OFF' ||
     tripStatus === 'COMPLETED';
-  const isPickedUp = bookingStatus === 'PICKED_UP' || bookingStatus === 'IN_TRANSIT';
-  const isInProgress = tripStatus === 'IN_PROGRESS' || isPickedUp;
 
-  const minutesUntilDeparture = departureTimeIso
-    ? (new Date(departureTimeIso).getTime() - Date.now()) / 60000
-    : 999;
-  const isWithin30Min = isFrozen && minutesUntilDeparture <= 30 && minutesUntilDeparture > -60;
+  const isPickedUp =
+    !isCompleted &&
+    (journeyStatus === 'IN_TRANSIT' ||
+      bookingStatus === 'PICKED_UP' ||
+      bookingStatus === 'IN_TRANSIT');
 
-  // Xác định chỉ số mốc hiện tại (0..6)
-  let currentStepIdx = 2; // Mặc định sau khi đặt xong (đã qua bước 0 & 1, đang chờ Freeze ở bước 2)
-  if (isCompleted) {
-    currentStepIdx = 7; // Tất cả hoàn thành
-  } else if (isPickedUp) {
-    currentStepIdx = 6; // Đã lên xe, đang tiến tới hoàn thành
-  } else if (isInProgress) {
-    currentStepIdx = 5; // Xe đã bắt đầu chạy, đang đến đón
-  } else if (isWithin30Min) {
-    currentStepIdx = 4; // Đã nhắc nhở T-30p, chuẩn bị xe xuất phát
+  const isArrived = !isCompleted && !isPickedUp && journeyStatus === 'ARRIVED';
+
+  const isEnRoute =
+    !isCompleted &&
+    !isPickedUp &&
+    (journeyStatus === 'EN_ROUTE' ||
+      journeyStatus === 'APPROACHING' ||
+      isArrived ||
+      tripStatus === 'IN_PROGRESS');
+
+  // Bước hiện tại (0..4):
+  // 0: Đặt vé (luôn xong)
+  // 1: Chốt giờ (CURRENT nếu chưa freeze, COMPLETED nếu đã freeze)
+  // 2: Đang đón (CURRENT khi xe đang chạy đến đón, COMPLETED khi đã đón)
+  // 3: Đã đón (COMPLETED khi đã đón / hoàn thành)
+  let completedUpTo = 0; // index lớn nhất đã COMPLETED
+  let currentIdx = 1;
+
+  if (isCompleted || isPickedUp) {
+    completedUpTo = 3;
+    currentIdx = 4; // Cả 4 bước hoàn tất
+  } else if (isEnRoute) {
+    completedUpTo = 1;
+    currentIdx = 2;
   } else if (isFrozen) {
-    currentStepIdx = 3; // Đã chốt lịch Freeze T-2h, đang ở giai đoạn chuẩn bị đón
+    completedUpTo = 1;
+    currentIdx = 2;
+  } else {
+    completedUpTo = 0;
+    currentIdx = 1;
   }
 
-  const getStepState = (index: number): StepState => {
-    if (index < currentStepIdx) return 'COMPLETED';
-    if (index === currentStepIdx) return 'CURRENT';
+  const getStepState = (idx: number): StepState => {
+    if (idx <= completedUpTo) return 'COMPLETED';
+    if (idx === currentIdx) return 'CURRENT';
     return 'UPCOMING';
   };
 
-  const milestones: TimelineMilestone[] = [
-    {
-      id: 'booked',
-      title: 'Đặt chỗ thành công (AUTO_ACCEPT)',
-      subtitle: 'Xác nhận vé tức thì, giữ ghế an toàn trên chuyến',
-      icon: CheckCircle,
-      state: getStepState(0),
-    },
-    {
-      id: 'optimized',
-      title: 'Tối ưu ghép chuyến ngầm',
-      subtitle: 'Sắp xếp thứ tự đón/trả 3 pha tiện lợi nhất',
-      icon: Sparkle,
-      state: getStepState(1),
-    },
-    {
-      id: 'frozen',
-      title: 'Chốt lịch cam kết (Freeze T-2h)',
-      subtitle: isFrozen
-        ? `Đã khóa khung giờ đón cam kết (±10p): ${windowRangeStr} (Dự kiến ${promisedTimeStr})`
-        : 'Khóa lộ trình & chốt khung giờ đón ±10 phút trước khởi hành 2 tiếng',
-      icon: LockKey,
-      state: getStepState(2),
-    },
-    {
-      id: 'remind',
-      title: 'Nhắc nhở chuẩn bị (T-30p)',
-      subtitle: 'Gửi thông báo nhắc chuẩn bị tại điểm đón đã hẹn',
-      icon: BellRinging,
-      state: getStepState(3),
-    },
-    {
-      id: 'started',
-      title: 'Bắt đầu hành trình',
-      subtitle: isInProgress
-        ? 'Tài xế đang di chuyển thực tế và phát tín hiệu GPS trực tiếp'
-        : 'Tài xế xuất phát di chuyển theo lộ trình 3 pha đã khóa',
-      icon: Car,
-      state: getStepState(4),
-    },
-    {
-      id: 'pickup',
-      title: 'Đón bạn tận nơi',
-      subtitle: isPickedUp
-        ? 'Bạn đã lên xe an toàn • Đang trên hành trình về điểm trả'
-        : `Lên xe trong khung giờ cam kết ${windowRangeStr}`,
-      icon: MapPin,
-      state: getStepState(5),
-    },
-    {
-      id: 'completed',
-      title: 'Đến nơi an toàn & Hoàn thành',
-      subtitle: 'Trả khách tận nơi và kết thúc chuyến đi',
-      icon: FlagCheckered,
-      state: getStepState(6),
-    },
+  const steps = [
+    { id: 'booked', label: 'Đặt vé', icon: Ticket, state: getStepState(0) },
+    { id: 'frozen', label: 'Chốt giờ', icon: Clock, state: getStepState(1) },
+    { id: 'enroute', label: 'Đang đón', icon: Car, state: getStepState(2) },
+    { id: 'picked', label: 'Đã đón', icon: UserCheck, state: getStepState(3) },
   ];
 
+  const captionText = isCompleted
+    ? 'Chuyến đi đã hoàn thành an toàn.'
+    : isPickedUp
+    ? 'Đã đón bạn lên xe — Chúc bạn có chuyến đi thoải mái!'
+    : isArrived
+    ? 'Tài xế đã có mặt tại điểm đón và đang chờ bạn.'
+    : isEnRoute
+    ? 'Tài xế đã xuất phát và đang di chuyển tới điểm đón.'
+    : isFrozen
+    ? `Đã chốt khung giờ đón ${windowRangeStr}. Chờ tài xế xuất phát.`
+    : 'Khung giờ đón chính xác sẽ được chốt trước 24 giờ.';
+
   return (
-    <View style={styles.container}>
-      <Pressable
-        onPress={() => {
-          Haptics.selectionAsync();
-          setExpanded((prev) => !prev);
-        }}
-        style={styles.headerToggle}
-      >
-        <View style={styles.headerLeft}>
-          <View
+    <View style={styles.card}>
+      <View style={styles.headerRow}>
+        <Text style={styles.cardTitle}>Tiến trình đón khách</Text>
+        <View
+          style={[
+            styles.stepCounterPill,
+            (isPickedUp || isCompleted) && styles.stepCounterPillDone,
+          ]}
+        >
+          <Text
             style={[
-              styles.statusDot,
-              isFrozen ? styles.statusDotFrozen : styles.statusDotPending,
+              styles.stepCounterText,
+              (isPickedUp || isCompleted) && styles.stepCounterTextDone,
             ]}
-          />
-          <Text style={styles.headerTitle}>
-            Tiến trình chuyến đi:{' '}
-            <Text style={styles.headerCurrentLabel}>
-              {isCompleted
-                ? 'Đã hoàn thành'
-                : isPickedUp
-                ? 'Đang trên xe về điểm trả'
-                : isInProgress
-                ? 'Tài xế đang trên đường đón bạn'
-                : isFrozen
-                ? 'Đã chốt lịch cam kết (±10p)'
-                : 'Đang tối ưu lộ trình (Chờ Freeze T-2h)'}
-            </Text>
+          >
+            {isPickedUp || isCompleted
+              ? 'Hoàn tất đón'
+              : `Bước ${Math.min(currentIdx + 1, 4)}/4`}
           </Text>
         </View>
-        <View style={styles.toggleIconWrap}>
-          <Text style={styles.toggleText}>{expanded ? 'Thu gọn' : 'Chi tiết'}</Text>
-          {expanded ? (
-            <CaretUp size={14} color={BRAND_COLOR} weight="bold" />
-          ) : (
-            <CaretDown size={14} color={BRAND_COLOR} weight="bold" />
-          )}
-        </View>
-      </Pressable>
+      </View>
 
-      {expanded && (
-        <View style={styles.timelineList}>
-          {milestones.map((m, idx) => {
-            const isLast = idx === milestones.length - 1;
-            const isDone = m.state === 'COMPLETED';
-            const isCurrent = m.state === 'CURRENT';
-            const IconComp = m.icon;
+      {/* Hàng ngang 4 mốc tiến trình */}
+      <View style={styles.stepperRow}>
+        {steps.map((step, idx) => {
+          const isLast = idx === steps.length - 1;
+          const isDone = step.state === 'COMPLETED';
+          const isCurrent = step.state === 'CURRENT';
+          const IconComp = step.icon;
 
-            return (
-              <View key={m.id} style={styles.stepRow}>
-                <View style={styles.indicatorCol}>
-                  <View
-                    style={[
-                      styles.circle,
-                      isDone && styles.circleCompleted,
-                      isCurrent && styles.circleCurrent,
-                      m.state === 'UPCOMING' && styles.circleUpcoming,
-                    ]}
-                  >
-                    {isDone ? (
-                      <CheckCircle size={15} color="#FFFFFF" weight="fill" />
-                    ) : (
-                      <IconComp
-                        size={14}
-                        color={isCurrent ? BRAND_COLOR : Colors.neutral[400]}
-                        weight={isCurrent ? 'fill' : 'regular'}
-                      />
-                    )}
-                  </View>
-                  {!isLast && (
-                    <View
-                      style={[
-                        styles.connectorLine,
-                        isDone ? styles.connectorCompleted : styles.connectorUpcoming,
-                      ]}
+          // Thanh nối giữa bước idx và idx+1 sáng xanh nếu bước idx đã hoàn thành
+          const nextDoneOrCurrent =
+            !isLast &&
+            (steps[idx + 1].state === 'COMPLETED' ||
+              (steps[idx + 1].state === 'CURRENT' && isDone));
+
+          return (
+            <React.Fragment key={step.id}>
+              <View style={styles.nodeCol}>
+                <View
+                  style={[
+                    styles.nodeCircle,
+                    isDone && styles.nodeCircleDone,
+                    isCurrent && styles.nodeCircleCurrent,
+                    step.state === 'UPCOMING' && styles.nodeCircleUpcoming,
+                  ]}
+                >
+                  {isDone ? (
+                    <Check size={14} color="#FFFFFF" weight="bold" />
+                  ) : (
+                    <IconComp
+                      size={14}
+                      color={isCurrent ? BRAND_COLOR : '#94A3B8'}
+                      weight={isCurrent ? 'fill' : 'regular'}
                     />
                   )}
                 </View>
-
-                <View style={[styles.stepContent, !isLast && styles.stepContentSpaced]}>
-                  <View style={styles.stepTitleRow}>
-                    <Text
-                      style={[
-                        styles.stepTitle,
-                        isDone && styles.stepTitleCompleted,
-                        isCurrent && styles.stepTitleCurrent,
-                        m.state === 'UPCOMING' && styles.stepTitleUpcoming,
-                      ]}
-                    >
-                      {m.title}
-                    </Text>
-                    {isCurrent && (
-                      <View style={styles.currentBadge}>
-                        <Text style={styles.currentBadgeText}>Hiện tại</Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text
-                    style={[
-                      styles.stepSub,
-                      isCurrent && styles.stepSubCurrent,
-                    ]}
-                  >
-                    {m.subtitle}
-                  </Text>
-                </View>
+                <Text
+                  style={[
+                    styles.nodeLabel,
+                    isDone && styles.nodeLabelDone,
+                    isCurrent && styles.nodeLabelCurrent,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {step.label}
+                </Text>
               </View>
-            );
-          })}
-        </View>
-      )}
+
+              {!isLast && (
+                <View
+                  style={[
+                    styles.connectorBar,
+                    nextDoneOrCurrent && styles.connectorBarDone,
+                  ]}
+                />
+              )}
+            </React.Fragment>
+          );
+        })}
+      </View>
+
+      {/* 1 dòng mô tả ngắn gọn trạng thái hiện tại */}
+      <View style={styles.captionBox}>
+        <View
+          style={[
+            styles.captionDot,
+            !isFrozen && !isEnRoute && !isPickedUp && !isCompleted
+              ? { backgroundColor: '#F59E0B' }
+              : { backgroundColor: '#059669' },
+          ]}
+        />
+        <Text style={styles.captionText}>{captionText}</Text>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    backgroundColor: '#F8FAF9',
-    borderRadius: Radius.md,
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    paddingHorizontal: 15,
+    paddingVertical: 14,
     borderWidth: 1,
-    borderColor: '#E5EFEA',
-    overflow: 'hidden',
+    borderColor: '#E2E8F0',
+    gap: 12,
   },
-  headerToggle: {
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
   },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  statusDotFrozen: {
-    backgroundColor: '#00B37D',
-  },
-  statusDotPending: {
-    backgroundColor: '#F59E0B',
-  },
-  headerTitle: {
-    fontFamily: FontFamily.medium,
-    fontSize: 12,
-    color: Colors.neutral[700],
-    flex: 1,
-  },
-  headerCurrentLabel: {
+  cardTitle: {
     fontFamily: FontFamily.bold,
-    color: Colors.neutral[900],
+    fontSize: 13.5,
+    color: '#0F172A',
   },
-  toggleIconWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
+  stepCounterPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
   },
-  toggleText: {
+  stepCounterPillDone: {
+    backgroundColor: '#ECFDF5',
+  },
+  stepCounterText: {
     fontFamily: FontFamily.semiBold,
     fontSize: 11,
-    color: BRAND_COLOR,
+    color: '#475569',
   },
-  timelineList: {
-    paddingHorizontal: 12,
-    paddingBottom: 12,
-    paddingTop: 4,
-    borderTopWidth: 1,
-    borderTopColor: '#EBF2EE',
+  stepCounterTextDone: {
+    color: '#059669',
   },
-  stepRow: {
+  stepperRow: {
     flexDirection: 'row',
-    alignItems: 'stretch',
-    gap: 10,
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
   },
-  indicatorCol: {
+  nodeCol: {
     alignItems: 'center',
-    width: 24,
+    width: 60,
+    gap: 6,
   },
-  circle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+  nodeCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  circleCompleted: {
-    backgroundColor: '#00B37D',
+  nodeCircleDone: {
+    backgroundColor: '#059669',
   },
-  circleCurrent: {
-    backgroundColor: '#E6F9F2',
+  nodeCircleCurrent: {
+    backgroundColor: '#ECFDF5',
     borderWidth: 2,
-    borderColor: '#00B37D',
+    borderColor: BRAND_COLOR,
   },
-  circleUpcoming: {
-    backgroundColor: Colors.neutral[100],
-    borderWidth: 1,
-    borderColor: Colors.neutral[300],
+  nodeCircleUpcoming: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
   },
-  connectorLine: {
-    width: 2,
+  nodeLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: '#94A3B8',
+    textAlign: 'center',
+  },
+  nodeLabelDone: {
+    fontFamily: FontFamily.semiBold,
+    color: '#334155',
+  },
+  nodeLabelCurrent: {
+    fontFamily: FontFamily.bold,
+    color: '#047857',
+  },
+  connectorBar: {
     flex: 1,
-    minHeight: 16,
-    marginVertical: 2,
+    height: 2.5,
+    borderRadius: 2,
+    backgroundColor: '#E2E8F0',
+    marginTop: 14,
+    marginHorizontal: -4,
   },
-  connectorCompleted: {
-    backgroundColor: '#00B37D',
+  connectorBarDone: {
+    backgroundColor: '#059669',
   },
-  connectorUpcoming: {
-    backgroundColor: Colors.neutral[200],
-  },
-  stepContent: {
-    flex: 1,
-    paddingTop: 2,
-  },
-  stepContentSpaced: {
-    paddingBottom: 10,
-  },
-  stepTitleRow: {
+  captionBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 6,
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
   },
-  stepTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 12,
+  captionDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  captionText: {
     flex: 1,
-  },
-  stepTitleCompleted: {
-    color: Colors.neutral[900],
-  },
-  stepTitleCurrent: {
-    fontFamily: FontFamily.bold,
-    color: '#008055',
-  },
-  stepTitleUpcoming: {
-    color: Colors.neutral[500],
-  },
-  currentBadge: {
-    backgroundColor: '#D1FAE5',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: Radius.full,
-  },
-  currentBadgeText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 9,
-    color: '#065F46',
-  },
-  stepSub: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: 2,
-  },
-  stepSubCurrent: {
-    color: '#047857',
     fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: Colors.neutral[700],
+    lineHeight: 17,
   },
 });
-

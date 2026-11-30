@@ -34,6 +34,7 @@ api.interceptors.request.use(
       if (url.includes('/geo/autocomplete')) tag = '🔍 VietMap Autocomplete';
       else if (url.includes('/geo/place')) tag = '📍 VietMap Toạ độ';
       else if (url.includes('/geo/reverse')) tag = '🧭 VietMap Giải mã GPS';
+      else if (url.includes('/trips/search')) tag = '🔎 Tìm chuyến đi (Search Trips)';
       else if (url.includes('/trips/route-options')) tag = '🛣️ Lộ trình (Route Options)';
       else if (url.includes('/trips/zone-preview')) tag = '🗺️ Vùng Isochrone (Zone Preview)';
       else if (url.includes('/auth/login')) tag = '🔐 Đăng nhập (Auth Login)';

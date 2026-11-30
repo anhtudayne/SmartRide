@@ -29,9 +29,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   // ─── Actions ───
 
-  /** Fetch tất cả notifications */
+  /** Fetch tất cả notifications (tránh nhấp nháy loading khi đã có cache) */
   fetchNotifications: async () => {
-    set({ isLoading: true });
+    const hasCached = get().notifications.length > 0;
+    if (!hasCached) {
+      set({ isLoading: true });
+    }
     try {
       const notifications = await notificationService.getNotifications();
       const unreadCount = notifications.filter((n) => !n.isRead).length;

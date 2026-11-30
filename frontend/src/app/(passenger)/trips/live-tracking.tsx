@@ -1,15 +1,12 @@
 /**
- * SmartRide — Màn hình Theo dõi Chuyến đi Trực tiếp của Hành khách (Sprint 6 Tasks 6.11 – 6.13)
+ * SmartRide — Màn hình Theo dõi Chuyến đi của Hành khách
  *
- * Màn hình độc lập tách riêng khỏi màn hình danh sách vé "Chuyến của tôi":
- * - Hiển thị trọn vẹn `PassengerLiveTrackingWidget`:
- *   + Thanh tiến trình phần trăm (%) có xe ô tô trượt theo thời gian thực
- *   + Số phút đếm ngược (Realtime Countdown ETA) bao lâu nữa tài xế đến đón / đến điểm trả
- *   + Trạng thái tài xế xuất phát chưa, đang trên đường đến, sắp đến (≤ 5 phút) hay đã tới điểm hẹn
- *   + Đối chiếu với Khung giờ đón cam kết (±10 phút) đã chốt lúc Freeze
- * - Hiển thị `BookingTimelineView` (7 mốc tiến trình chuyến đi)
- * - Hiển thị Điểm đón tận nơi & Điểm trả khách của chính Hành khách (bảo mật riêng tư 100%)
- * - Hiển thị Thông tin Tài xế & Xe kèm nút gọi điện nhanh
+ * Bố cục khoa học, tinh gọn, tập trung vào hành trình đón khách đến mốc 100% (Đã đón bạn):
+ * 1. Header Gradient Cyan -> Emerald bo góc đồng bộ
+ * 2. Thẻ Theo dõi trực tiếp (`PassengerLiveTrackingWidget` — đếm ngược đón khách -> 100% Đã đón)
+ * 3. Thanh tiến trình ngang 4 bước (`BookingTimelineView` — Đặt vé -> Chốt giờ -> Đang đón -> Đã đón)
+ * 4. Thẻ Tài xế & Phương tiện kèm nút Nhắn tin & Gọi điện nhanh
+ * 5. Thẻ Lộ trình Điểm đón / Điểm trả & thông tin vé
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -22,32 +19,34 @@ import {
   ActivityIndicator,
   RefreshControl,
   Linking,
+  AppState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   ArrowLeft,
-  Clock,
   Car,
   Phone,
   ShieldCheck,
   ArrowsClockwise,
   Users,
   ChatCircleDots,
+  CheckCircle,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
-import { api } from '@/services/api';
 import { tripService } from '@/services/tripService';
 import { PassengerLiveTrackingWidget } from '@/components/trip/PassengerLiveTrackingWidget';
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
 import { useTripTrackingSocket } from '@/hooks/useTripTrackingSocket';
 import { QuickChatModal } from '@/components/chat/QuickChatModal';
+
+const SCREEN_BG = '#F3F7F6';
 
 function parseVNParts(isoStr?: string | null): {
   hh: string;
@@ -71,14 +70,22 @@ function parseVNParts(isoStr?: string | null): {
       hour12: false,
     });
     const parts = formatter.formatToParts(d);
-    const hh = parts.find((p) => p.type === 'hour')?.value ?? String(d.getHours()).padStart(2, '0');
-    const mm = parts.find((p) => p.type === 'minute')?.value ?? String(d.getMinutes()).padStart(2, '0');
-    const dd = parts.find((p) => p.type === 'day')?.value ?? String(d.getDate()).padStart(2, '0');
-    const MM = parts.find((p) => p.type === 'month')?.value ?? String(d.getMonth() + 1).padStart(2, '0');
-    const yyyy = parts.find((p) => p.type === 'year')?.value ?? String(d.getFullYear());
+    const hh =
+      parts.find((p) => p.type === 'hour')?.value ??
+      String(d.getHours()).padStart(2, '0');
+    const mm =
+      parts.find((p) => p.type === 'minute')?.value ??
+      String(d.getMinutes()).padStart(2, '0');
+    const dd =
+      parts.find((p) => p.type === 'day')?.value ??
+      String(d.getDate()).padStart(2, '0');
+    const MM =
+      parts.find((p) => p.type === 'month')?.value ??
+      String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy =
+      parts.find((p) => p.type === 'year')?.value ?? String(d.getFullYear());
     return { hh, mm, dd, MM, yyyy };
   } catch {
-    // Fallback +7h
     const vnTime = new Date(d.getTime() + 7 * 3600 * 1000);
     const hh = String(vnTime.getUTCHours()).padStart(2, '0');
     const mm = String(vnTime.getUTCMinutes()).padStart(2, '0');
@@ -108,9 +115,6 @@ export default function PassengerLiveTrackingScreen() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isChatVisible, setIsChatVisible] = useState<boolean>(false);
-  const [lastSyncTime, setLastSyncTime] = useState<string>(
-    formatHHMM(new Date().toISOString()),
-  );
 
   const loadBookingDetail = useCallback(
     async (silent = false) => {
@@ -126,7 +130,6 @@ export default function PassengerLiveTrackingScreen() {
           );
         }
         if (!found && params.tripId) {
-          // Ưu tiên đặt chỗ chưa bị huỷ trên chuyến đi này
           found =
             bookingsArr.find(
               (b: any) =>
@@ -147,19 +150,12 @@ export default function PassengerLiveTrackingScreen() {
                   b.status === 'IN_TRANSIT') &&
                 b.status !== 'CANCELLED',
             ) ||
-            bookingsArr.find(
-              (b: any) =>
-                b.trip?.status === 'IN_PROGRESS' ||
-                b.status === 'PICKED_UP' ||
-                b.status === 'IN_TRANSIT',
-            ) ||
             bookingsArr.find((b: any) => b.status !== 'CANCELLED') ||
             bookingsArr[0];
         }
 
         if (found) {
           setBooking(found);
-          setLastSyncTime(formatHHMM(new Date().toISOString()));
         }
       } catch (err) {
         console.warn('[PassengerLiveTrackingScreen] loadBookingDetail error:', err);
@@ -171,22 +167,31 @@ export default function PassengerLiveTrackingScreen() {
     [params.bookingId, params.tripId],
   );
 
-  useEffect(() => {
-    void loadBookingDetail(false);
-  }, [loadBookingDetail]);
+  useFocusEffect(
+    useCallback(() => {
+      void loadBookingDetail(false);
+    }, [loadBookingDetail]),
+  );
 
   useEffect(() => {
     const unsub = onRealtimeNotificationReceived(() => {
       void loadBookingDetail(true);
     });
-    return unsub;
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void loadBookingDetail(true);
+      }
+    });
+    return () => {
+      unsub();
+      appSub.remove();
+    };
   }, [loadBookingDetail]);
 
   const handleImportantStatusChange = useCallback(() => {
     void loadBookingDetail(true);
   }, [loadBookingDetail]);
 
-  // Hook kết nối WebSocket / HTTP polling theo dõi vị trí GPS thời gian thực của Tài xế (luôn gọi ở Top-level tuân thủ Rules of Hooks)
   const tracking = useTripTrackingSocket({
     tripId: booking?.trip?.id || booking?.tripId,
     bookingId: booking?.id,
@@ -205,21 +210,36 @@ export default function PassengerLiveTrackingScreen() {
     }
   };
 
+  const handleRefreshNow = () => {
+    Haptics.selectionAsync();
+    setIsRefreshing(true);
+    void Promise.all([
+      loadBookingDetail(true),
+      tracking.refreshOverviewNow(),
+    ]).finally(() => setIsRefreshing(false));
+  };
+
   if (isLoading && !booking) {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
-        <View style={styles.header}>
-          <Pressable onPress={handleBack} style={styles.backBtn}>
-            <ArrowLeft size={20} color={Colors.neutral[800]} weight="bold" />
-          </Pressable>
-          <Text style={styles.headerTitle}>Theo dõi chuyến đi</Text>
-          <View style={{ width: 38 }} />
-        </View>
+      <View style={styles.container}>
+        <LinearGradient
+          colors={['#009EFD', '#2AF598']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[styles.headerGradient, { paddingTop: insets.top + Spacing.xs }]}
+        >
+          <View style={styles.headerRow}>
+            <Pressable onPress={handleBack} style={styles.headerCircleBtn}>
+              <ArrowLeft size={20} color="#FFFFFF" weight="bold" />
+            </Pressable>
+            <Text style={styles.headerTitle}>Theo dõi chuyến đi</Text>
+            <View style={{ width: 38 }} />
+          </View>
+        </LinearGradient>
+
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={BRAND_COLOR} />
-          <Text style={styles.loadingText}>
-            Đang đồng bộ tiến trình chuyến đi & vị trí tài xế...
-          </Text>
+          <Text style={styles.loadingText}>Đang tải thông tin chuyến đi...</Text>
         </View>
       </View>
     );
@@ -227,14 +247,22 @@ export default function PassengerLiveTrackingScreen() {
 
   if (!booking) {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
-        <View style={styles.header}>
-          <Pressable onPress={handleBack} style={styles.backBtn}>
-            <ArrowLeft size={20} color={Colors.neutral[800]} weight="bold" />
-          </Pressable>
-          <Text style={styles.headerTitle}>Theo dõi chuyến đi</Text>
-          <View style={{ width: 38 }} />
-        </View>
+      <View style={styles.container}>
+        <LinearGradient
+          colors={['#009EFD', '#2AF598']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[styles.headerGradient, { paddingTop: insets.top + Spacing.xs }]}
+        >
+          <View style={styles.headerRow}>
+            <Pressable onPress={handleBack} style={styles.headerCircleBtn}>
+              <ArrowLeft size={20} color="#FFFFFF" weight="bold" />
+            </Pressable>
+            <Text style={styles.headerTitle}>Theo dõi chuyến đi</Text>
+            <View style={{ width: 38 }} />
+          </View>
+        </LinearGradient>
+
         <View style={styles.centerBox}>
           <Text style={styles.emptyTitle}>Không tìm thấy thông tin chuyến đi</Text>
           <Pressable onPress={handleBack} style={styles.backPrimaryBtn}>
@@ -251,19 +279,25 @@ export default function PassengerLiveTrackingScreen() {
   const driverPhone =
     driverUser?.account?.phone || driverUser?.phone || undefined;
   const vehicle = trip.vehicle;
-  const vehicleLabel = vehicle
-    ? `${vehicle.brand} ${vehicle.model} • ${vehicle.licensePlate}`
+  const vehicleModel = vehicle
+    ? `${vehicle.brand} ${vehicle.model}`.trim()
     : 'Phương tiện SmartRide';
+  const licensePlate = vehicle?.licensePlate || 'Đang cập nhật';
+  const vehicleLabel = vehicle
+    ? `${vehicleModel} • ${licensePlate}`
+    : vehicleModel;
 
   const isFrozen = Boolean(trip.isFrozen || booking.promisedPickupTime);
   const isCompleted =
+    tracking.journeyStatus === 'COMPLETED' ||
     booking.status === 'COMPLETED' ||
     booking.status === 'DROPPED_OFF' ||
     trip.status === 'COMPLETED';
-  const isLiveRunning =
-    trip.status === 'IN_PROGRESS' ||
-    booking.status === 'PICKED_UP' ||
-    booking.status === 'IN_TRANSIT';
+  const isPickedUp =
+    !isCompleted &&
+    (tracking.journeyStatus === 'IN_TRANSIT' ||
+      booking.status === 'PICKED_UP' ||
+      booking.status === 'IN_TRANSIT');
 
   const baseEtaIso =
     booking.promisedPickupTime ||
@@ -277,168 +311,195 @@ export default function PassengerLiveTrackingScreen() {
     booking.pickupWindowEnd ||
     new Date(baseEtaMs + (isFrozen ? 10 : 15) * 60 * 1000).toISOString();
 
-  const windowRangeStr = `${formatHHMM(winStartIso)} - ${formatHHMM(winEndIso)}`;
+  const windowRangeStr = `${formatHHMM(winStartIso)} – ${formatHHMM(winEndIso)}`;
   const promisedTimeStr = formatHHMM(booking.promisedPickupTime || baseEtaIso);
-  const dateStr = formatVNDate(baseEtaIso);
-  const dropoffTimeStr = formatHHMM(
-    booking.estimatedDropoffTime || trip.estimatedArrival,
-  );
+  const targetArrivalIso =
+    trip.targetArrivalTime ||
+    booking.estimatedDropoffTime ||
+    trip.estimatedArrival;
+  const targetArrivalStr = formatHHMM(targetArrivalIso);
+  const dateStr = formatVNDate(targetArrivalIso || baseEtaIso);
 
-  // Tính toán ETA thời gian thực từ vị trí GPS & tốc độ xe hiện tại của Tài xế
-  const isRealtimeActive =
-    (isLiveRunning || trip.status === 'IN_PROGRESS') &&
+  const isActivelyWaitingPickup =
+    !isPickedUp &&
+    !isCompleted &&
+    (tracking.journeyStatus === 'EN_ROUTE' ||
+      tracking.journeyStatus === 'APPROACHING') &&
     tracking.remainingSeconds > 0;
 
-  const liveEstimatedArrivalDate = isRealtimeActive
-    ? new Date(Date.now() + tracking.remainingSeconds * 1000)
-    : null;
+  const livePickupClockStr = isActivelyWaitingPickup
+    ? formatHHMM(new Date(Date.now() + tracking.remainingSeconds * 1000).toISOString())
+    : promisedTimeStr;
 
-  const liveArrivalTimeStr = liveEstimatedArrivalDate
-    ? `${String(liveEstimatedArrivalDate.getHours()).padStart(2, '0')}:${String(
-        liveEstimatedArrivalDate.getMinutes(),
-      ).padStart(2, '0')}`
-    : null;
-
-  const dynamicPickupEtaStr =
-    isRealtimeActive && tracking.targetStopType === 'PICKUP' && liveArrivalTimeStr
-      ? liveArrivalTimeStr
-      : promisedTimeStr;
-
-  const dynamicDropoffEtaStr =
-    isRealtimeActive && tracking.targetStopType === 'DROPOFF' && liveArrivalTimeStr
-      ? liveArrivalTimeStr
-      : dropoffTimeStr;
+  const callDriver = () => {
+    if (!driverPhone) return;
+    Haptics.selectionAsync();
+    Linking.openURL(`tel:${driverPhone}`).catch(() => {
+      Toast.show({
+        type: 'info',
+        text1: `Liên hệ tài xế ${driverName}`,
+        text2: `Số điện thoại: ${driverPhone}`,
+      });
+    });
+  };
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
-      {/* ─── Header Màn hình Theo dõi Chuyến đi Riêng biệt ─── */}
-      <View style={styles.header}>
-        <Pressable onPress={handleBack} style={styles.backBtn} hitSlop={8}>
-          <ArrowLeft size={20} color={Colors.neutral[800]} weight="bold" />
-        </Pressable>
+    <View style={styles.container}>
+      {/* ─── Header Gradient bo góc đồng bộ SmartRide ─── */}
+      <LinearGradient
+        colors={['#009EFD', '#2AF598']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[styles.headerGradient, { paddingTop: insets.top + Spacing.xs }]}
+      >
+        <View style={styles.headerRow}>
+          <Pressable
+            onPress={handleBack}
+            style={styles.headerCircleBtn}
+            hitSlop={8}
+          >
+            <ArrowLeft size={20} color="#FFFFFF" weight="bold" />
+          </Pressable>
 
-        <View style={styles.headerCenter}>
-          <Text style={styles.headerTitle}>Theo dõi chuyến đi</Text>
-          <View style={styles.syncRow}>
-            <ArrowsClockwise size={12} color={BRAND_COLOR} weight="bold" />
-            <Text style={styles.syncSubText}>
-              Đồng bộ ETA tự động • Cập nhật lúc {lastSyncTime}
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle}>Theo dõi chuyến đi</Text>
+            <Text style={styles.headerSub}>
+              Vé SR-{String(booking.id).padStart(4, '0')}
+              {dateStr ? ` • ${dateStr}` : ''}
             </Text>
           </View>
-        </View>
 
-        <Pressable
-          onPress={() => {
-            Haptics.selectionAsync();
-            setIsRefreshing(true);
-            void loadBookingDetail(true);
-          }}
-          style={styles.refreshIconBtn}
-        >
-          <ArrowsClockwise size={18} color={BRAND_COLOR} weight="bold" />
-        </Pressable>
-      </View>
+          <Pressable
+            onPress={handleRefreshNow}
+            style={styles.headerCircleBtn}
+            hitSlop={8}
+          >
+            <ArrowsClockwise size={18} color="#FFFFFF" weight="bold" />
+          </Pressable>
+        </View>
+      </LinearGradient>
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: insets.bottom + 90 },
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={isRefreshing}
-            onRefresh={() => {
-              setIsRefreshing(true);
-              void loadBookingDetail(true);
-            }}
+            onRefresh={handleRefreshNow}
             tintColor={BRAND_COLOR}
           />
         }
       >
-        {/* Thẻ Theo dõi Hành trình Trực tiếp */}
-        <View style={styles.trackingCard}>
-          {/* Top Bar: Mã vé + Trạng thái */}
-          <View style={styles.cardTopRow}>
-            <View style={styles.codeBadge}>
-              <Clock size={14} color={BRAND_COLOR} weight="bold" />
-              <Text style={styles.codeText}>
-                Mã vé: SR-{String(booking.id).padStart(4, '0')} • {dateStr}
+        {/* 1. Khối theo dõi trực tiếp đến Điểm đón (= 100%) / Trạng thái Đã đón */}
+        <PassengerLiveTrackingWidget
+          tripId={trip.id || booking.tripId || 1}
+          bookingId={booking.id}
+          tripStatus={trip.status}
+          bookingStatus={booking.status}
+          isFrozen={isFrozen}
+          committedWindowRangeStr={windowRangeStr}
+          promisedTimeStr={promisedTimeStr}
+          targetArrivalStr={targetArrivalStr}
+          driverPhone={driverPhone}
+          onCallDriver={driverPhone ? callDriver : undefined}
+          onStatusChanged={handleImportantStatusChange}
+          externalTracking={tracking}
+        />
+
+        {/* 2. Tiến trình ngang 4 bước gọn gàng */}
+        <BookingTimelineView
+          isFrozen={isFrozen}
+          bookingStatus={booking.status}
+          tripStatus={trip.status}
+          journeyStatus={tracking.journeyStatus}
+          departureTimeIso={trip.departureTime}
+          windowRangeStr={windowRangeStr}
+          promisedTimeStr={promisedTimeStr}
+        />
+
+        {/* 3. Thông tin Tài xế, Biển số & Liên hệ (Nhắn tin / Gọi điện) */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionLabel}>Tài xế & Phương tiện</Text>
+          <View style={styles.driverRow}>
+            <View style={styles.driverAvatar}>
+              <Text style={styles.driverInitial}>
+                {driverName.charAt(0).toUpperCase()}
               </Text>
             </View>
-
-            <View
-              style={[
-                styles.statusBadge,
-                isCompleted ? styles.statusCompleted : styles.statusActive,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.statusText,
-                  isCompleted
-                    ? styles.statusTextCompleted
-                    : styles.statusTextActive,
-                ]}
-              >
-                {isCompleted
-                  ? 'Hoàn thành'
-                  : isLiveRunning || trip.status === 'IN_PROGRESS'
-                  ? 'Đang di chuyển'
-                  : isFrozen
-                  ? 'Đã chốt lịch'
-                  : 'Chờ xuất phát'}
-              </Text>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={styles.driverNameRow}>
+                <Text style={styles.driverName} numberOfLines={1}>
+                  {driverName}
+                </Text>
+                <ShieldCheck size={15} color="#059669" weight="fill" />
+              </View>
+              <View style={styles.vehicleRow}>
+                <Car size={14} color="#64748B" weight="duotone" />
+                <Text style={styles.vehicleText} numberOfLines={1}>
+                  {vehicleModel}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.plateChip}>
+              <Text style={styles.plateChipText}>{licensePlate}</Text>
             </View>
           </View>
 
-          {/* 1. Widget Theo dõi Trực tiếp (Thanh % + Đếm ngược ETA + Trạng thái Tài xế) */}
-          <PassengerLiveTrackingWidget
-            tripId={trip.id || booking.tripId || 1}
-            bookingId={booking.id}
-            tripStatus={trip.status}
-            bookingStatus={booking.status}
-            committedWindowRangeStr={windowRangeStr}
-            promisedTimeStr={promisedTimeStr}
-            driverPhone={driverPhone}
-            onCallDriver={
-              driverPhone
-                ? () => {
-                    Haptics.selectionAsync();
-                    Linking.openURL(`tel:${driverPhone}`).catch(() => {
-                      Toast.show({
-                        type: 'info',
-                        text1: `Liên hệ tài xế ${driverName}`,
-                        text2: `Số điện thoại: ${driverPhone}`,
-                      });
-                    });
-                  }
-                : undefined
-            }
-            onStatusChanged={handleImportantStatusChange}
-            externalTracking={tracking}
-          />
+          <View style={styles.contactButtonsRow}>
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync();
+                setIsChatVisible(true);
+              }}
+              style={styles.contactBtnOutline}
+            >
+              <ChatCircleDots size={17} color="#047857" weight="fill" />
+              <Text style={styles.contactBtnOutlineText}>Nhắn tin</Text>
+            </Pressable>
 
-          {/* 2. Timeline Tiến trình Chuyến đi 7 mốc */}
-          <BookingTimelineView
-            isFrozen={isFrozen}
-            bookingStatus={booking.status}
-            tripStatus={trip.status}
-            departureTimeIso={trip.departureTime}
-            windowRangeStr={windowRangeStr}
-            promisedTimeStr={promisedTimeStr}
-          />
+            {driverPhone ? (
+              <Pressable
+                onPress={callDriver}
+                style={styles.contactBtnPrimary}
+              >
+                <Phone size={17} color="#FFFFFF" weight="fill" />
+                <Text style={styles.contactBtnPrimaryText}>Gọi tài xế</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
 
-          {/* 3. Lộ trình của Chính Hành Khách (Điểm đón & Điểm trả) */}
-          <View style={styles.routeBox}>
+        {/* 4. Lộ trình Điểm đón & Điểm trả + Tóm tắt vé */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionLabel}>Lộ trình của bạn</Text>
+
+          <View style={styles.routeBlock}>
             <View style={styles.routeItem}>
-              <View style={[styles.dot, { backgroundColor: BRAND_COLOR }]} />
-              <View style={{ flex: 1 }}>
-                <View style={styles.routeLabelRow}>
-                  <Text style={styles.routeLabel}>Điểm đón tận nơi của bạn</Text>
-                  <Text style={styles.routeEtaSmall}>
-                    {isRealtimeActive && tracking.targetStopType === 'PICKUP'
-                      ? `⚡ Realtime đón: ${dynamicPickupEtaStr}`
-                      : `Dự kiến đón: ${promisedTimeStr}`}
-                  </Text>
+              <View style={styles.routeRail}>
+                <View style={styles.dotPickup} />
+                <View style={styles.routeConnector} />
+              </View>
+              <View style={styles.routeInfoCol}>
+                <View style={styles.routeHeaderRow}>
+                  <Text style={styles.routeCaption}>Điểm đón</Text>
+                  {isPickedUp || isCompleted ? (
+                    <View style={styles.pickedTag}>
+                      <CheckCircle size={12} color="#059669" weight="fill" />
+                      <Text style={styles.pickedTagText}>Đã đón</Text>
+                    </View>
+                  ) : (
+                    <Text style={styles.routeTimeTag}>
+                      {isActivelyWaitingPickup
+                        ? `Đón ~${livePickupClockStr}`
+                        : isFrozen
+                        ? `Hẹn ${promisedTimeStr}`
+                        : `Dự kiến ${promisedTimeStr}`}
+                    </Text>
+                  )}
                 </View>
                 <Text style={styles.routeAddress} numberOfLines={2}>
                   {booking.pickupAddress || trip.originAddress}
@@ -446,18 +507,16 @@ export default function PassengerLiveTrackingScreen() {
               </View>
             </View>
 
-            <View style={styles.routeLine} />
-
             <View style={styles.routeItem}>
-              <View style={[styles.dot, { backgroundColor: Colors.error.main }]} />
-              <View style={{ flex: 1 }}>
-                <View style={styles.routeLabelRow}>
-                  <Text style={styles.routeLabel}>Điểm trả khách của bạn</Text>
-                  {dynamicDropoffEtaStr !== '--:--' && (
-                    <Text style={styles.routeEtaSmall}>
-                      {isRealtimeActive && tracking.targetStopType === 'DROPOFF'
-                        ? `⚡ Realtime đến: ${dynamicDropoffEtaStr}`
-                        : `Dự kiến đến: ${dynamicDropoffEtaStr}`}
+              <View style={styles.routeRail}>
+                <View style={styles.dotDropoff} />
+              </View>
+              <View style={[styles.routeInfoCol, { paddingBottom: 0 }]}>
+                <View style={styles.routeHeaderRow}>
+                  <Text style={styles.routeCaption}>Điểm trả</Text>
+                  {targetArrivalStr !== '--:--' && (
+                    <Text style={styles.routeTimeNeutral}>
+                      Cam kết đến {targetArrivalStr}
                     </Text>
                   )}
                 </View>
@@ -468,61 +527,11 @@ export default function PassengerLiveTrackingScreen() {
             </View>
           </View>
 
-          {/* 4. Thông tin Tài xế & Phương tiện */}
-          <View style={styles.driverBox}>
-            <View style={styles.driverAvatar}>
-              <Text style={styles.driverInitial}>
-                {driverName.charAt(0).toUpperCase()}
-              </Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.driverNameRow}>
-                <Text style={styles.driverName}>{driverName}</Text>
-                <ShieldCheck size={15} color={BRAND_COLOR} weight="fill" />
-              </View>
-              <View style={styles.vehicleRow}>
-                <Car size={14} color={Colors.neutral[600]} weight="duotone" />
-                <Text style={styles.vehicleText}>{vehicleLabel}</Text>
-              </View>
-            </View>
-            <View style={styles.driverActionsRow}>
-              <Pressable
-                onPress={() => {
-                  Haptics.selectionAsync();
-                  setIsChatVisible(true);
-                }}
-                style={styles.chatBtn}
-                hitSlop={6}
-              >
-                <ChatCircleDots size={16} color={BRAND_COLOR} weight="fill" />
-              </Pressable>
-              {driverPhone ? (
-                <Pressable
-                  onPress={() => {
-                    Haptics.selectionAsync();
-                    Linking.openURL(`tel:${driverPhone}`).catch(() => {
-                      Toast.show({
-                        type: 'info',
-                        text1: `Liên hệ tài xế ${driverName}`,
-                        text2: `Số điện thoại: ${driverPhone}`,
-                      });
-                    });
-                  }}
-                  style={styles.callBtn}
-                  hitSlop={6}
-                >
-                  <Phone size={16} color={BRAND_COLOR} weight="fill" />
-                </Pressable>
-              ) : null}
-            </View>
-          </View>
-
-          {/* 5. Footer thông tin vé */}
-          <View style={styles.cardFooter}>
+          <View style={styles.ticketSummaryRow}>
             <View style={styles.seatsRow}>
-              <Users size={14} color={Colors.neutral[600]} weight="bold" />
+              <Users size={14} color="#64748B" weight="bold" />
               <Text style={styles.seatsText}>
-                {booking.passengerCount || 1} ghế đã đặt • Đón tận nơi
+                {booking.passengerCount || 1} ghế • Đón tận nơi
               </Text>
             </View>
             <Text style={styles.totalPrice}>
@@ -530,8 +539,6 @@ export default function PassengerLiveTrackingScreen() {
             </Text>
           </View>
         </View>
-
-        <View style={{ height: 100 }} />
       </ScrollView>
 
       {/* Modal Trò chuyện nhanh Tài xế - Hành khách */}
@@ -551,54 +558,48 @@ export default function PassengerLiveTrackingScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F4FBF8',
+    backgroundColor: SCREEN_BG,
   },
-  header: {
+  headerGradient: {
+    paddingHorizontal: Spacing.base,
+    paddingBottom: 16,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+    shadowColor: '#005F73',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    elevation: 5,
+  },
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.base,
-    paddingVertical: 12,
-    backgroundColor: '#F4FBF8',
+    paddingTop: 6,
   },
-  backBtn: {
+  headerCircleBtn: {
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
   },
   headerCenter: {
     flex: 1,
     alignItems: 'center',
+    paddingHorizontal: 8,
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
     fontSize: 18,
-    color: Colors.neutral[900],
+    color: '#FFFFFF',
   },
-  syncRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
+  headerSub: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.9)',
     marginTop: 2,
-  },
-  syncSubText: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[600],
-  },
-  refreshIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#E6F9F2',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   centerBox: {
     flex: 1,
@@ -634,123 +635,39 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: Spacing.base,
-    paddingTop: 6,
+    paddingTop: 14,
+    gap: 12,
   },
-  trackingCard: {
+  sectionCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 22,
-    padding: Spacing.base,
+    borderRadius: 18,
+    padding: 15,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    ...Shadows.md,
-  },
-  cardTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  codeBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#E6F9F2',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: Radius.full,
-  },
-  codeText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 12,
-    color: '#008055',
-  },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: Radius.full,
-  },
-  statusActive: {
-    backgroundColor: '#E6F9F2',
-  },
-  statusCompleted: {
-    backgroundColor: Colors.neutral[100],
-  },
-  statusText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 12,
-  },
-  statusTextActive: {
-    color: '#008055',
-  },
-  statusTextCompleted: {
-    color: Colors.neutral[600],
-  },
-  routeBox: {
-    marginTop: 12,
-    paddingVertical: 6,
-  },
-  routeItem: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  dot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    marginTop: 5,
-  },
-  routeLine: {
-    width: 2,
-    height: 18,
-    backgroundColor: Colors.neutral[200],
-    marginLeft: 4,
-    marginVertical: 2,
-  },
-  routeLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  routeLabel: {
-    fontFamily: FontFamily.medium,
-    fontSize: 12,
-    color: Colors.neutral[500],
-  },
-  routeEtaSmall: {
-    fontFamily: FontFamily.bold,
-    fontSize: 12,
-    color: BRAND_COLOR,
-  },
-  routeAddress: {
-    fontFamily: FontFamily.bold,
-    fontSize: 14,
-    color: Colors.neutral[900],
-    marginTop: 2,
-  },
-  driverBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 12,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 14,
-    padding: 12,
-    marginTop: 12,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
+  },
+  sectionLabel: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#0F172A',
+  },
+  driverRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
   },
   driverAvatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#B2F2DC',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E2E8F0',
     alignItems: 'center',
     justifyContent: 'center',
   },
   driverInitial: {
     fontFamily: FontFamily.bold,
-    fontSize: 16,
-    color: '#006644',
+    fontSize: 17,
+    color: '#1E293B',
   },
   driverNameRow: {
     flexDirection: 'row',
@@ -759,8 +676,9 @@ const styles = StyleSheet.create({
   },
   driverName: {
     fontFamily: FontFamily.bold,
-    fontSize: 14,
-    color: Colors.neutral[900],
+    fontSize: 14.5,
+    color: '#0F172A',
+    flexShrink: 1,
   },
   vehicleRow: {
     flexDirection: 'row',
@@ -770,52 +688,164 @@ const styles = StyleSheet.create({
   },
   vehicleText: {
     fontFamily: FontFamily.medium,
-    fontSize: 12,
-    color: Colors.neutral[600],
+    fontSize: 12.5,
+    color: '#64748B',
+    flexShrink: 1,
   },
-  driverActionsRow: {
+  plateChip: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#334155',
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    flexShrink: 0,
+  },
+  plateChipText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#0F172A',
+    letterSpacing: 0.4,
+  },
+  contactButtonsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  contactBtnOutline: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
-  chatBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#E6F9F2',
+  contactBtnOutlineText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#047857',
+  },
+  contactBtnPrimary: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: '#059669',
   },
-  callBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#E6F9F2',
+  contactBtnPrimaryText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#FFFFFF',
+  },
+  routeBlock: {
+    gap: 2,
+  },
+  routeItem: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+  },
+  routeRail: {
+    width: 14,
     alignItems: 'center',
-    justifyContent: 'center',
+    paddingTop: 5,
   },
-  cardFooter: {
+  dotPickup: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#059669',
+    borderWidth: 2,
+    borderColor: '#D1FAE5',
+  },
+  routeConnector: {
+    width: 1.5,
+    flex: 1,
+    minHeight: 22,
+    backgroundColor: '#CBD5E1',
+    marginVertical: 3,
+  },
+  dotDropoff: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#EF4444',
+    borderWidth: 2,
+    borderColor: '#FEE2E2',
+  },
+  routeInfoCol: {
+    flex: 1,
+    paddingBottom: 12,
+  },
+  routeHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 14,
+    gap: 8,
+  },
+  routeCaption: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
+    color: '#64748B',
+  },
+  routeTimeTag: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#047857',
+  },
+  routeTimeNeutral: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
+    color: '#475569',
+  },
+  pickedTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: Radius.full,
+  },
+  pickedTagText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11,
+    color: '#059669',
+  },
+  routeAddress: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 13.5,
+    color: '#0F172A',
+    marginTop: 2,
+    lineHeight: 19,
+  },
+  ticketSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: Colors.neutral[100],
+    borderTopColor: '#F1F5F9',
   },
   seatsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 6,
   },
   seatsText: {
     fontFamily: FontFamily.medium,
-    fontSize: 12,
-    color: Colors.neutral[600],
+    fontSize: 12.5,
+    color: '#475569',
   },
   totalPrice: {
     fontFamily: FontFamily.bold,
-    fontSize: 18,
-    color: BRAND_COLOR,
+    fontSize: 16,
+    color: '#0F172A',
   },
 });

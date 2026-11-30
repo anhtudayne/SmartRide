@@ -1,39 +1,44 @@
 /**
  * SmartRide — WhySmartRideSection Component
  *
- * 3 feature cards: Tiết kiệm, Nhanh chóng, An toàn.
+ * 3 thẻ ưu điểm tinh gọn, đồng bộ tông màu thương hiệu SmartRide.
  */
 
 import React from 'react';
 import { View, Text, ScrollView, StyleSheet } from 'react-native';
-import { CurrencyCircleDollar, Lightning, ShieldCheck } from 'phosphor-react-native';
+import {
+  CurrencyCircleDollar,
+  ClockCountdown,
+  ShieldCheck,
+} from 'phosphor-react-native';
 import Animated, { FadeInUp } from 'react-native-reanimated';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
+import { LinearGradient } from 'expo-linear-gradient';
+import { FontFamily } from '@/constants/typography';
+import { Spacing } from '@/constants/spacing';
 
-const FEATURES = [
+const FEATURES: Array<{
+  icon: typeof CurrencyCircleDollar;
+  title: string;
+  description: string;
+  colors: [string, string];
+}> = [
   {
     icon: CurrencyCircleDollar,
-    title: 'Tiết kiệm',
-    description: 'Chi phí thấp hơn 40% so với xe khách truyền thống',
-    color: Colors.primary[500],
-    bg: Colors.primary[50],
+    title: 'Tiết kiệm đến 40%',
+    description: 'Chi phí tối ưu nhờ đi chung thông minh trên các tuyến liên tỉnh',
+    colors: ['#059669', '#10B981'],
   },
   {
-    icon: Lightning,
-    title: 'Nhanh chóng',
-    description: 'Ghép chuyến tự động, đặt xe chỉ trong 30 giây',
-    color: Colors.warning.dark,
-    bg: Colors.warning.light,
+    icon: ClockCountdown,
+    title: 'Chốt giờ trước 24h',
+    description: 'Cam kết đúng giờ đến đích, theo dõi xe đón trực tiếp tiện lợi',
+    colors: ['#0284C7', '#38BDF8'],
   },
   {
     icon: ShieldCheck,
-    title: 'An toàn',
-    description: 'Xác minh tài xế, theo dõi GPS, chia sẻ hành trình',
-    color: Colors.info.dark,
-    bg: Colors.info.light,
+    title: 'Tài xế xác minh',
+    description: 'Đội ngũ đối tác kiểm duyệt hồ sơ rõ ràng và đánh giá minh bạch',
+    colors: ['#0F766E', '#14B8A6'],
   },
 ];
 
@@ -48,13 +53,18 @@ export default function WhySmartRideSection() {
         const IconComponent = feature.icon;
         return (
           <Animated.View
-            key={index}
-            entering={FadeInUp.duration(500).delay(index * 120 + 500)}
+            key={feature.title}
+            entering={FadeInUp.duration(400).delay(index * 90 + 280)}
             style={styles.card}
           >
-            <View style={[styles.iconContainer, { backgroundColor: feature.bg }]}>
-              <IconComponent size={28} color={feature.color} weight="duotone" />
-            </View>
+            <LinearGradient
+              colors={feature.colors}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.iconBox}
+            >
+              <IconComponent size={22} color="#FFFFFF" weight="duotone" />
+            </LinearGradient>
             <Text style={styles.featureTitle}>{feature.title}</Text>
             <Text style={styles.featureDesc}>{feature.description}</Text>
           </Animated.View>
@@ -66,33 +76,39 @@ export default function WhySmartRideSection() {
 
 const styles = StyleSheet.create({
   scrollContent: {
-    paddingHorizontal: Spacing.xl,
-    gap: Spacing.md,
+    paddingHorizontal: Spacing.base,
+    gap: 11,
   },
   card: {
-    width: 160,
-    backgroundColor: Colors.neutral[0],
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
-    gap: Spacing.sm,
-    ...Shadows.sm,
+    width: 172,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 14,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
   },
-  iconContainer: {
-    width: 48,
-    height: 48,
-    borderRadius: Radius.md,
+  iconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
   featureTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.bodyMd,
-    color: Colors.neutral[900],
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+    color: '#0F172A',
   },
   featureDesc: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[600],
-    lineHeight: 16,
+    fontSize: 11.5,
+    color: '#64748B',
+    lineHeight: 16.5,
   },
 });

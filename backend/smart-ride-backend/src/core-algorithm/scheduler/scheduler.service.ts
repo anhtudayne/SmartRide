@@ -3,10 +3,13 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { BookingStatus, TripStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { FreezeTripProcessor, FreezeTripResult } from './freeze-trip.processor.js';
 import { RemindPassengerProcessor } from './remind-passenger.processor.js';
@@ -31,8 +34,10 @@ export interface ScheduledTripJobsSummary {
  * Đồng thời cung cấp hàm kích hoạt chốt lịch trực tiếp (`freezeTripNow`) cho API `POST /api/trips/:id/freeze`.
  */
 @Injectable()
-export class SchedulerService {
+export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SchedulerService.name);
+  private freezeSweepTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly freezingTripIds = new Set<number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -49,6 +54,95 @@ export class SchedulerService {
     @InjectQueue('remind-passenger')
     private readonly remindPassengerQueue?: Queue,
   ) {}
+
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
+      return;
+    }
+    // Quét dự phòng định kỳ mỗi 60s để đảm bảo mọi chuyến đã có khách và tiến vào mốc <= 24h trước targetArrivalTime
+    // đều được chốt lịch (Freeze) cập nhật khung giờ đón cam kết lên vé hành khách ngay cả khi Redis/BullMQ restart.
+    void this.sweepDueTripsForFreeze();
+    this.freezeSweepTimer = setInterval(() => {
+      void this.sweepDueTripsForFreeze();
+    }, 60_000);
+    if (typeof this.freezeSweepTimer.unref === 'function') {
+      this.freezeSweepTimer.unref();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.freezeSweepTimer) {
+      clearInterval(this.freezeSweepTimer);
+      this.freezeSweepTimer = null;
+    }
+  }
+
+  /**
+   * Quét các chuyến có hành khách đã bước vào mốc <= 24h trước targetArrivalTime nhưng chưa isFrozen
+   * để tự động chốt lịch và cập nhật giờ đón cam kết lên vé hành khách.
+   */
+  async sweepDueTripsForFreeze(): Promise<number> {
+    if (typeof this.prisma?.trip?.findMany !== 'function') {
+      return 0;
+    }
+    try {
+      const now = new Date();
+      const cutoff24h = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+
+      const dueTrips = await this.prisma.trip.findMany({
+        where: {
+          isFrozen: false,
+          status: {
+            in: [
+              TripStatus.PUBLISHED,
+              TripStatus.OPEN_FOR_BOOKING,
+              TripStatus.PARTIALLY_BOOKED,
+              TripStatus.FULL,
+            ],
+          },
+          targetArrivalTime: {
+            gt: now,
+            lte: cutoff24h,
+          },
+          bookings: {
+            some: {
+              status: {
+                in: [BookingStatus.CONFIRMED, BookingStatus.PENDING],
+              },
+            },
+          },
+        },
+        select: { id: true },
+        take: 20,
+      });
+
+      let frozenCount = 0;
+      for (const t of dueTrips) {
+        if (this.freezingTripIds.has(t.id)) continue;
+        this.freezingTripIds.add(t.id);
+        try {
+          await this.freezeTripProcessor.executeFreezeTrip(t.id);
+          frozenCount++;
+        } catch (err: any) {
+          this.logger.warn(
+            `[Scheduler] Auto-freeze sweep failed for trip #${t.id}: ${err?.message}`,
+          );
+        } finally {
+          this.freezingTripIds.delete(t.id);
+        }
+      }
+
+      if (frozenCount > 0) {
+        this.logger.log(
+          `[Scheduler] Auto-freeze sweep đã chốt lịch cho ${frozenCount} chuyến trong mốc T-24h.`,
+        );
+      }
+      return frozenCount;
+    } catch (err: any) {
+      this.logger.warn(`[Scheduler] Auto-freeze sweep error: ${err?.message}`);
+      return 0;
+    }
+  }
 
   /**
    * Lên lịch 3 BullMQ jobs khi Tài xế đăng chuyến xe thành công (Task 2.4 bước i & Task 5.1–5.3)

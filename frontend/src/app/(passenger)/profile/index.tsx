@@ -638,22 +638,80 @@ export default function ProfileScreen() {
     : 'Chưa xác định';
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Hồ sơ cá nhân</Text>
-        <TouchableOpacity
-          style={styles.refreshIconBtn}
-          onPress={() => loadProfile(true)}
-          disabled={isRefreshing}
-        >
-          {isRefreshing ? (
-            <ActivityIndicator size="small" color="#008055" />
-          ) : (
-            <ArrowClockwise size={20} color={Colors.neutral[700]} weight="bold" />
-          )}
-        </TouchableOpacity>
-      </View>
+    <View style={styles.screen}>
+      {/* ─── Header Gradient bo góc đồng bộ SmartRide (Cyan -> Emerald) ─── */}
+      <LinearGradient
+        colors={['#009EFD', '#2AF598']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[styles.headerGradient, { paddingTop: insets.top + Spacing.sm }]}
+      >
+        {/* Hàng tiêu đề & nút tiện ích dạng kính mờ */}
+        <View style={styles.headerTopRow}>
+          <Text style={styles.headerTitle}>Hồ sơ cá nhân</Text>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.headerCircleBtn}
+              onPress={handleOpenEditModal}
+              activeOpacity={0.8}
+              accessibilityLabel="Chỉnh sửa hồ sơ"
+            >
+              <PencilSimple size={18} color="#FFFFFF" weight="bold" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.headerCircleBtn}
+              onPress={() => loadProfile(true)}
+              disabled={isRefreshing}
+              activeOpacity={0.8}
+              accessibilityLabel="Làm mới hồ sơ"
+            >
+              {isRefreshing ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <ArrowClockwise size={18} color="#FFFFFF" weight="bold" />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Thông tin đại diện tích hợp tự nhiên ngay trong Header */}
+        <View style={styles.heroProfileRow}>
+          <View style={styles.avatarContainer}>
+            {displayAvatar ? (
+              <Image source={{ uri: displayAvatar }} style={styles.avatar} />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <Text style={styles.avatarText}>{initial}</Text>
+              </View>
+            )}
+            <TouchableOpacity
+              style={styles.cameraBadge}
+              onPress={handlePickAndUploadAvatar}
+              disabled={isUploadingAvatar}
+              activeOpacity={0.85}
+            >
+              {isUploadingAvatar ? (
+                <ActivityIndicator size="small" color="#008055" />
+              ) : (
+                <Camera size={13} color="#008055" weight="bold" />
+              )}
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.userInfo}>
+            <Text style={styles.userName} numberOfLines={2}>
+              {displayName}
+            </Text>
+            <View style={styles.heroMetaRow}>
+              <View style={styles.roleGlassPill}>
+                <ShieldCheck size={12} color="#FFFFFF" weight="fill" />
+                <Text style={styles.roleGlassText}>{roleText}</Text>
+              </View>
+            </View>
+            <Text style={styles.joinDateText}>Tham gia từ {joinDate}</Text>
+          </View>
+        </View>
+      </LinearGradient>
 
       {/* Luồng A1: Lỗi tải dữ liệu */}
       {loadError && !profileData ? (
@@ -671,56 +729,14 @@ export default function ProfileScreen() {
           contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 100 }]}
           showsVerticalScrollIndicator={false}
         >
-          {/* User Card */}
-          <View style={styles.userCard}>
-            <LinearGradient colors={['#E6F9F2', '#F0FBF7']} style={styles.userCardGradient}>
-              <View style={styles.avatarRow}>
-                {/* Avatar with Camera Overlay */}
-                <View style={styles.avatarContainer}>
-                  {displayAvatar ? (
-                    <Image source={{ uri: displayAvatar }} style={styles.avatar} />
-                  ) : (
-                    <View style={styles.avatarFallback}>
-                      <Text style={styles.avatarText}>{initial}</Text>
-                    </View>
-                  )}
-                  <TouchableOpacity
-                    style={styles.cameraBadge}
-                    onPress={handlePickAndUploadAvatar}
-                    disabled={isUploadingAvatar}
-                    activeOpacity={0.8}
-                  >
-                    {isUploadingAvatar ? (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
-                    ) : (
-                      <Camera size={14} color="#FFFFFF" weight="bold" />
-                    )}
-                  </TouchableOpacity>
-                </View>
-
-                {/* User Info */}
-                <View style={styles.userInfo}>
-                  <Text style={styles.userName} numberOfLines={1}>
-                    {displayName}
-                  </Text>
-                  <View style={styles.roleBadge}>
-                    <Sparkle size={12} color="#008055" weight="fill" />
-                    <Text style={styles.roleText}>{roleText}</Text>
-                  </View>
-                  <Text style={styles.joinDateText}>Tham gia từ {joinDate}</Text>
-                </View>
-              </View>
-            </LinearGradient>
-          </View>
-
-          {/* UC 2.4.7: Thông tin tài khoản với dấu hiệu xác minh */}
+          {/* UC 2.4.7: Thông tin tài khoản — bảng màu trung tính đồng nhất, tự nhiên */}
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Thông tin tài khoản</Text>
             <View style={styles.menuCard}>
               {/* Họ tên */}
               <View style={styles.infoRow}>
-                <View style={[styles.iconBox, { backgroundColor: '#E0E7FF' }]}>
-                  <UserCircle size={18} color="#4338CA" weight="bold" />
+                <View style={styles.iconBox}>
+                  <UserCircle size={18} color="#334155" weight="duotone" />
                 </View>
                 <View style={styles.infoContent}>
                   <Text style={styles.infoLabel}>Họ và tên</Text>
@@ -730,10 +746,10 @@ export default function ProfileScreen() {
 
               <View style={styles.divider} />
 
-              {/* Số điện thoại có dấu kiểm xác minh */}
+              {/* Số điện thoại */}
               <View style={styles.infoRow}>
-                <View style={[styles.iconBox, { backgroundColor: '#E6F9F2' }]}>
-                  <Phone size={18} color="#008055" weight="bold" />
+                <View style={styles.iconBox}>
+                  <Phone size={18} color="#334155" weight="duotone" />
                 </View>
                 <View style={styles.infoContent}>
                   <View style={styles.infoLabelRow}>
@@ -758,10 +774,10 @@ export default function ProfileScreen() {
 
               <View style={styles.divider} />
 
-              {/* Email có dấu kiểm xác minh */}
+              {/* Email */}
               <View style={styles.infoRow}>
-                <View style={[styles.iconBox, { backgroundColor: '#EFF6FF' }]}>
-                  <EnvelopeSimple size={18} color="#2563EB" weight="bold" />
+                <View style={styles.iconBox}>
+                  <EnvelopeSimple size={18} color="#334155" weight="duotone" />
                 </View>
                 <View style={styles.infoContent}>
                   <View style={styles.infoLabelRow}>
@@ -787,8 +803,8 @@ export default function ProfileScreen() {
 
               {/* Ngày tham gia */}
               <View style={styles.infoRow}>
-                <View style={[styles.iconBox, { backgroundColor: '#F3E8FF' }]}>
-                  <CalendarBlank size={18} color="#7E22CE" weight="bold" />
+                <View style={styles.iconBox}>
+                  <CalendarBlank size={18} color="#334155" weight="duotone" />
                 </View>
                 <View style={styles.infoContent}>
                   <Text style={styles.infoLabel}>Ngày tham gia</Text>
@@ -800,14 +816,14 @@ export default function ProfileScreen() {
 
               {/* Trạng thái tài khoản */}
               <View style={styles.infoRow}>
-                <View style={[styles.iconBox, { backgroundColor: '#FEF3C7' }]}>
-                  <ShieldCheck size={18} color="#D97706" weight="bold" />
+                <View style={styles.iconBox}>
+                  <ShieldCheck size={18} color="#059669" weight="duotone" />
                 </View>
                 <View style={styles.infoContent}>
                   <Text style={styles.infoLabel}>Trạng thái tài khoản</Text>
                   <Text style={[styles.infoValue, { color: '#059669' }]}>
                     {profileData?.account?.status === 'ACTIVE' || user?.account?.status === 'ACTIVE'
-                      ? 'Đang hoạt động (Active)'
+                      ? 'Đang hoạt động'
                       : 'Chờ kích hoạt'}
                   </Text>
                 </View>
@@ -815,14 +831,14 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          {/* UC 2.4.7 Bước 4: Nếu là Tài xế hiển thị thêm thông tin */}
+          {/* Nếu là Tài xế hiển thị thêm thông tin */}
           {(profileData?.driver || (user?.account?.role === 'DRIVER' && profileData?.driver)) && (
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Thông tin Tài xế đối tác</Text>
               <View style={styles.menuCard}>
                 <View style={styles.infoRow}>
-                  <View style={[styles.iconBox, { backgroundColor: '#ECFDF5' }]}>
-                    <Car size={18} color="#059669" weight="bold" />
+                  <View style={styles.iconBox}>
+                    <Car size={18} color="#008055" weight="duotone" />
                   </View>
                   <View style={styles.infoContent}>
                     <Text style={styles.infoLabel}>Số chuyến đã hoàn thành</Text>
@@ -835,11 +851,11 @@ export default function ProfileScreen() {
                 <View style={styles.divider} />
 
                 <View style={styles.infoRow}>
-                  <View style={[styles.iconBox, { backgroundColor: '#FFFBEB' }]}>
-                    <Sparkle size={18} color="#D97706" weight="bold" />
+                  <View style={styles.iconBox}>
+                    <CheckCircle size={18} color="#008055" weight="duotone" />
                   </View>
                   <View style={styles.infoContent}>
-                    <Text style={styles.infoLabel}>Chiến lược nhận chuyến</Text>
+                    <Text style={styles.infoLabel}>Chế độ nhận chuyến</Text>
                     <Text style={styles.infoValue}>
                       {profileData.driver.acceptanceStrategy || 'Tự động nhận chuyến'}
                     </Text>
@@ -849,43 +865,40 @@ export default function ProfileScreen() {
             </View>
           )}
 
-          {/* UC 2.4.7 Bước 5: Các nút hành động chính */}
+          {/* Cài đặt & Bảo mật */}
           <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Cài đặt & Thao tác</Text>
+            <Text style={styles.sectionTitle}>Cài đặt & Bảo mật</Text>
             <View style={styles.menuCard}>
-              {/* Nút Chỉnh sửa hồ sơ */}
               <TouchableOpacity
                 style={styles.actionRow}
                 onPress={handleOpenEditModal}
                 activeOpacity={0.7}
               >
                 <View style={styles.actionLeft}>
-                  <View style={[styles.iconBox, { backgroundColor: '#E0F2FE' }]}>
-                    <PencilSimple size={18} color="#0284C7" weight="bold" />
+                  <View style={styles.iconBox}>
+                    <PencilSimple size={18} color="#334155" weight="duotone" />
                   </View>
                   <Text style={styles.actionText}>Chỉnh sửa hồ sơ</Text>
                 </View>
-                <CaretRight size={18} color={Colors.neutral[400]} />
+                <CaretRight size={17} color={Colors.neutral[400]} />
               </TouchableOpacity>
 
               <View style={styles.divider} />
 
-              {/* Nút Đổi mật khẩu */}
               <TouchableOpacity
                 style={styles.actionRow}
                 onPress={handleChangePassword}
                 activeOpacity={0.7}
               >
                 <View style={styles.actionLeft}>
-                  <View style={[styles.iconBox, { backgroundColor: '#FEF3C7' }]}>
-                    <LockKey size={18} color="#D97706" weight="bold" />
+                  <View style={styles.iconBox}>
+                    <LockKey size={18} color="#334155" weight="duotone" />
                   </View>
                   <Text style={styles.actionText}>Đổi mật khẩu</Text>
                 </View>
-                <CaretRight size={18} color={Colors.neutral[400]} />
+                <CaretRight size={17} color={Colors.neutral[400]} />
               </TouchableOpacity>
 
-              {/* Nút Xác minh SĐT nếu chưa xác minh */}
               {!isPhoneVerified && (
                 <>
                   <View style={styles.divider} />
@@ -895,19 +908,19 @@ export default function ProfileScreen() {
                     activeOpacity={0.7}
                   >
                     <View style={styles.actionLeft}>
-                      <View style={[styles.iconBox, { backgroundColor: '#DCFCE7' }]}>
-                        <Phone size={18} color="#16A34A" weight="bold" />
+                      <View style={styles.iconBox}>
+                        <Phone size={18} color="#059669" weight="duotone" />
                       </View>
                       <Text style={styles.actionText}>Xác minh số điện thoại</Text>
                     </View>
-                    <CaretRight size={18} color={Colors.neutral[400]} />
+                    <CaretRight size={17} color={Colors.neutral[400]} />
                   </TouchableOpacity>
                 </>
               )}
             </View>
           </View>
 
-          {/* Nút Chuyển sang Tài xế / Đăng ký Tài xế */}
+          {/* Đối tác Tài xế */}
           <View style={styles.section}>
             <TouchableOpacity
               style={styles.switchDriverBtn}
@@ -915,19 +928,26 @@ export default function ProfileScreen() {
               activeOpacity={0.85}
             >
               <View style={styles.switchDriverLeft}>
-                <View style={styles.switchDriverIconBox}>
-                  <SteeringWheel size={22} color="#FFFFFF" weight="bold" />
-                </View>
+                <LinearGradient
+                  colors={['#009EFD', '#00C896']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.switchDriverIconBox}
+                >
+                  <SteeringWheel size={20} color="#FFFFFF" weight="bold" />
+                </LinearGradient>
                 <View style={styles.switchDriverTextWrap}>
                   <Text style={styles.switchDriverTitle}>
-                    {isDriver ? 'Chuyển sang Tài xế' : 'Muốn trở thành tài xế trên SmartRide ?'}
+                    {isDriver ? 'Chuyển sang chế độ Tài xế' : 'Trở thành tài xế SmartRide'}
                   </Text>
                   <Text style={styles.switchDriverSub}>
-                    {isDriver ? 'Đăng nhập tài khoản đối tác lái xe' : 'Xem hướng dẫn & quy trình đăng ký đối tác'}
+                    {isDriver
+                      ? 'Đăng nhập tài khoản đối tác lái xe'
+                      : 'Xem hướng dẫn & quyền lợi đăng ký đối tác'}
                   </Text>
                 </View>
               </View>
-              <CaretRight size={18} color="#008055" weight="bold" />
+              <CaretRight size={18} color={Colors.neutral[400]} weight="bold" />
             </TouchableOpacity>
           </View>
 
@@ -936,9 +956,9 @@ export default function ProfileScreen() {
             <TouchableOpacity
               style={styles.logoutBtn}
               onPress={handleLogout}
-              activeOpacity={0.85}
+              activeOpacity={0.8}
             >
-              <SignOut size={20} color="#DC2626" weight="bold" />
+              <SignOut size={18} color="#DC2626" weight="bold" />
               <Text style={styles.logoutBtnText}>Đăng xuất tài khoản</Text>
             </TouchableOpacity>
           </View>
@@ -1431,61 +1451,72 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#F8FAF9',
+    backgroundColor: '#F4F7F6',
   },
-  header: {
+  headerGradient: {
+    paddingHorizontal: Spacing.lg,
+    paddingBottom: 22,
+    borderBottomLeftRadius: 26,
+    borderBottomRightRadius: 26,
+    shadowColor: '#005F73',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.md,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    marginBottom: 16,
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.h3,
-    color: Colors.neutral[900],
+    fontSize: 21,
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
   },
-  refreshIconBtn: {
-    padding: 6,
-  },
-  content: {
-    padding: Spacing.lg,
-    gap: Spacing.lg,
-  },
-  userCard: {
-    borderRadius: Radius.lg,
-    overflow: 'hidden',
-    backgroundColor: '#FFFFFF',
-    ...Shadows.sm,
-    borderWidth: 1,
-    borderColor: '#E8F5EE',
-  },
-  userCardGradient: {
-    padding: Spacing.lg,
-  },
-  avatarRow: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
+    gap: 8,
+  },
+  headerCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroProfileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  content: {
+    paddingHorizontal: Spacing.base,
+    paddingTop: 18,
+    gap: 18,
   },
   avatarContainer: {
     position: 'relative',
   },
   avatar: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    borderWidth: 2,
-    borderColor: '#00B37D',
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    borderWidth: 2.5,
+    borderColor: 'rgba(255, 255, 255, 0.92)',
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
   },
   avatarFallback: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: '#00B37D',
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    borderWidth: 2.5,
+    borderColor: 'rgba(255, 255, 255, 0.9)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1501,11 +1532,14 @@ const styles = StyleSheet.create({
     width: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: '#008055',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.14,
+    shadowRadius: 4,
+    elevation: 3,
   },
   userInfo: {
     flex: 1,
@@ -1513,60 +1547,67 @@ const styles = StyleSheet.create({
   },
   userName: {
     fontFamily: FontFamily.bold,
-    fontSize: 18,
-    color: Colors.neutral[900],
+    fontSize: 18.5,
+    color: '#FFFFFF',
+    lineHeight: 23,
   },
-  roleBadge: {
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 1,
+  },
+  roleGlassPill: {
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    backgroundColor: '#D1FAE5',
-    paddingHorizontal: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 12,
+    borderRadius: 999,
     gap: 4,
   },
-  roleText: {
+  roleGlassText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 11,
-    color: '#008055',
+    fontSize: 11.5,
+    color: '#FFFFFF',
   },
   joinDateText: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: 2,
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: 'rgba(255, 255, 255, 0.88)',
+    marginTop: 1,
   },
   section: {
-    gap: Spacing.xs,
+    gap: 8,
   },
   sectionTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 13,
-    color: Colors.neutral[500],
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12.5,
+    color: '#64748B',
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 4,
+    letterSpacing: 0.4,
     marginLeft: 4,
   },
   menuCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    paddingHorizontal: Spacing.md,
+    borderRadius: 16,
+    paddingHorizontal: 14,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    ...Shadows.sm,
+    borderColor: '#E8EEEC',
+    ...Shadows.xs,
   },
   infoRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: Spacing.md,
-    gap: Spacing.md,
+    paddingVertical: 13,
+    gap: 12,
   },
   iconBox: {
     width: 36,
     height: 36,
-    borderRadius: 18,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1582,12 +1623,12 @@ const styles = StyleSheet.create({
   infoLabel: {
     fontFamily: FontFamily.regular,
     fontSize: 12,
-    color: Colors.neutral[500],
+    color: '#64748B',
   },
   infoValue: {
     fontFamily: FontFamily.semiBold,
     fontSize: 14,
-    color: Colors.neutral[800],
+    color: '#0F172A',
   },
   valueWithBadge: {
     flexDirection: 'row',
@@ -1629,33 +1670,33 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: Spacing.md,
+    paddingVertical: 13,
   },
   actionLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
+    gap: 12,
   },
   actionText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 14,
-    color: Colors.neutral[800],
+    fontSize: 14.5,
+    color: '#0F172A',
   },
   switchDriverBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F0FDF4',
-    borderWidth: 1.5,
-    borderColor: '#A7F3D0',
-    borderRadius: Radius.lg,
-    padding: Spacing.md,
-    ...Shadows.sm,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E8EEEC',
+    borderRadius: 16,
+    padding: 14,
+    ...Shadows.xs,
   },
   switchDriverLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
+    gap: 12,
     flex: 1,
     marginRight: 8,
   },
@@ -1665,37 +1706,35 @@ const styles = StyleSheet.create({
   switchDriverIconBox: {
     width: 40,
     height: 40,
-    borderRadius: 20,
-    backgroundColor: '#00B37D',
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   switchDriverTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: 14,
-    color: '#008055',
+    fontSize: 14.5,
+    color: '#0F172A',
   },
   switchDriverSub: {
     fontFamily: FontFamily.regular,
     fontSize: 12,
-    color: Colors.neutral[600],
-    marginTop: 1,
+    color: '#64748B',
+    marginTop: 2,
   },
   logoutBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1.5,
-    borderColor: '#FECACA',
-    borderRadius: Radius.lg,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#F5D0D0',
+    borderRadius: 14,
     paddingVertical: 14,
     gap: 8,
-    marginTop: 4,
   },
   logoutBtnText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 15,
+    fontFamily: FontFamily.semiBold,
+    fontSize: 14.5,
     color: '#DC2626',
   },
   errorContainer: {
