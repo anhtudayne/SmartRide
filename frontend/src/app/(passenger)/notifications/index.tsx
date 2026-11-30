@@ -1,29 +1,41 @@
 /**
- * SmartRide — Notifications Screen
+ * SmartRide — Passenger Notifications Screen
  *
- * Danh sách thông báo chuyên nghiệp:
- * - Nền trắng sạch, phân nhóm: Hôm nay / Hôm qua / Trước đó
- * - Header cố định với nút Đọc tất cả
- * - Chấm unread màu xanh ngọc lục bảo
- * - Bottom padding chuẩn tránh bị TabBar che khuất
+ * Trung tâm thông báo đồng bộ giao diện toàn hệ thống SmartRide:
+ * - Header Gradient Cyan -> Emerald bo góc, hiển thị số thông báo chưa đọc & nút "Đọc tất cả"
+ * - Bộ lọc nhanh Tất cả / Chưa đọc tích hợp gọn trong Header
+ * - Danh sách thông báo dạng thẻ nổi phân nhóm theo ngày (Hôm nay / Hôm qua / Trước đó)
+ * - Khoảng đệm đáy an toàn tránh bị Bottom Tab Bar che khuất
  */
 
-import React, { useCallback, useMemo } from 'react';
-import { View, Text, SectionList, Pressable, StyleSheet, RefreshControl } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  SectionList,
+  Pressable,
+  StyleSheet,
+  RefreshControl,
+} from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { CheckCircle } from 'phosphor-react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Checks, BellSlash } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import LottieView from 'lottie-react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing } from '@/constants/spacing';
+import { Spacing, Radius } from '@/constants/spacing';
 import { useNotificationStore } from '@/stores/useNotificationStore';
 import { useChatStore } from '@/stores/useChatStore';
 import NotificationCard from '@/components/notifications/NotificationCard';
 import { getDateGroup } from '@/utils/formatters';
 import type { Notification } from '@/types/notification.types';
+
+const SCREEN_BG = '#F3F7F6';
+
+type NotificationFilter = 'ALL' | 'UNREAD';
 
 interface NotificationSection {
   title: string;
@@ -33,6 +45,9 @@ interface NotificationSection {
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const [filter, setFilter] = useState<NotificationFilter>('ALL');
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
   const {
     notifications,
     unreadCount,
@@ -47,6 +62,15 @@ export default function NotificationsScreen() {
       fetchNotifications();
     }, [fetchNotifications]),
   );
+
+  const handleRefresh = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      await fetchNotifications();
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [fetchNotifications]);
 
   const handleNotificationPress = useCallback(
     async (notification: Notification) => {
@@ -81,7 +105,9 @@ export default function NotificationsScreen() {
       } else if (
         notification.type === 'TRIP_FROZEN' ||
         notification.type === 'BOOKING_CONFIRMED' ||
-        notification.type === 'TRIP_REMINDER'
+        notification.type === 'TRIP_REMINDER' ||
+        notification.type === 'TRIP_COMPLETED' ||
+        notification.type === 'REVIEW_REMINDER'
       ) {
         router.push('/(passenger)/trips' as any);
       }
@@ -90,18 +116,28 @@ export default function NotificationsScreen() {
   );
 
   const handleMarkAllRead = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     markAllRead();
   }, [markAllRead]);
 
+  const displayedNotifications = useMemo(() => {
+    if (filter === 'UNREAD') {
+      return notifications.filter((n) => !n.isRead);
+    }
+    return notifications;
+  }, [notifications, filter]);
+
   // Nhóm danh sách thông báo theo ngày (Hôm nay / Hôm qua / Trước đó)
   const sections = useMemo<NotificationSection[]>(() => {
-    if (!notifications || notifications.length === 0) return [];
+    if (!displayedNotifications || displayedNotifications.length === 0) {
+      return [];
+    }
 
     const todayList: Notification[] = [];
     const yesterdayList: Notification[] = [];
     const earlierList: Notification[] = [];
 
-    notifications.forEach((item) => {
+    displayedNotifications.forEach((item) => {
       const grp = getDateGroup(item.createdAt);
       if (grp === 'Hôm nay') todayList.push(item);
       else if (grp === 'Hôm qua') yesterdayList.push(item);
@@ -110,11 +146,13 @@ export default function NotificationsScreen() {
 
     const result: NotificationSection[] = [];
     if (todayList.length > 0) result.push({ title: 'Hôm nay', data: todayList });
-    if (yesterdayList.length > 0) result.push({ title: 'Hôm qua', data: yesterdayList });
-    if (earlierList.length > 0) result.push({ title: 'Trước đó', data: earlierList });
+    if (yesterdayList.length > 0)
+      result.push({ title: 'Hôm qua', data: yesterdayList });
+    if (earlierList.length > 0)
+      result.push({ title: 'Trước đó', data: earlierList });
 
     return result;
-  }, [notifications]);
+  }, [displayedNotifications]);
 
   const renderItem = useCallback(
     ({ item, index }: { item: Notification; index: number }) => (
@@ -127,65 +165,153 @@ export default function NotificationsScreen() {
     [handleNotificationPress],
   );
 
-  const renderSectionHeader = ({ section: { title } }: { section: { title: string } }) => (
+  const renderSectionHeader = ({
+    section: { title, data },
+  }: {
+    section: NotificationSection;
+  }) => (
     <View style={styles.sectionHeader}>
       <Text style={styles.sectionTitle}>{title}</Text>
+      <View style={styles.sectionCountBadge}>
+        <Text style={styles.sectionCountText}>{data.length}</Text>
+      </View>
     </View>
   );
 
   const keyExtractor = useCallback((item: Notification) => item.id, []);
 
-  const renderEmpty = () => (
-    <Animated.View entering={FadeIn.duration(500)} style={styles.emptyContainer}>
-      <LottieView
-        source={require('@/assets/lottie/empty_notification.json')}
-        autoPlay
-        loop
-        style={styles.emptyLottie}
-      />
-      <Text style={styles.emptyTitle}>Chưa có thông báo nào</Text>
-      <Text style={styles.emptySubtitle}>
-        Bạn sẽ nhận thông báo khi có cập nhật{'\n'}về chuyến đi và khuyến mãi
-      </Text>
-    </Animated.View>
-  );
+  const renderEmpty = () => {
+    if (filter === 'UNREAD' && notifications.length > 0) {
+      return (
+        <Animated.View entering={FadeIn.duration(350)} style={styles.emptyContainer}>
+          <View style={styles.emptyIconCircle}>
+            <BellSlash size={36} color="#059669" weight="duotone" />
+          </View>
+          <Text style={styles.emptyTitle}>Bạn đã đọc hết thông báo</Text>
+          <Text style={styles.emptySubtitle}>
+            Không còn thông báo chưa đọc nào. Bạn có thể chuyển sang tab Tất cả
+            để xem lại lịch sử thông báo.
+          </Text>
+        </Animated.View>
+      );
+    }
+
+    return (
+      <Animated.View entering={FadeIn.duration(400)} style={styles.emptyContainer}>
+        <LottieView
+          source={require('@/assets/lottie/empty_notification.json')}
+          autoPlay
+          loop
+          style={styles.emptyLottie}
+        />
+        <Text style={styles.emptyTitle}>Chưa có thông báo nào</Text>
+        <Text style={styles.emptySubtitle}>
+          Mọi cập nhật về vé đặt chỗ, chốt lịch đón xe và hành trình sẽ hiển thị
+          tại đây.
+        </Text>
+      </Animated.View>
+    );
+  };
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      {/* ─── Header ─── */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Thông báo</Text>
-        {unreadCount > 0 && (
-          <Pressable
-            onPress={handleMarkAllRead}
-            style={({ pressed }) => [
-              styles.markAllButton,
-              pressed && styles.markAllPressed,
-            ]}
-            hitSlop={8}
-          >
-            <CheckCircle size={15} color={BRAND_COLOR} weight="fill" />
-            <Text style={styles.markAllText}>Đọc tất cả</Text>
-          </Pressable>
-        )}
-      </View>
+    <View style={styles.screen}>
+      {/* ─── Header Gradient bo góc đồng bộ SmartRide ─── */}
+      <LinearGradient
+        colors={['#009EFD', '#12C9B4', '#2AF598']}
+        locations={[0, 0.55, 1]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[
+          styles.headerGradient,
+          { paddingTop: insets.top + Spacing.sm },
+        ]}
+      >
+        <View style={styles.headerOrbTopRight} pointerEvents="none" />
 
-      {/* ─── Grouped Notification List ─── */}
+        <View style={styles.headerTopRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle}>Thông báo</Text>
+            <Text style={styles.headerSub}>
+              {unreadCount > 0
+                ? `Bạn có ${unreadCount} thông báo chưa đọc`
+                : 'Tất cả thông báo đã được cập nhật'}
+            </Text>
+          </View>
+
+          {unreadCount > 0 && (
+            <Pressable
+              onPress={handleMarkAllRead}
+              style={({ pressed }) => [
+                styles.markAllButton,
+                pressed && styles.markAllPressed,
+              ]}
+              hitSlop={8}
+            >
+              <Checks size={15} color="#065F46" weight="bold" />
+              <Text style={styles.markAllText}>Đọc tất cả</Text>
+            </Pressable>
+          )}
+        </View>
+
+        {/* Bộ lọc Tất cả / Chưa đọc đồng bộ dạng segmented bar */}
+        <View style={styles.filterBar}>
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync();
+              setFilter('ALL');
+            }}
+            style={[styles.filterTab, filter === 'ALL' && styles.filterTabActive]}
+          >
+            <Text
+              style={[
+                styles.filterText,
+                filter === 'ALL' && styles.filterTextActive,
+              ]}
+            >
+              Tất cả ({notifications.length})
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              Haptics.selectionAsync();
+              setFilter('UNREAD');
+            }}
+            style={[
+              styles.filterTab,
+              filter === 'UNREAD' && styles.filterTabActive,
+            ]}
+          >
+            <Text
+              style={[
+                styles.filterText,
+                filter === 'UNREAD' && styles.filterTextActive,
+              ]}
+            >
+              Chưa đọc ({unreadCount})
+            </Text>
+          </Pressable>
+        </View>
+      </LinearGradient>
+
+      {/* ─── Danh sách thông báo phân nhóm theo ngày ─── */}
       <SectionList
         sections={sections}
         renderItem={renderItem}
         renderSectionHeader={renderSectionHeader}
         keyExtractor={keyExtractor}
+        stickySectionHeadersEnabled={false}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.listContent,
-          notifications.length === 0 && styles.listEmpty,
+          { paddingBottom: insets.bottom + 100 },
+          sections.length === 0 && styles.listEmpty,
         ]}
         ListEmptyComponent={!isLoading ? renderEmpty : null}
         refreshControl={
           <RefreshControl
-            refreshing={isLoading}
-            onRefresh={fetchNotifications}
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
             tintColor={BRAND_COLOR}
             colors={[BRAND_COLOR]}
           />
@@ -198,56 +324,129 @@ export default function NotificationsScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: SCREEN_BG,
   },
-  header: {
+  headerGradient: {
+    paddingHorizontal: Spacing.lg,
+    paddingBottom: 16,
+    borderBottomLeftRadius: 26,
+    borderBottomRightRadius: 26,
+    position: 'relative',
+    overflow: 'hidden',
+    shadowColor: '#005F73',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  headerOrbTopRight: {
+    position: 'absolute',
+    top: -30,
+    right: -24,
+    width: 136,
+    height: 136,
+    borderRadius: 68,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.base,
-    paddingVertical: Spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
+    gap: 10,
+    marginBottom: 14,
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.title,
-    color: '#0F172A',
+    fontSize: 22,
+    color: '#FFFFFF',
+    letterSpacing: -0.3,
+  },
+  headerSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.9)',
+    marginTop: 2,
   },
   markAllButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    backgroundColor: '#E6F9F2',
+    gap: 5,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: Radius.full,
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 2,
   },
   markAllPressed: {
-    backgroundColor: '#B3EDDA',
+    opacity: 0.9,
+    transform: [{ scale: 0.97 }],
   },
   markAllText: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.caption,
-    color: '#008055',
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#065F46',
+  },
+  filterBar: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderRadius: 14,
+    padding: 4,
+  },
+  filterTab: {
+    flex: 1,
+    paddingVertical: 8,
+    alignItems: 'center',
+    borderRadius: 10,
+  },
+  filterTabActive: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  filterText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 13,
+    color: 'rgba(255, 255, 255, 0.94)',
+  },
+  filterTextActive: {
+    fontFamily: FontFamily.bold,
+    color: '#065F46',
   },
   sectionHeader: {
-    backgroundColor: '#F8FAF9',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
     paddingHorizontal: Spacing.base,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
+    paddingTop: 16,
+    paddingBottom: 8,
   },
   sectionTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.caption,
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
     color: '#64748B',
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
+  },
+  sectionCountBadge: {
+    backgroundColor: '#E2E8F0',
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: Radius.full,
+  },
+  sectionCountText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10.5,
+    color: '#475569',
   },
   listContent: {
-    paddingBottom: 32, // Khoảng đệm an toàn trên tab bar cố định
+    paddingTop: 2,
   },
   listEmpty: {
     flex: 1,
@@ -257,24 +456,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: Spacing.xl,
-    gap: Spacing.md,
-    paddingTop: 60,
+    gap: 10,
+    paddingTop: 48,
+  },
+  emptyIconCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: '#ECFDF5',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
   },
   emptyLottie: {
-    width: 180,
-    height: 180,
+    width: 170,
+    height: 170,
   },
   emptyTitle: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.bold,
     fontSize: FontSize.subtitle,
-    color: '#334155',
+    color: '#0F172A',
     textAlign: 'center',
   },
   emptySubtitle: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.body,
+    fontSize: FontSize.bodySm,
     color: '#64748B',
     textAlign: 'center',
-    lineHeight: 22,
+    lineHeight: 20,
   },
 });

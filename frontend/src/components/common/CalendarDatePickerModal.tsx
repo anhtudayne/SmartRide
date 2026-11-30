@@ -110,15 +110,25 @@ export const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = (
     onClose();
   };
 
-  const quickShortcuts = useMemo(
-    () => [
-      { label: 'Hôm nay', date: todayStart },
-      { label: 'Ngày mai', date: addDays(todayStart, 1) },
-      { label: 'Ngày kia', date: addDays(todayStart, 2) },
-      { label: '+7 ngày', date: addDays(todayStart, 7) },
-    ],
-    [todayStart],
-  );
+  const quickShortcuts = useMemo(() => {
+    const actualToday = startOfDay(new Date());
+    const labelFor = (d: Date) => {
+      if (isSameDay(d, actualToday)) return 'Hôm nay';
+      if (isSameDay(d, addDays(actualToday, 1))) return 'Ngày mai';
+      if (isSameDay(d, addDays(actualToday, 2))) return 'Ngày kia';
+      return format(d, 'dd/MM');
+    };
+    const d0 = todayStart;
+    const d1 = addDays(todayStart, 1);
+    const d2 = addDays(todayStart, 2);
+    const d7 = addDays(todayStart, 7);
+    return [
+      { label: labelFor(d0), date: d0 },
+      { label: labelFor(d1), date: d1 },
+      { label: labelFor(d2), date: d2 },
+      { label: '+7 ngày', date: d7 },
+    ];
+  }, [todayStart]);
 
   return (
     <Modal

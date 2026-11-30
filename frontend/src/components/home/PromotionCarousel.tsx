@@ -1,111 +1,263 @@
 /**
- * SmartRide — PromotionCarousel Component
+ * SmartRide — Animated PromotionCarousel Component
  *
- * Auto-scroll banner carousel cho khuyến mãi.
+ * Carousel banner hiện đại, trẻ trung với:
+ * - Hiệu ứng scale mượt theo vị trí cuộn ngang (`useAnimatedScrollHandler` + `interpolate`)
+ * - Dấu chấm phân trang mở rộng dạng pill mượt mà
+ * - Lớp họa tiết hình học kính mờ + biểu tượng vector sắc nét (không vỡ chữ, không cắt tiêu đề)
  */
 
 import React, { useRef, useState, useEffect } from 'react';
-import { View, Text, FlatList, Pressable, StyleSheet, Dimensions } from 'react-native';
-import { Tag } from 'phosphor-react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
+import { View, Text, Pressable, StyleSheet, Dimensions } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Colors } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
+import {
+  Percent,
+  ClockCountdown,
+  UsersThree,
+  ArrowRight,
+  Sparkle,
+} from 'phosphor-react-native';
+import Animated, {
+  FadeInDown,
+  useSharedValue,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  interpolate,
+  Extrapolation,
+  type SharedValue,
+} from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
+import { FontFamily } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import type { Promotion } from '@/types/notification.types';
 
-import LottieView from 'lottie-react-native';
-
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const CARD_WIDTH = SCREEN_WIDTH - Spacing.base * 2; // 16px chuẩn hai bên
+const CARD_GAP = 12;
+const CARD_WIDTH = SCREEN_WIDTH - Spacing.base * 2;
+const SNAP_INTERVAL = CARD_WIDTH + CARD_GAP;
 
 interface PromotionCarouselProps {
   promotions: Promotion[];
   onPress?: (promotion: Promotion) => void;
 }
 
-export default function PromotionCarousel({ promotions, onPress }: PromotionCarouselProps) {
-  const flatListRef = useRef<FlatList>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+function BannerEmblem({ iconType }: { iconType?: Promotion['iconType'] }) {
+  if (iconType === 'clock') {
+    return <ClockCountdown size={30} color="#FFFFFF" weight="duotone" />;
+  }
+  if (iconType === 'users') {
+    return <UsersThree size={30} color="#FFFFFF" weight="duotone" />;
+  }
+  if (iconType === 'discount') {
+    return <Percent size={30} color="#FFFFFF" weight="bold" />;
+  }
+  return <Sparkle size={28} color="#FFFFFF" weight="fill" />;
+}
 
-  // Auto-scroll every 4s
+interface AnimatedBannerItemProps {
+  item: Promotion;
+  index: number;
+  scrollX: SharedValue<number>;
+  onPress?: (promotion: Promotion) => void;
+}
+
+function AnimatedBannerItem({
+  item,
+  index,
+  scrollX,
+  onPress,
+}: AnimatedBannerItemProps) {
+  const animStyle = useAnimatedStyle(() => {
+    const inputRange = [
+      (index - 1) * SNAP_INTERVAL,
+      index * SNAP_INTERVAL,
+      (index + 1) * SNAP_INTERVAL,
+    ];
+    const scale = interpolate(
+      scrollX.value,
+      inputRange,
+      [0.95, 1, 0.95],
+      Extrapolation.CLAMP,
+    );
+    const opacity = interpolate(
+      scrollX.value,
+      inputRange,
+      [0.86, 1, 0.86],
+      Extrapolation.CLAMP,
+    );
+    return {
+      transform: [{ scale }],
+      opacity,
+    };
+  });
+
+  const badgeText =
+    item.badge ||
+    (item.discountPercent ? `TIẾT KIỆM -${item.discountPercent}%` : 'ƯU ĐÃI');
+
+  return (
+    <Animated.View style={[styles.cardWrap, animStyle]}>
+      <Pressable
+        onPress={() => {
+          Haptics.selectionAsync();
+          onPress?.(item);
+        }}
+        style={({ pressed }) => [styles.card, pressed && { opacity: 0.94 }]}
+      >
+        <LinearGradient
+          colors={item.gradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.gradient}
+        >
+          {/* Họa tiết ánh sáng & vòng tròn kính mờ tạo chiều sâu */}
+          <View style={styles.decorOrbLarge} pointerEvents="none" />
+          <View style={styles.decorOrbSmall} pointerEvents="none" />
+          <View style={styles.decorStripe} pointerEvents="none" />
+
+          <View style={styles.cardRow}>
+            <View style={styles.textCol}>
+              <View style={styles.badgePill}>
+                <Text style={styles.badgeText}>{badgeText}</Text>
+              </View>
+
+              <Text style={styles.promoTitle} numberOfLines={2}>
+                {item.title}
+              </Text>
+
+              <Text style={styles.promoDesc} numberOfLines={2}>
+                {item.description}
+              </Text>
+
+              <View style={styles.bottomRow}>
+                <View style={styles.ctaPill}>
+                  <Text style={styles.ctaText}>
+                    {item.ctaText || 'Khám phá'}
+                  </Text>
+                  <ArrowRight size={12} color="#0F172A" weight="bold" />
+                </View>
+                <Text style={styles.validText}>Đến {item.validUntil}</Text>
+              </View>
+            </View>
+
+            {/* Biểu tượng kính mờ nổi bật bên phải */}
+            <View style={styles.emblemOuter}>
+              <View style={styles.emblemInner}>
+                <BannerEmblem iconType={item.iconType} />
+              </View>
+            </View>
+          </View>
+        </LinearGradient>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function PaginationDot({
+  index,
+  scrollX,
+}: {
+  index: number;
+  scrollX: SharedValue<number>;
+}) {
+  const dotStyle = useAnimatedStyle(() => {
+    const inputRange = [
+      (index - 1) * SNAP_INTERVAL,
+      index * SNAP_INTERVAL,
+      (index + 1) * SNAP_INTERVAL,
+    ];
+    const width = interpolate(
+      scrollX.value,
+      inputRange,
+      [6, 22, 6],
+      Extrapolation.CLAMP,
+    );
+    const opacity = interpolate(
+      scrollX.value,
+      inputRange,
+      [0.32, 1, 0.32],
+      Extrapolation.CLAMP,
+    );
+    return { width, opacity };
+  });
+
+  return <Animated.View style={[styles.dot, dotStyle]} />;
+}
+
+export default function PromotionCarousel({
+  promotions,
+  onPress,
+}: PromotionCarouselProps) {
+  const listRef = useRef<any>(null);
+  const scrollX = useSharedValue(0);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const isUserDraggingRef = useRef(false);
+
+  const onScroll = useAnimatedScrollHandler({
+    onScroll: (event) => {
+      scrollX.value = event.contentOffset.x;
+    },
+  });
+
   useEffect(() => {
     if (promotions.length <= 1) return;
     const timer = setInterval(() => {
+      if (isUserDraggingRef.current) return;
       const nextIndex = (activeIndex + 1) % promotions.length;
-      flatListRef.current?.scrollToIndex({ index: nextIndex, animated: true });
+      listRef.current?.scrollToOffset({
+        offset: nextIndex * SNAP_INTERVAL,
+        animated: true,
+      });
       setActiveIndex(nextIndex);
-    }, 4000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [activeIndex, promotions.length]);
 
-  const renderItem = ({ item }: { item: Promotion }) => (
-    <Pressable
-      onPress={() => onPress?.(item)}
-      style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
-    >
-      <LinearGradient
-        colors={item.gradient}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.gradient}
-      >
-        <View style={styles.cardRow}>
-          <View style={styles.cardContent}>
-            <View style={styles.tagRow}>
-              <Tag size={16} color={Colors.neutral[0]} weight="fill" />
-              {item.discountPercent && (
-                <Text style={styles.discount}>-{item.discountPercent}%</Text>
-              )}
-            </View>
-            <Text style={styles.promoTitle} numberOfLines={1}>{item.title}</Text>
-            <Text style={styles.promoDesc} numberOfLines={1}>{item.description}</Text>
-            <Text style={styles.promoValid}>Đến {item.validUntil}</Text>
-          </View>
-          <View style={styles.lottieContainer}>
-            <LottieView
-              source={require('@/assets/lottie/gift_box.json')}
-              autoPlay
-              loop
-              style={styles.lottieGift}
-            />
-          </View>
-        </View>
-      </LinearGradient>
-    </Pressable>
-  );
-
   return (
-    <Animated.View entering={FadeInDown.duration(400).delay(400)} style={styles.container}>
-      <FlatList
-        ref={flatListRef}
+    <Animated.View
+      entering={FadeInDown.duration(440).delay(200)}
+      style={styles.container}
+    >
+      <Animated.FlatList
+        ref={listRef}
         data={promotions}
-        renderItem={renderItem}
         keyExtractor={(item) => item.id}
         horizontal
-        pagingEnabled
         showsHorizontalScrollIndicator={false}
-        snapToInterval={CARD_WIDTH + Spacing.md}
+        snapToInterval={SNAP_INTERVAL}
         decelerationRate="fast"
+        bounces={false}
         contentContainerStyle={styles.listContent}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        onScrollBeginDrag={() => {
+          isUserDraggingRef.current = true;
+        }}
         onMomentumScrollEnd={(e) => {
-          const newIndex = Math.round(
-            e.nativeEvent.contentOffset.x / (CARD_WIDTH + Spacing.md),
+          isUserDraggingRef.current = false;
+          const newIndex = Math.max(
+            0,
+            Math.min(
+              promotions.length - 1,
+              Math.round(e.nativeEvent.contentOffset.x / SNAP_INTERVAL),
+            ),
           );
           setActiveIndex(newIndex);
         }}
+        renderItem={({ item, index }) => (
+          <AnimatedBannerItem
+            item={item}
+            index={index}
+            scrollX={scrollX}
+            onPress={onPress}
+          />
+        )}
       />
-      {/* Pagination dots */}
+
       {promotions.length > 1 && (
         <View style={styles.pagination}>
-          {promotions.map((_, index) => (
-            <View
-              key={index}
-              style={[
-                styles.dot,
-                index === activeIndex ? styles.dotActive : styles.dotInactive,
-              ]}
-            />
+          {promotions.map((item, idx) => (
+            <PaginationDot key={item.id} index={idx} scrollX={scrollX} />
           ))}
         </View>
       )}
@@ -115,92 +267,150 @@ export default function PromotionCarousel({ promotions, onPress }: PromotionCaro
 
 const styles = StyleSheet.create({
   container: {
-    marginBottom: Spacing.lg,
+    marginBottom: 20,
   },
   listContent: {
     paddingHorizontal: Spacing.base,
-    gap: Spacing.md,
+    gap: CARD_GAP,
+  },
+  cardWrap: {
+    width: CARD_WIDTH,
   },
   card: {
-    width: CARD_WIDTH,
-    borderRadius: Radius.card, // 12px
+    borderRadius: 20,
     overflow: 'hidden',
-  },
-  cardPressed: {
-    opacity: 0.95,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 5,
   },
   gradient: {
-    borderRadius: Radius.card,
+    minHeight: 158,
+    paddingHorizontal: 18,
+    paddingVertical: 16,
+    position: 'relative',
+    overflow: 'hidden',
+    justifyContent: 'center',
+  },
+  decorOrbLarge: {
+    position: 'absolute',
+    right: -28,
+    top: -36,
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  decorOrbSmall: {
+    position: 'absolute',
+    right: 48,
+    bottom: -44,
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  decorStripe: {
+    position: 'absolute',
+    left: '48%',
+    top: -30,
+    width: 44,
+    height: 220,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    transform: [{ rotate: '22deg' }],
   },
   cardRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: Spacing.lg,
+    gap: 12,
   },
-  cardContent: {
+  textCol: {
     flex: 1,
     gap: 6,
-    minHeight: 100,
-    justifyContent: 'center',
   },
-  lottieContainer: {
-    width: 76,
-    height: 76,
-    alignItems: 'center',
-    justifyContent: 'center',
+  badgePill: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.3)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
   },
-  lottieGift: {
-    width: 88,
-    height: 88,
-  },
-  tagRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  discount: {
+  badgeText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[0],
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 4,
-    overflow: 'hidden',
+    fontSize: 10,
+    color: '#FFFFFF',
+    letterSpacing: 0.5,
   },
   promoTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.h4,
-    color: Colors.neutral[0],
+    fontSize: 17.5,
+    color: '#FFFFFF',
+    lineHeight: 22.5,
+    letterSpacing: -0.2,
   },
   promoDesc: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: 'rgba(255,255,255,0.85)',
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.9)',
+    lineHeight: 16.5,
   },
-  promoValid: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: 'rgba(255,255,255,0.6)',
+  bottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     marginTop: 4,
+  },
+  ctaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  ctaText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11.5,
+    color: '#0F172A',
+  },
+  validText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: 'rgba(255, 255, 255, 0.8)',
+  },
+  emblemOuter: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emblemInner: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pagination: {
     flexDirection: 'row',
     justifyContent: 'center',
+    alignItems: 'center',
     gap: 6,
-    marginTop: Spacing.sm,
+    marginTop: 10,
   },
   dot: {
-    width: 6,
     height: 6,
     borderRadius: 3,
-  },
-  dotActive: {
-    backgroundColor: Colors.primary[500],
-    width: 18,
-  },
-  dotInactive: {
-    backgroundColor: Colors.neutral[300],
+    backgroundColor: '#059669',
   },
 });

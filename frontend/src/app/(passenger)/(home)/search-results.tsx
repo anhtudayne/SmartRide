@@ -15,7 +15,7 @@
  * - Task 3.15 Empty state: Khi 0 chuyến, gợi ý các ngày lân cận và hướng dẫn điều chỉnh tìm kiếm
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -52,7 +52,7 @@ import {
   NavigationArrow,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
-import { format, addDays, parseISO, isSameDay } from 'date-fns';
+import { format, addDays, parseISO, isSameDay, startOfDay, differenceInCalendarDays } from 'date-fns';
 import { vi } from 'date-fns/locale';
 
 import { Colors, BRAND_COLOR } from '@/constants/colors';
@@ -98,6 +98,8 @@ export default function SearchResultsScreen() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isError, setIsError] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const searchSeqRef = useRef<number>(0);
+  const ribbonScrollRef = useRef<ScrollView>(null);
 
   // Safe Date Formatting helper
   const safeFormatDate = (dateStr?: string, fmt = "EEEE, dd 'thg' MM") => {
@@ -119,14 +121,28 @@ export default function SearchResultsScreen() {
   const [filterMaxPrice, setFilterMaxPrice] = useState<number | null>(null);
   const [filterLuggage, setFilterLuggage] = useState<string>('ALL');
 
-  // Generate 7-day date ribbon anchored at initial search date
+  // Ngày tối thiểu có thể tìm chuyến là Ngày mai (chuyến đi chốt lịch trước 24h)
+  const minBookableDate = useMemo(() => startOfDay(addDays(new Date(), 1)), []);
+
+  // Thanh lịch kéo ngang liên tục từ Ngày mai trở đi (vuốt trái/phải tự do về 01/12, 02/12, 03/12... và các ngày sau)
   const dateRibbon = useMemo(() => {
     try {
-      const base = parseISO(initialDateStr);
-      const validBase = isNaN(base.getTime()) ? new Date() : base;
+      const parsedSelected = parseISO(selectedDate);
+      const validSelected = isNaN(parsedSelected.getTime())
+        ? minBookableDate
+        : startOfDay(parsedSelected);
+      const startDate =
+        validSelected.getTime() < minBookableDate.getTime()
+          ? validSelected
+          : minBookableDate;
+      const daysAheadFromStart = Math.max(
+        30,
+        differenceInCalendarDays(validSelected, startDate) + 10,
+      );
+
       const list = [];
-      for (let i = 0; i <= 6; i++) {
-        const d = addDays(validBase, i);
+      for (let i = 0; i <= daysAheadFromStart; i++) {
+        const d = addDays(startDate, i);
         list.push({
           dateStr: format(d, 'yyyy-MM-dd'),
           dayName: format(d, 'EE', { locale: vi }),
@@ -138,10 +154,34 @@ export default function SearchResultsScreen() {
     } catch {
       return [];
     }
-  }, [initialDateStr]);
+  }, [minBookableDate, selectedDate]);
 
-  // Load Trips
+  // Tự động cuộn thanh lịch về đúng ngày đang chọn để người dùng luôn thấy ngày active và vuốt trái/phải thoải mái
+  useEffect(() => {
+    const activeIdx = dateRibbon.findIndex((item) => item.dateStr === selectedDate);
+    if (activeIdx < 0) return;
+    const itemWidth = 86; // minWidth 78 + gap 8
+    const targetX = Math.max(0, activeIdx * itemWidth - 86);
+    const timer = setTimeout(() => {
+      ribbonScrollRef.current?.scrollTo({ x: targetX, animated: true });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [selectedDate, dateRibbon.length]);
+
+  // Gợi ý 3 ngày lân cận quanh ngày đang chọn cho Empty State
+  const nearbyFallbackDates = useMemo(() => {
+    const activeIdx = dateRibbon.findIndex((d) => d.dateStr === selectedDate);
+    if (activeIdx < 0) return dateRibbon.slice(0, 3);
+    const candidateIndices = [activeIdx - 1, activeIdx + 1, activeIdx + 2, activeIdx + 3];
+    return candidateIndices
+      .filter((i) => i >= 0 && i < dateRibbon.length && dateRibbon[i].dateStr !== selectedDate)
+      .slice(0, 3)
+      .map((i) => dateRibbon[i]);
+  }, [dateRibbon, selectedDate]);
+
+  // Load Trips (bỏ qua kết quả từ request cũ khi người dùng bấm đổi ngày liên tục)
   const fetchTripsForDate = async (targetDate: string) => {
+    const reqId = ++searchSeqRef.current;
     setIsLoading(true);
     setIsError(false);
     setErrorMessage('');
@@ -163,6 +203,8 @@ export default function SearchResultsScreen() {
       };
 
       const result = await tripService.searchTrips(searchDto);
+      if (reqId !== searchSeqRef.current) return;
+
       const tripsList = Array.isArray(result?.data)
         ? result.data
         : Array.isArray((result as any)?.data?.data)
@@ -173,12 +215,22 @@ export default function SearchResultsScreen() {
         setAlternativeDates(result.suggestions.alternativeDates);
       }
     } catch (e: any) {
-      console.error('[SearchResults] Error fetching trips:', e);
+      if (reqId !== searchSeqRef.current) return;
+      console.warn('[SearchResults] Error fetching trips:', e?.message || e);
       setIsError(true);
-      setErrorMessage(e?.message || 'Không thể kết nối với máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+      const rawMsg = e?.response?.data?.message || e?.message || '';
+      setErrorMessage(
+        !e?.response || rawMsg === 'Network Error'
+          ? 'Kết nối tới máy chủ tạm thời bị gián đoạn. Vui lòng kiểm tra mạng và bấm Thử lại.'
+          : Array.isArray(rawMsg)
+          ? rawMsg.join(', ')
+          : rawMsg || 'Không thể kết nối với máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+      );
       setTrips([]);
     } finally {
-      setIsLoading(false);
+      if (reqId === searchSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -244,7 +296,45 @@ export default function SearchResultsScreen() {
   };
 
   const formatVND = (amount: number) => {
-    return amount.toLocaleString('vi-VN') + ' đ';
+    return amount.toLocaleString('vi-VN') + 'đ';
+  };
+
+  /**
+   * Ước tính giờ đón dự kiến với giả định chuyến xe lấp đầy (full chỗ):
+   * Mỗi ghế còn trống cộng thêm ~6 phút đón/trả dọc khu vực (tối đa 30 phút),
+   * làm tròn xuống bội 5 phút để hành khách dễ hình dung khung giờ sớm nhất cần sẵn sàng.
+   */
+  const computeEstimatedFullLoadPickup = (item: TripSearchItem) => {
+    try {
+      const baseDate = parseISO(item.pickup.eta);
+      if (isNaN(baseDate.getTime())) {
+        return { fullLoadTime: '--:--', rangeLabel: '--:--' };
+      }
+      const currentTime = format(baseDate, 'HH:mm');
+      const remainingSeats = Math.max(0, Number(item.vehicle?.availableSeats ?? 0));
+      if (remainingSeats === 0) {
+        return { fullLoadTime: currentTime, rangeLabel: currentTime };
+      }
+      const extraMin = Math.min(remainingSeats * 6, 30);
+      const fullLoadMs = baseDate.getTime() - extraMin * 60 * 1000;
+      const fiveMinMs = 5 * 60 * 1000;
+      const roundedDate = new Date(Math.floor(fullLoadMs / fiveMinMs) * fiveMinMs);
+      const fullLoadTime = format(roundedDate, 'HH:mm');
+      return {
+        fullLoadTime,
+        rangeLabel: fullLoadTime !== currentTime ? `~${fullLoadTime} – ${currentTime}` : `~${currentTime}`,
+      };
+    } catch {
+      return { fullLoadTime: '--:--', rangeLabel: '--:--' };
+    }
+  };
+
+  const formatDurationShort = (totalMin: number) => {
+    const mins = Math.max(1, Math.round(totalMin || 0));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m}p`;
+    return m > 0 ? `${h}h ${m}p` : `${h}h`;
   };
 
   // Badge Renderer
@@ -342,6 +432,7 @@ export default function SearchResultsScreen() {
         {/* ─── Horizontal Date Ribbon Slider ─── */}
         <View style={styles.ribbonContainer}>
           <ScrollView
+            ref={ribbonScrollRef}
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.ribbonScroll}
@@ -363,9 +454,6 @@ export default function SearchResultsScreen() {
                   </Text>
                   <Text style={[styles.ribbonDayMonth, isActive && styles.ribbonDayMonthActive]}>
                     {item.dayMonth}
-                  </Text>
-                  <Text style={[styles.ribbonPrice, isActive && styles.ribbonPriceActive]}>
-                    từ 240k
                   </Text>
                 </TouchableOpacity>
               );
@@ -502,11 +590,11 @@ export default function SearchResultsScreen() {
                 ))}
               </View>
             </View>
-          ) : dateRibbon.length > 1 ? (
+          ) : nearbyFallbackDates.length > 0 ? (
             <View style={styles.altDatesSection}>
               <Text style={styles.altDatesHeader}>Gợi ý các ngày lân cận:</Text>
               <View style={styles.altDatesRow}>
-                {dateRibbon.slice(1, 4).map((d) => (
+                {nearbyFallbackDates.map((d) => (
                   <TouchableOpacity
                     key={d.dateStr}
                     style={styles.altDateChip}
@@ -551,10 +639,13 @@ export default function SearchResultsScreen() {
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           renderItem={({ item }) => {
-            const pickupTime = formatTime(item.pickup.eta);
-            const dropoffTime = formatTime(item.dropoff.eta);
-            const pickupStart = item.pickup.etaRange ? formatTime(item.pickup.etaRange[0]) : pickupTime;
-            const pickupEnd = item.pickup.etaRange ? formatTime(item.pickup.etaRange[1]) : pickupTime;
+            const committedArrival = formatTime(item.targetArrivalTime || item.dropoff.eta);
+            const estPickup = computeEstimatedFullLoadPickup(item);
+            const highlightBadge = (item.badges || []).find(
+              (b) => b === 'BEST_MATCH' || b === 'CHEAPEST' || b === 'EARLIEST',
+            );
+            const isDoorToDoor =
+              item.pickup.mode === 'DOOR_TO_DOOR' || item.badges?.includes('DOOR_TO_DOOR');
 
             return (
               <TouchableOpacity
@@ -562,132 +653,102 @@ export default function SearchResultsScreen() {
                 onPress={() => handleTripPress(item)}
                 activeOpacity={0.9}
               >
-                {/* Driver & Vehicle Top Row */}
+                {/* ── Row 1: Tài xế, Xe & Đánh giá ── */}
                 <View style={styles.cardHeader}>
                   <Image
                     source={{
-                      uri: item.driver.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+                      uri:
+                        item.driver.avatarUrl ||
+                        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
                     }}
                     style={styles.driverAvatar}
                   />
                   <View style={styles.driverInfo}>
                     <View style={styles.driverNameRow}>
-                      <Text style={styles.driverName}>{item.driver.name}</Text>
+                      <Text style={styles.driverName} numberOfLines={1}>
+                        {item.driver.name}
+                      </Text>
                       {item.driver.verified && (
-                        <ShieldCheck size={16} color={BRAND_COLOR} weight="fill" />
+                        <ShieldCheck size={15} color={BRAND_COLOR} weight="fill" />
                       )}
                     </View>
-                    <Text style={styles.vehicleInfo}>
-                      {item.vehicle.model} • {item.vehicle.licensePlate}
+                    <Text style={styles.vehicleInfo} numberOfLines={1}>
+                      {item.vehicle.model} · {item.vehicle.licensePlate}
                     </Text>
                   </View>
 
                   <View style={styles.driverRatingBox}>
-                    <Star size={14} color="#FFB300" weight="fill" />
+                    <Star size={13} color="#FFB300" weight="fill" />
                     <Text style={styles.ratingText}>{(item.driver?.rating ?? 5.0).toFixed(1)}</Text>
                     <Text style={styles.tripsCount}>({item.driver?.totalTrips ?? 0})</Text>
                   </View>
                 </View>
 
-                {/* Badges Row */}
-                {item.badges && item.badges.length > 0 && (
-                  <View style={styles.badgesRow}>
-                    {item.badges.map((b) => renderBadge(b))}
-                    {item.pickup.mode === 'DOOR_TO_DOOR' && !item.badges.includes('DOOR_TO_DOOR') && (
-                      <View style={[styles.badge, styles.badgeDoorToDoor]}>
-                        <MapPin size={12} color="#00897B" weight="fill" />
-                        <Text style={[styles.badgeText, styles.badgeTextDoorToDoor]}>Đón tận nơi</Text>
+                {/* ── Row 2: Tối đa 2 nhãn ngắn gọn trên 1 hàng ── */}
+                <View style={styles.badgesRow}>
+                  {highlightBadge ? renderBadge(highlightBadge) : null}
+                  {isDoorToDoor ? (
+                    <View style={[styles.badge, styles.badgeDoorToDoor]}>
+                      <MapPin size={11} color="#00695C" weight="fill" />
+                      <Text style={[styles.badgeText, styles.badgeTextDoorToDoor]}>Đón tận nơi</Text>
+                    </View>
+                  ) : (
+                    <View style={[styles.badge, styles.badgeEnRoute]}>
+                      <NavigationArrow size={11} color="#5E35B1" weight="fill" />
+                      <Text style={[styles.badgeText, styles.badgeTextEnRoute]}>Đón dọc tuyến</Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* ── Row 3: Khối Cam kết giờ đến & Giờ đón dự kiến (giả định xe đủ khách) ── */}
+                <View style={styles.timeSummaryCard}>
+                  <View style={styles.timeSummaryColumns}>
+                    {/* Cột trái: Cam kết đến đích */}
+                    <View style={styles.timeSummaryColLeft}>
+                      <View style={styles.timeColCaptionRow}>
+                        <CheckCircle size={13} color="#008055" weight="fill" />
+                        <Text style={styles.timeColCaptionGreen}>Cam kết đến đích</Text>
                       </View>
-                    )}
-                  </View>
-                )}
-
-                {/* Hero Target Arrival Time Section (R2) */}
-                <View style={styles.targetArrivalHeroBox}>
-                  <View style={styles.targetArrivalLeft}>
-                    <View style={styles.arrivalBadgeRow}>
-                      <CheckCircle size={14} color="#008055" weight="fill" />
-                      <Text style={styles.arrivalBadgeLabel}>GIỜ ĐẾN ĐÍCH CAM KẾT</Text>
+                      <Text style={styles.committedTimeBig}>{committedArrival}</Text>
                     </View>
-                    <Text style={styles.targetArrivalTimeMain}>
-                      {formatTime(item.targetArrivalTime || item.dropoff.eta)}
-                    </Text>
-                    <Text style={styles.targetArrivalSub} numberOfLines={1}>
-                      Đích: {(item.finalDestinationAddress || item.dropoff?.address || '').split(',')[0]}
-                    </Text>
+
+                    <View style={styles.timeSummaryVertDivider} />
+
+                    {/* Cột phải: Giờ đón dự kiến khi xe full chỗ */}
+                    <View style={styles.timeSummaryColRight}>
+                      <View style={styles.timeColCaptionRow}>
+                        <Clock size={13} color={Colors.neutral[500]} weight="bold" />
+                        <Text style={styles.timeColCaptionMuted}>Đón dự kiến (đủ khách)</Text>
+                      </View>
+                      <Text style={styles.estimatedPickupValue} numberOfLines={1}>
+                        {estPickup.rangeLabel}
+                      </Text>
+                      <Text style={styles.durationMiniText}>
+                        Di chuyển ~{formatDurationShort(item.inVehicleMin)}
+                      </Text>
+                    </View>
                   </View>
 
-                  <View style={styles.flexiblePickupRight}>
-                    <View style={styles.flexPickupTag}>
-                      <Clock size={12} color="#1565C0" weight="bold" />
-                      <Text style={styles.flexPickupTagText}>Đón linh hoạt theo lộ trình</Text>
-                    </View>
-                    <Text style={styles.flexPickupNotice}>
-                      Chốt giờ đón cụ thể trước 24h
+                  <View style={styles.timeSummaryNoticeRow}>
+                    <Clock size={12} color="#008055" weight="bold" />
+                    <Text style={styles.timeSummaryNoticeText} numberOfLines={1}>
+                      Giờ đón cụ thể sẽ được thông báo trước 24 giờ
                     </Text>
                   </View>
                 </View>
 
-                {/* Main Schedule & Price Section */}
-                <View style={styles.scheduleRow}>
-                  {/* Pickup Side */}
-                  <View style={styles.timeBlock}>
-                    <Text style={styles.timeMain}>{pickupTime}</Text>
-                    <Text style={styles.timeRange}>
-                      Đón: {pickupStart} - {pickupEnd}
-                    </Text>
-                    <Text style={styles.locationCity} numberOfLines={1}>
-                      {(item.pickup?.address || '').split(',')[0]}
-                    </Text>
-                  </View>
-
-                  {/* Route Duration Indicator */}
-                  <View style={styles.durationBlock}>
-                    <Text style={styles.durationText}>
-                      {Math.floor(item.inVehicleMin / 60)}h{String(item.inVehicleMin % 60).padStart(2, '0')}m
-                    </Text>
-                    <View style={styles.durationLine}>
-                      <View style={styles.durationDotLeft} />
-                      <View style={styles.durationLineBody} />
-                      <View style={styles.durationDotRight} />
-                    </View>
-                    <Text style={styles.directTag}>Xe đi thẳng</Text>
-                  </View>
-
-                  {/* Dropoff Side */}
-                  <View style={[styles.timeBlock, { alignItems: 'flex-end' }]}>
-                    <Text style={styles.timeMain}>{dropoffTime}</Text>
-                    <Text style={styles.timeRange}>Dự kiến đến</Text>
-                    <Text style={styles.locationCity} numberOfLines={1}>
-                      {(item.dropoff?.address || '').split(',')[0]}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Divider */}
-                <View style={styles.cardDivider} />
-
-                {/* Footer: Luggage, Available Seats & Prominent Price */}
+                {/* ── Row 4: Footer gọn (Số ghế trống + Giá vé, không bị tràn mép) ── */}
                 <View style={styles.cardFooter}>
-                  <View style={styles.footerDetails}>
-                    <View style={styles.seatPill}>
-                      <Users size={14} color="#008055" weight="bold" />
-                      <Text style={styles.seatPillText}>
-                        Còn {item.vehicle.availableSeats} ghế trống
-                      </Text>
-                    </View>
-
-                    <View style={styles.luggagePill}>
-                      <Suitcase size={14} color="#555555" weight="bold" />
-                      <Text style={styles.luggagePillText}>
-                        {getLuggagePolicyMeta(item.luggagePolicy).shortLabel}
-                      </Text>
-                    </View>
+                  <View style={styles.seatPill}>
+                    <Users size={13} color="#008055" weight="bold" />
+                    <Text style={styles.seatPillText}>
+                      Còn {item.vehicle.availableSeats} ghế trống
+                    </Text>
                   </View>
 
                   <View style={styles.priceContainer}>
                     <Text style={styles.priceValue}>{formatVND(item.pricePerSeat)}</Text>
-                    <Text style={styles.priceUnit}>/khách</Text>
+                    <Text style={styles.priceUnit}>/ghế</Text>
                   </View>
                 </View>
               </TouchableOpacity>
@@ -832,12 +893,13 @@ export default function SearchResultsScreen() {
       {/* Calendar Date Picker Modal */}
       <CalendarDatePickerModal
         visible={isCalendarPickerVisible}
+        minDate={minBookableDate}
         selectedDate={(() => {
           try {
             const d = parseISO(selectedDate);
-            return isNaN(d.getTime()) ? new Date() : d;
+            return isNaN(d.getTime()) ? minBookableDate : d;
           } catch {
-            return new Date();
+            return minBookableDate;
           }
         })()}
         onSelectDate={(newDate) => {
@@ -1044,6 +1106,7 @@ const styles = StyleSheet.create({
   driverInfo: {
     flex: 1,
     marginLeft: Spacing.sm,
+    marginRight: 8,
   },
   driverNameRow: {
     flexDirection: 'row',
@@ -1054,6 +1117,7 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: FontSize.bodyMd,
     color: Colors.neutral[900],
+    flexShrink: 1,
   },
   vehicleInfo: {
     fontFamily: FontFamily.regular,
@@ -1064,33 +1128,36 @@ const styles = StyleSheet.create({
   driverRatingBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFF9C4',
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: 8,
     gap: 3,
+    flexShrink: 0,
   },
   ratingText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.caption,
-    color: '#5D4037',
+    fontSize: 12,
+    color: '#92400E',
   },
   tripsCount: {
     fontFamily: FontFamily.regular,
-    fontSize: 10,
-    color: '#8D6E63',
+    fontSize: 10.5,
+    color: '#B45309',
   },
   badgesRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 6,
-    marginTop: Spacing.xs,
+    marginTop: 10,
   },
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingVertical: 3,
     borderRadius: 6,
     gap: 4,
   },
@@ -1126,187 +1193,118 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 10,
+    fontSize: 11,
   },
-  targetArrivalHeroBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#F0FDF4',
+  timeSummaryCard: {
+    backgroundColor: '#F4FBF8',
     borderWidth: 1,
-    borderColor: '#DCFCE7',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginTop: Spacing.sm,
+    borderColor: '#D1EFE2',
+    borderRadius: 14,
+    padding: 12,
+    marginTop: 10,
+    gap: 10,
   },
-  targetArrivalLeft: {
-    flex: 1,
+  timeSummaryColumns: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
-  arrivalBadgeRow: {
+  timeSummaryColLeft: {
+    flex: 0.9,
+    gap: 3,
+  },
+  timeSummaryVertDivider: {
+    width: 1,
+    height: 44,
+    backgroundColor: '#CBEAD8',
+    marginHorizontal: 12,
+  },
+  timeSummaryColRight: {
+    flex: 1.25,
+    gap: 2,
+  },
+  timeColCaptionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginBottom: 2,
   },
-  arrivalBadgeLabel: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
+  timeColCaptionGreen: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
     color: '#008055',
-    letterSpacing: 0.5,
   },
-  targetArrivalTimeMain: {
-    fontFamily: FontFamily.bold,
-    fontSize: 24,
-    color: Colors.neutral[900],
-  },
-  targetArrivalSub: {
+  timeColCaptionMuted: {
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[600],
-    marginTop: 1,
-  },
-  flexiblePickupRight: {
-    alignItems: 'flex-end',
-  },
-  flexPickupTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#E3F2FD',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    gap: 4,
-  },
-  flexPickupTagText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 10,
-    color: '#1565C0',
-  },
-  flexPickupNotice: {
-    fontFamily: FontFamily.regular,
-    fontSize: 9,
+    fontSize: 11,
     color: Colors.neutral[500],
-    marginTop: 4,
   },
-  scheduleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: Spacing.sm,
-  },
-  timeBlock: {
-    width: '32%',
-  },
-  timeMain: {
+  committedTimeBig: {
     fontFamily: FontFamily.bold,
-    fontSize: 22,
-    color: Colors.neutral[900],
+    fontSize: 25,
+    color: '#007A52',
+    letterSpacing: -0.5,
   },
-  timeRange: {
-    fontFamily: FontFamily.regular,
-    fontSize: 10,
-    color: Colors.neutral[500],
+  estimatedPickupValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15.5,
+    color: Colors.neutral[900],
     marginTop: 2,
   },
-  locationCity: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[700],
-    marginTop: 2,
+  durationMiniText: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11,
+    color: Colors.neutral[500],
   },
-  durationBlock: {
-    alignItems: 'center',
-    width: '36%',
-  },
-  durationText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[600],
-    marginBottom: 4,
-  },
-  durationLine: {
+  timeSummaryNoticeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    width: '100%',
+    gap: 6,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#DCFCE7',
   },
-  durationDotLeft: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: BRAND_COLOR,
-  },
-  durationLineBody: {
+  timeSummaryNoticeText: {
     flex: 1,
-    height: 2,
-    backgroundColor: '#B3EDDA',
-  },
-  durationDotRight: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#FF5252',
-  },
-  directTag: {
-    fontFamily: FontFamily.regular,
-    fontSize: 10,
-    color: BRAND_COLOR,
-    marginTop: 4,
-  },
-  cardDivider: {
-    height: 1,
-    backgroundColor: '#F0F2F1',
-    marginVertical: Spacing.sm,
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#166534',
   },
   cardFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  footerDetails: {
-    flexDirection: 'row',
-    gap: 8,
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+    gap: 10,
   },
   seatPill: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#E6F9F2',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    gap: 5,
   },
   seatPillText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 11,
+    fontSize: 12,
     color: '#008055',
-  },
-  luggagePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F5F5F5',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    gap: 4,
-  },
-  luggagePillText: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: '#616161',
   },
   priceContainer: {
     flexDirection: 'row',
     alignItems: 'baseline',
+    flexShrink: 0,
   },
   priceValue: {
     fontFamily: FontFamily.bold,
-    fontSize: 18,
+    fontSize: 19,
     color: '#FF6D00',
   },
   priceUnit: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
     color: Colors.neutral[500],
     marginLeft: 2,
   },

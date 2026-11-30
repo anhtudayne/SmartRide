@@ -325,6 +325,13 @@ export class TripPublishService {
       );
     }
 
+    // R2/R3: Chuyến đi tự động chốt lịch trước 24h nên giờ đến đích phải cách hiện tại > 24h để mở đặt chỗ
+    if (targetArrivalDate && targetArrivalDate.getTime() <= Date.now() + 24 * 60 * 60 * 1000) {
+      throw new BadRequestException(
+        'Thời gian đến đích phải cách hiện tại ít nhất 24 giờ (do hệ thống tự động chốt chuyến trước 24 giờ)',
+      );
+    }
+
     // Kiểm tra xe thuộc tài xế đang đăng nhập trong DB
     let vehicle = await this.prisma.vehicle.findFirst({
       where: {

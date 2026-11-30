@@ -191,9 +191,28 @@ export const tripService = {
    * Tìm kiếm chuyến đi (Phễu 4 tầng)
    */
   async searchTrips(params: SearchTripParams): Promise<TripSearchResponse> {
-    try {
+    const executeSearch = async () => {
       const res = await api.post<any>('/v1/trips/search', params);
-      let payload = res.data;
+      return res.data;
+    };
+
+    try {
+      let payload: any;
+      try {
+        payload = await executeSearch();
+      } catch (firstErr: any) {
+        const isTransientNetworkErr =
+          !firstErr?.response &&
+          (firstErr?.message === 'Network Error' ||
+            firstErr?.code === 'ERR_NETWORK' ||
+            firstErr?.code === 'ECONNABORTED');
+        if (!isTransientNetworkErr) {
+          throw firstErr;
+        }
+        // Tự thử lại 1 lần trên socket mới (tránh lỗi đứt keep-alive trên iOS NSURLSession)
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        payload = await executeSearch();
+      }
 
       // Xử lý unwrap linh hoạt cho cả direct DTO hoặc NestJS response wrapper
       // { success: true, data: { success: true, total: X, data: [...], suggestions: {...} } }
@@ -239,7 +258,7 @@ export const tripService = {
 
       return payload || { success: true, total: 0, page: 1, limit: 10, data: [] };
     } catch (err: any) {
-      console.error('[tripService] searchTrips API call failed:', err?.message || err);
+      console.warn('[tripService] searchTrips API call failed:', err?.message || err);
       throw err;
     }
   },

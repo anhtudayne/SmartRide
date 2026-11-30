@@ -325,25 +325,50 @@ export default function CreateTripScreen() {
     }
   }, [routeOptionsQuery.data]);
 
-  // Generate quick-pick date options (Hôm nay, Ngày mai, Ngày kia)
+  // Quy tắc chốt lịch (R2/R3): Chuyến đi cần có giờ đến đích cách hiện tại tối thiểu 24 giờ
+  // để hệ thống mở bán và hành khách có thể tìm thấy & đặt chỗ trước mốc tự động chốt lịch.
+  const MIN_BOOKABLE_LEAD_MS = 24 * 60 * 60 * 1000;
+  const MIN_SLOT_BUFFER_MS = MIN_BOOKABLE_LEAD_MS + 10 * 60 * 1000;
+
+  // Generate quick-pick date options (chỉ hiển thị các ngày có mốc giờ > hiện tại + 24h)
   const departureDateOptions = useMemo(() => {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
-    const dayAfter = new Date(today);
-    dayAfter.setDate(dayAfter.getDate() + 2);
+    const tomorrowLatest = new Date(tomorrow);
+    tomorrowLatest.setHours(22, 0, 0, 0);
+
+    const canUseTomorrow = tomorrowLatest.getTime() > now.getTime() + MIN_SLOT_BUFFER_MS;
+    const startOffset = canUseTomorrow ? 1 : 2;
+
+    const makeDate = (offsetDays: number) => {
+      const d = new Date(today);
+      d.setDate(d.getDate() + offsetDays);
+      return d;
+    };
+
+    const d0 = makeDate(startOffset);
+    const d1 = makeDate(startOffset + 1);
+    const d2 = makeDate(startOffset + 2);
 
     return [
-      { label: 'Hôm nay', date: today },
-      { label: 'Ngày mai', date: tomorrow },
-      { label: formatDate(dayAfter), date: dayAfter },
+      { label: startOffset === 1 ? 'Ngày mai' : formatDate(d0), date: d0 },
+      { label: formatDate(d1), date: d1 },
+      { label: formatDate(d2), date: d2 },
     ];
   }, []);
 
-  const [selectedArrivalDate, setSelectedArrivalDate] = useState<Date>(
-    () => departureDateOptions[1].date, // default Ngày mai
-  );
+  // Mặc định chọn ngày gần nhất mà mốc 10:00 vẫn cách hiện tại > 24 giờ (tránh tạo chuyến đã quá hạn chốt)
+  const [selectedArrivalDate, setSelectedArrivalDate] = useState<Date>(() => {
+    const first = departureDateOptions[0].date;
+    const firstAt10 = new Date(first);
+    firstAt10.setHours(10, 0, 0, 0);
+    if (firstAt10.getTime() > Date.now() + MIN_SLOT_BUFFER_MS) {
+      return first;
+    }
+    return departureDateOptions[1].date;
+  });
   const [showCalendarModal, setShowCalendarModal] = useState(false);
   const [selectedTimeSlot, setSelectedTimeSlot] = useState('10:00');
   const [isUploadingImages, setIsUploadingImages] = useState(false);
@@ -396,33 +421,38 @@ export default function CreateTripScreen() {
     setValue('departureTime', initialDep.toISOString());
   }, [selectedArrivalDate, selectedTimeSlot, routeDurationSec]);
 
-  // Auto-adjust selectedTimeSlot if arriving today and calculated departure is in the past
+  // Tự động đẩy giờ đến đích hợp lệ nếu ngày đang chọn khiến giờ đến nằm trong ngưỡng chốt 24 giờ
   useEffect(() => {
-    const isTodaySelected = isSameDayLocal(selectedArrivalDate, departureDateOptions[0].date);
-    if (isTodaySelected && /^\d{2}:\d{2}$/.test(selectedTimeSlot)) {
-      const [h, m] = selectedTimeSlot.split(':').map(Number);
-      const currentSlotDate = new Date(selectedArrivalDate);
-      currentSlotDate.setHours(h, m, 0, 0);
-      const currentDepMs = currentSlotDate.getTime() - routeDurationSec * 1000;
+    if (!/^\d{2}:\d{2}$/.test(selectedTimeSlot)) return;
+    const [h, m] = selectedTimeSlot.split(':').map(Number);
+    const currentSlotDate = new Date(selectedArrivalDate);
+    currentSlotDate.setHours(h, m, 0, 0);
+    const minValidTargetMs = Date.now() + MIN_SLOT_BUFFER_MS;
+    const currentDepMs = currentSlotDate.getTime() - routeDurationSec * 1000;
 
-      if (currentDepMs <= Date.now()) {
-        const firstValidSlot = TIME_SLOTS.find((slot) => {
-          const [sh, sm] = slot.split(':').map(Number);
-          const sd = new Date(selectedArrivalDate);
-          sd.setHours(sh, sm, 0, 0);
-          return sd.getTime() - routeDurationSec * 1000 > Date.now();
+    if (currentSlotDate.getTime() <= minValidTargetMs || currentDepMs <= Date.now()) {
+      const firstValidSlot = TIME_SLOTS.find((slot) => {
+        const [sh, sm] = slot.split(':').map(Number);
+        const sd = new Date(selectedArrivalDate);
+        sd.setHours(sh, sm, 0, 0);
+        return (
+          sd.getTime() > minValidTargetMs &&
+          sd.getTime() - routeDurationSec * 1000 > Date.now()
+        );
+      });
+
+      if (firstValidSlot) {
+        setSelectedTimeSlot(firstValidSlot);
+      } else {
+        const nextDay = new Date(selectedArrivalDate);
+        nextDay.setDate(nextDay.getDate() + 1);
+        setSelectedArrivalDate(nextDay);
+        setSelectedTimeSlot('10:00');
+        Toast.show({
+          type: 'info',
+          text1: 'Đã chuyển sang ngày kế tiếp',
+          text2: 'Giờ đến đích cần cách hiện tại ít nhất 24 giờ để mở đặt chỗ.',
         });
-
-        if (firstValidSlot) {
-          setSelectedTimeSlot(firstValidSlot);
-        } else {
-          setSelectedArrivalDate(departureDateOptions[1].date);
-          Toast.show({
-            type: 'info',
-            text1: 'Chuyển sang Ngày mai',
-            text2: 'Các giờ đến hôm nay không kịp giờ xuất phát tính theo thời gian di chuyển.',
-          });
-        }
       }
     }
   }, [selectedArrivalDate, routeDurationSec]);
@@ -592,11 +622,11 @@ export default function CreateTripScreen() {
         return;
       }
       const targetDate = new Date(targetArrival);
-      if (targetDate.getTime() <= Date.now()) {
+      if (targetDate.getTime() <= Date.now() + MIN_BOOKABLE_LEAD_MS) {
         Toast.show({
           type: 'error',
-          text1: 'Giờ đến không hợp lệ',
-          text2: 'Thời gian đến đích mong muốn phải sau thời điểm hiện tại',
+          text1: 'Giờ đến phải cách hiện tại trên 24 giờ',
+          text2: 'Hệ thống chốt chuyến trước 24h nên cần chọn giờ đến muộn hơn để hành khách đặt chỗ.',
         });
         return;
       }
@@ -928,7 +958,7 @@ export default function CreateTripScreen() {
       <CalendarDatePickerModal
         visible={showCalendarModal}
         selectedDate={selectedArrivalDate}
-        minDate={new Date()}
+        minDate={departureDateOptions[0].date}
         title="Chọn ngày đến mong muốn"
         onSelectDate={(date) => {
           setSelectedArrivalDate(date);
@@ -1878,16 +1908,14 @@ function Step4Config({
 
   const isSlotDisabled = useCallback(
     (t: string) => {
-      if (selectedDateIdx === 0) {
-        const [h, m] = t.split(':').map(Number);
-        const slotDate = new Date(selectedArrivalDate);
-        slotDate.setHours(h, m, 0, 0);
-        const calcDep = slotDate.getTime() - (routeDurationSec || 0) * 1000;
-        return calcDep <= Date.now();
-      }
-      return false;
+      const [h, m] = t.split(':').map(Number);
+      const slotDate = new Date(selectedArrivalDate);
+      slotDate.setHours(h, m, 0, 0);
+      const minTargetMs = Date.now() + 24 * 60 * 60 * 1000 + 5 * 60 * 1000;
+      const calcDep = slotDate.getTime() - (routeDurationSec || 0) * 1000;
+      return slotDate.getTime() <= minTargetMs || calcDep <= Date.now();
     },
-    [selectedDateIdx, selectedArrivalDate, routeDurationSec],
+    [selectedArrivalDate, routeDurationSec],
   );
 
   const openTimeModal = () => {
@@ -1924,7 +1952,7 @@ function Step4Config({
     }
     const nextSlot = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
     if (isSlotDisabled(nextSlot)) {
-      setCustomTimeError('Giờ đến quá sớm so với thời gian di chuyển hôm nay');
+      setCustomTimeError('Giờ đến phải cách hiện tại ít nhất 24 giờ để mở đặt chỗ');
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

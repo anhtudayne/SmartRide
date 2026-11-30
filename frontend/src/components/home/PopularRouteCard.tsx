@@ -1,18 +1,31 @@
 /**
- * SmartRide — PopularRouteCard Component
+ * SmartRide — Modern PopularRouteCard Component
  *
- * Card tuyến đường phổ biến với gradient overlay.
+ * Thẻ tuyến phổ biến nền sáng hiện đại, hài hoà với ngôn ngữ thiết kế SmartRide:
+ * - Biểu tượng địa danh vector sắc nét trên nền gradient bo góc (thay emoji và thẻ đen nặng nề cũ)
+ * - Hiển thị rõ điểm đi -> điểm đến, giá khởi điểm nổi bật và số chuyến đang mở
+ * - Hiệu ứng spring mượt khi nhấn
  */
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import { MapPin, CaretRight, RoadHorizon } from 'phosphor-react-native';
-import Animated, { FadeInUp } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
+import {
+  Mountains,
+  SunHorizon,
+  Buildings,
+  ArrowRight,
+  Car,
+} from 'phosphor-react-native';
+import Animated, {
+  FadeInUp,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import * as Haptics from 'expo-haptics';
+import { FontFamily } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
 import { formatCurrency } from '@/utils/formatters';
 import type { PopularRoute } from '@/types/notification.types';
 
@@ -22,127 +35,178 @@ interface PopularRouteCardProps {
   onPress?: (route: PopularRoute) => void;
 }
 
-export default function PopularRouteCard({ route, index, onPress }: PopularRouteCardProps) {
+function getRouteTheme(route: PopularRoute): {
+  colors: [string, string];
+  Icon: typeof Mountains;
+} {
+  const hint = route.imageHint;
+  if (hint === 'mountain' || route.emoji === '🏔️') {
+    return { colors: ['#059669', '#14B8A6'], Icon: Mountains };
+  }
+  if (hint === 'beach' || route.emoji === '🏖️') {
+    return { colors: ['#0284C7', '#38BDF8'], Icon: SunHorizon };
+  }
+  return { colors: ['#0F766E', '#0EA5A4'], Icon: Buildings };
+}
+
+export default function PopularRouteCard({
+  route,
+  index,
+  onPress,
+}: PopularRouteCardProps) {
+  const scale = useSharedValue(1);
+  const { colors, Icon } = getRouteTheme(route);
+
+  const animStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
   return (
     <Animated.View
-      entering={FadeInUp.duration(500).delay(index * 100 + 300)}
+      entering={FadeInUp.duration(400).delay(Math.min(index, 5) * 70 + 180)}
       style={styles.wrapper}
     >
-      <Pressable
-        onPress={() => onPress?.(route)}
-        style={({ pressed }) => [styles.container, pressed && styles.pressed]}
-      >
-        <LinearGradient
-          colors={[Colors.secondary[800], Colors.secondary[600]]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.gradient}
+      <Animated.View style={animStyle}>
+        <Pressable
+          onPress={() => {
+            Haptics.selectionAsync();
+            onPress?.(route);
+          }}
+          onPressIn={() => {
+            scale.value = withSpring(0.98, { damping: 16 });
+          }}
+          onPressOut={() => {
+            scale.value = withSpring(1, { damping: 16 });
+          }}
+          style={styles.card}
         >
-          {/* Emoji decoration */}
-          <Text style={styles.emoji}>{route.emoji}</Text>
+          {/* Biểu tượng tuyến gradient bo góc */}
+          <LinearGradient
+            colors={colors}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.iconBox}
+          >
+            <Icon size={24} color="#FFFFFF" weight="duotone" />
+          </LinearGradient>
 
-          {/* Route info */}
-          <View style={styles.routeInfo}>
-            <View style={styles.routeRow}>
-              <MapPin size={18} color={BRAND_COLOR} weight="fill" />
-              <Text style={styles.routeText}>
+          {/* Thông tin tuyến */}
+          <View style={styles.infoCol}>
+            <View style={styles.routeTitleRow}>
+              <Text style={styles.cityText} numberOfLines={1}>
                 {route.origin}
-                <Text style={styles.arrow}> → </Text>
+              </Text>
+              <ArrowRight size={13} color="#059669" weight="bold" />
+              <Text style={styles.cityText} numberOfLines={1}>
                 {route.destination}
               </Text>
             </View>
 
             <View style={styles.metaRow}>
-              <Text style={styles.price}>
-                Từ {formatCurrency(route.minPrice)}
-              </Text>
-              <View style={styles.dividerDot} />
-              <View style={styles.tripCountRow}>
-                <RoadHorizon size={14} color={Colors.neutral[400]} weight="regular" />
-                <Text style={styles.tripCount}>{route.tripCount} chuyến</Text>
+              <View style={styles.priceBadge}>
+                <Text style={styles.priceText}>
+                  Từ {formatCurrency(route.minPrice)}
+                </Text>
+              </View>
+
+              <View style={styles.tripCountWrap}>
+                <Car size={12} color="#64748B" weight="duotone" />
+                <Text style={styles.tripCountText}>
+                  {route.tripCount} chuyến
+                </Text>
               </View>
             </View>
           </View>
 
-          {/* Arrow */}
-          <CaretRight size={20} color={Colors.neutral[400]} weight="bold" />
-        </LinearGradient>
-      </Pressable>
+          {/* Nút mũi tên tròn nhẹ */}
+          <View style={styles.chevronCircle}>
+            <ArrowRight size={15} color="#047857" weight="bold" />
+          </View>
+        </Pressable>
+      </Animated.View>
     </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   wrapper: {
-    paddingHorizontal: Spacing.base, // 16px chuẩn
-    marginBottom: Spacing.md,
+    paddingHorizontal: Spacing.base,
+    marginBottom: 10,
   },
-  container: {
-    borderRadius: Radius.card, // 12px
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    ...Shadows.subtle,
-  },
-  pressed: {
-    transform: [{ scale: 0.98 }],
-    opacity: 0.95,
-  },
-  gradient: {
+  card: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: Spacing.base,
-    gap: Spacing.md,
-    minHeight: 88,
+    gap: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
   },
-  emoji: {
-    fontSize: 32,
+  iconBox: {
     width: 48,
-    textAlign: 'center',
+    height: 48,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
-  routeInfo: {
+  infoCol: {
     flex: 1,
+    minWidth: 0,
     gap: 6,
   },
-  routeRow: {
+  routeTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
+    flexWrap: 'wrap',
   },
-  routeText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.bodyLg,
-    color: Colors.neutral[0],
-    flex: 1,
-  },
-  arrow: {
-    color: BRAND_COLOR,
+  cityText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14.5,
+    color: '#0F172A',
+    flexShrink: 1,
   },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginLeft: 26,
   },
-  price: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.bodySm,
-    color: BRAND_COLOR,
+  priceBadge: {
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
   },
-  dividerDot: {
-    width: 3,
-    height: 3,
-    borderRadius: 1.5,
-    backgroundColor: Colors.neutral[500],
+  priceText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#059669',
   },
-  tripCountRow: {
+  tripCountWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
   },
-  tripCount: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[400],
+  tripCountText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#64748B',
+  },
+  chevronCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
 });

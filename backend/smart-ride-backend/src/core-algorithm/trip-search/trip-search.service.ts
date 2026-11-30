@@ -178,10 +178,11 @@ export class TripSearchService {
     const searchFrom = new Date(baseDate.getTime() - 3 * 24 * 60 * 60 * 1000);
     const searchTo = new Date(baseDate.getTime() + 7 * 24 * 60 * 60 * 1000);
 
+    const now = new Date();
     const nearbyTrips = await this.prisma.trip.findMany({
       where: {
         departureTime: {
-          gte: searchFrom,
+          gte: searchFrom.getTime() > now.getTime() ? searchFrom : now,
           lte: searchTo,
         },
         status: {
@@ -194,13 +195,27 @@ export class TripSearchService {
       },
       select: {
         departureTime: true,
+        targetArrivalTime: true,
+        bookingCutoffMin: true,
       },
       take: 50,
     });
 
     const dateCounts = new Map<string, number>();
     for (const t of nearbyTrips) {
-      const dStr = t.departureTime.toISOString().split('T')[0];
+      // Chỉ gợi ý các ngày có chuyến thực sự còn trong thời hạn nhận khách (> 24h trước giờ đến)
+      if (t.targetArrivalTime) {
+        if (now.getTime() >= t.targetArrivalTime.getTime() - 24 * 60 * 60 * 1000) {
+          continue;
+        }
+      } else if (t.bookingCutoffMin) {
+        if (now.getTime() >= t.departureTime.getTime() - t.bookingCutoffMin * 60 * 1000) {
+          continue;
+        }
+      }
+      // Chuẩn hoá ngày theo múi giờ Việt Nam (UTC+7)
+      const vnDate = new Date(t.departureTime.getTime() + 7 * 60 * 60 * 1000);
+      const dStr = vnDate.toISOString().split('T')[0];
       if (dStr !== cleanDate) {
         dateCounts.set(dStr, (dateCounts.get(dStr) || 0) + 1);
       }

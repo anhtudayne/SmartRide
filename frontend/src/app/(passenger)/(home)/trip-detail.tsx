@@ -482,13 +482,43 @@ export default function TripDetailScreen() {
     }
   };
 
-  const formatVND = (val: number) => val.toLocaleString('vi-VN') + ' đ';
+  const formatVND = (val: number) => val.toLocaleString('vi-VN') + 'đ';
 
   const pickupTime = formatTime(trip.pickup.eta);
-  const dropoffTime = formatTime(trip.dropoff.eta);
+  const committedArrivalTime = formatTime(trip.targetArrivalTime || trip.dropoff.eta);
   const pickupStart = trip.pickup.etaRange ? formatTime(trip.pickup.etaRange[0]) : pickupTime;
   const pickupEnd = trip.pickup.etaRange ? formatTime(trip.pickup.etaRange[1]) : pickupTime;
   const totalCost = trip.pricePerSeat * seatsCount;
+
+  // Ước tính giờ đón dự kiến khi giả định chuyến xe đủ khách (full chỗ)
+  const estimatedFullLoadPickup = (() => {
+    try {
+      const baseDate = parseISO(trip.pickup.eta);
+      if (isNaN(baseDate.getTime())) return pickupTime;
+      const remainingSeats = Math.max(0, Number(trip.vehicle?.availableSeats ?? 0));
+      if (remainingSeats === 0) return `~${pickupTime}`;
+      const extraMin = Math.min(remainingSeats * 6, 30);
+      const fiveMinMs = 5 * 60 * 1000;
+      const roundedDate = new Date(
+        Math.floor((baseDate.getTime() - extraMin * 60 * 1000) / fiveMinMs) * fiveMinMs,
+      );
+      const earlyStr = format(roundedDate, 'HH:mm');
+      return earlyStr !== pickupTime ? `~${earlyStr} – ${pickupTime}` : `~${pickupTime}`;
+    } catch {
+      return `~${pickupTime}`;
+    }
+  })();
+
+  const durationText = (() => {
+    const mins = Math.max(1, Math.round(trip.inVehicleMin || 0));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `~${m} phút`;
+    return m > 0 ? `~${h} giờ ${m} phút` : `~${h} giờ`;
+  })();
+  const luggageMeta = getLuggagePolicyMeta(trip.luggagePolicy);
+  const hasPhotos = Array.isArray(trip.images) && trip.images.length > 0;
+  const hasDriverNote = Boolean(trip.driverNote && trip.driverNote.trim().length > 0);
 
   // Handle Đặt Ngay -> Gọi POST /api/v1/bookings (Dynamic Re-optimization + 100% AUTO_ACCEPT)
   const handleBookNow = async () => {
@@ -606,94 +636,83 @@ export default function TripDetailScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* ─── Route & Timing Card ─── */}
+        {/* ─── 1. Thẻ Lịch trình & Cam kết thời gian ─── */}
         <View style={styles.sectionCard}>
           <View style={styles.routeHeaderRow}>
             <View style={styles.dateBadge}>
               <CalendarCheck size={14} color="#008055" weight="bold" />
               <Text style={styles.dateBadgeText}>
-                {safeFormatDate(trip.pickup.eta, "EEEE, dd 'thg' MM")}
+                {safeFormatDate(trip.targetArrivalTime || trip.pickup.eta, "EEEE, dd 'thg' MM")}
               </Text>
             </View>
 
-            {trip.pickup.mode === 'DOOR_TO_DOOR' && (
+            {trip.pickup.mode === 'DOOR_TO_DOOR' ? (
               <View style={styles.doorToDoorBadge}>
                 <MapPin size={12} color="#00695C" weight="fill" />
                 <Text style={styles.doorToDoorBadgeText}>Đón tận nơi</Text>
               </View>
+            ) : (
+              <View style={styles.enRouteBadge}>
+                <MapPin size={12} color="#5E35B1" weight="fill" />
+                <Text style={styles.enRouteBadgeText}>Đón dọc tuyến</Text>
+              </View>
             )}
           </View>
 
-          {/* Timeline Visual */}
-          <View style={styles.timelineBox}>
-            {/* Pickup Stop */}
-            <View style={styles.timelineItem}>
-              <View style={styles.markerContainer}>
-                <View style={styles.markerPickup} />
-                <View style={styles.timelineTrack} />
+          {/* Khối 2 cột thời gian nổi bật */}
+          <View style={styles.detailTimeHero}>
+            <View style={styles.detailTimeCol}>
+              <View style={styles.detailTimeCaptionRow}>
+                <CheckCircle size={13} color="#008055" weight="fill" />
+                <Text style={styles.detailTimeCaptionGreen}>Cam kết đến đích</Text>
               </View>
-              <View style={styles.timelineDetail}>
-                <View style={styles.stopTimeRow}>
-                  <Text style={styles.stopTime}>{pickupTime}</Text>
-                  <View style={styles.etaRangeTag}>
-                    <Text style={styles.etaRangeTagText}>
-                      Khung đón: {pickupStart} - {pickupEnd}
-                    </Text>
-                  </View>
-                </View>
-                <Text style={styles.stopAddress}>{trip.pickup.address}</Text>
-              </View>
+              <Text style={styles.detailArrivalBig}>{committedArrivalTime}</Text>
             </View>
 
-            {/* In-Vehicle Highway Segment */}
-            <View style={styles.highwaySegment}>
-              <View style={styles.highwayIndicator} />
-              <View style={styles.highwayInfo}>
-                <Clock size={14} color={Colors.neutral[500]} weight="bold" />
-                <Text style={styles.highwayText}>
-                  {(() => {
-                    const hours = Math.floor(trip.inVehicleMin / 60);
-                    const mins = trip.inVehicleMin % 60;
-                    const durationText =
-                      mins === 0
-                        ? `~${hours} tiếng`
-                        : hours > 0
-                        ? `~${hours} tiếng ${mins} phút`
-                        : `~${mins} phút`;
-                    return `Thời gian trên xe: ${durationText} (Tuyến thẳng cao tốc)`;
-                  })()}
-                </Text>
-              </View>
-            </View>
+            <View style={styles.detailTimeDivider} />
 
-            {/* Dropoff Stop */}
-            <View style={styles.timelineItem}>
-              <View style={styles.markerContainer}>
-                <View style={styles.markerDropoff} />
+            <View style={[styles.detailTimeCol, { flex: 1.25 }]}>
+              <View style={styles.detailTimeCaptionRow}>
+                <Clock size={13} color={Colors.neutral[500]} weight="bold" />
+                <Text style={styles.detailTimeCaptionMuted}>Đón dự kiến (đủ khách)</Text>
               </View>
-              <View style={styles.timelineDetail}>
-                <Text style={styles.stopTime}>{dropoffTime}</Text>
-                <Text style={styles.stopAddress}>{trip.dropoff.address}</Text>
+              <Text style={styles.detailPickupValue} numberOfLines={1}>
+                {estimatedFullLoadPickup}
+              </Text>
+              <Text style={styles.detailDurationSub}>Trên xe {durationText}</Text>
+            </View>
+          </View>
+
+          {/* Lộ trình điểm đón -> điểm trả của hành khách */}
+          <View style={styles.routeCleanBox}>
+            <View style={styles.routeDotsCol}>
+              <View style={styles.markerPickup} />
+              <View style={styles.timelineTrackClean} />
+              <View style={styles.markerDropoff} />
+            </View>
+            <View style={styles.routeTextCol}>
+              <View style={styles.routeStopBlock}>
+                <Text style={styles.routeStopLabel}>Điểm đón của bạn</Text>
+                <Text style={styles.stopAddressClean}>{trip.pickup.address}</Text>
+              </View>
+              <View style={styles.routeStopBlock}>
+                <Text style={styles.routeStopLabel}>Điểm trả của bạn</Text>
+                <Text style={styles.stopAddressClean}>{trip.dropoff.address}</Text>
               </View>
             </View>
           </View>
 
-          {/* 24-Hour Freeze & Target Arrival Guarantee Alert Box (R2/R3) */}
+          {/* Dải ghi chú gọn 1 khối — không thuật ngữ tiếng Anh */}
           <View style={styles.freezeNoticeBox}>
-            <Info size={18} color="#008055" weight="fill" />
-            <View style={styles.freezeNoticeTextWrapper}>
-              <Text style={styles.freezeNoticeTitle}>Cam kết giờ đến đích & Chốt lịch trước 24h</Text>
-              <Text style={styles.freezeNoticeBody}>
-                Hệ thống bảo đảm giờ đến đích cam kết của tài xế. Khung giờ đón chính xác của bạn sẽ được tự động chốt và thông báo trước chuyến đi 24 giờ (Freeze Period).
-              </Text>
-            </View>
+            <ShieldCheck size={16} color="#008055" weight="fill" style={{ marginTop: 1 }} />
+            <Text style={styles.freezeNoticeSingle}>
+              Giờ đón cụ thể sẽ được chốt tự động và thông báo cho bạn trước 24 giờ.
+            </Text>
           </View>
         </View>
 
-        {/* ─── Driver & Vehicle Card ─── */}
+        {/* ─── 2. Tài xế, Phương tiện, Ảnh xe & Ghi chú ─── */}
         <View style={styles.sectionCard}>
-          <Text style={styles.cardHeading}>Tài xế & Phương tiện</Text>
-
           <View style={styles.driverProfileRow}>
             <Image
               source={{
@@ -705,27 +724,31 @@ export default function TripDetailScreen() {
             />
             <View style={styles.driverMainInfo}>
               <View style={styles.driverNameLine}>
-                <Text style={styles.driverBigName}>{trip.driver.name}</Text>
+                <Text style={styles.driverBigName} numberOfLines={1}>
+                  {trip.driver.name}
+                </Text>
                 {trip.driver.verified && (
-                  <ShieldCheck size={18} color={BRAND_COLOR} weight="fill" />
+                  <ShieldCheck size={17} color={BRAND_COLOR} weight="fill" />
                 )}
               </View>
               <View style={styles.driverRatingPills}>
                 <View style={styles.starBadge}>
-                  <Star size={13} color="#FFB300" weight="fill" />
+                  <Star size={12} color="#FFB300" weight="fill" />
                   <Text style={styles.starText}>{(trip.driver?.rating ?? 5.0).toFixed(1)}</Text>
                 </View>
                 <Text style={styles.tripsCompletedText}>
-                  {trip.driver.totalTrips} chuyến thành công
+                  {trip.driver.totalTrips} chuyến hoàn thành
                 </Text>
               </View>
             </View>
           </View>
 
           <View style={styles.vehicleSpecBox}>
-            <Car size={20} color={BRAND_COLOR} weight="duotone" />
+            <Car size={19} color={BRAND_COLOR} weight="duotone" />
             <View style={styles.vehicleSpecInfo}>
-              <Text style={styles.vehicleModel}>{trip.vehicle.model}</Text>
+              <Text style={styles.vehicleModel} numberOfLines={1}>
+                {trip.vehicle.model}
+              </Text>
               <Text style={styles.vehiclePlate}>Biển số: {trip.vehicle.licensePlate}</Text>
             </View>
             <View style={styles.seatsLeftTag}>
@@ -734,112 +757,112 @@ export default function TripDetailScreen() {
               </Text>
             </View>
           </View>
+
+          {/* Ảnh giới thiệu xe & nội thất */}
+          {hasPhotos && (
+            <View style={styles.subBlockDivider}>
+              <View style={styles.galleryHeaderRow}>
+                <View style={styles.galleryTitleRow}>
+                  <Images size={16} color={BRAND_COLOR} weight="fill" />
+                  <Text style={styles.subBlockTitle}>Ảnh xe & nội thất</Text>
+                </View>
+                <Text style={styles.subBlockCount}>{trip.images!.length} ảnh</Text>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View style={styles.galleryRow}>
+                  {trip.images!.map((imgUrl, idx) => (
+                    <TouchableOpacity
+                      key={`${imgUrl}-${idx}`}
+                      activeOpacity={0.85}
+                      onPress={() => {
+                        Haptics.selectionAsync();
+                        setPreviewImageUrl(imgUrl);
+                      }}
+                      style={styles.galleryPhotoWrap}
+                    >
+                      <Image source={{ uri: imgUrl }} style={styles.galleryPhoto} />
+                      {idx === 0 && (
+                        <View style={styles.galleryCoverBadge}>
+                          <Text style={styles.galleryCoverText}>Ảnh chính</Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          )}
+
+          {/* Ghi chú của tài xế */}
+          {hasDriverNote && (
+            <View style={styles.subBlockDivider}>
+              <View style={styles.galleryTitleRow}>
+                <ChatText size={16} color={BRAND_COLOR} weight="fill" />
+                <Text style={styles.subBlockTitle}>Ghi chú tài xế</Text>
+              </View>
+              <View style={styles.driverNoteBox}>
+                <Text style={styles.driverNoteText}>{trip.driverNote!.trim()}</Text>
+              </View>
+            </View>
+          )}
         </View>
 
-        {/* ─── Trip Vehicle & Interior Photos (Cloudinary Gallery) ─── */}
-        {Array.isArray(trip.images) && trip.images.length > 0 && (
-          <View style={styles.sectionCard}>
-            <View style={styles.galleryHeaderRow}>
-              <View style={styles.galleryTitleRow}>
-                <Images size={18} color={BRAND_COLOR} weight="fill" />
-                <Text style={styles.cardHeadingInline}>Hình ảnh xe & nội thất</Text>
-              </View>
-              <View style={styles.galleryCountBadge}>
-                <Text style={styles.galleryCountText}>{trip.images.length} ảnh</Text>
-              </View>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={styles.galleryRow}>
-                {trip.images.map((imgUrl, idx) => (
-                  <TouchableOpacity
-                    key={`${imgUrl}-${idx}`}
-                    activeOpacity={0.85}
-                    onPress={() => {
-                      Haptics.selectionAsync();
-                      setPreviewImageUrl(imgUrl);
-                    }}
-                    style={styles.galleryPhotoWrap}
-                  >
-                    <Image source={{ uri: imgUrl }} style={styles.galleryPhoto} />
-                    {idx === 0 && (
-                      <View style={styles.galleryCoverBadge}>
-                        <Text style={styles.galleryCoverText}>Ảnh chính</Text>
-                      </View>
-                    )}
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </ScrollView>
-            <Text style={styles.galleryHintText}>Chạm vào ảnh để xem kích thước đầy đủ</Text>
-          </View>
-        )}
-
-        {/* ─── Driver Note Card ─── */}
-        {trip.driverNote && trip.driverNote.trim().length > 0 && (
-          <View style={styles.sectionCard}>
-            <View style={styles.galleryTitleRow}>
-              <ChatText size={18} color={BRAND_COLOR} weight="fill" />
-              <Text style={styles.cardHeadingInline}>Ghi chú của tài xế</Text>
-            </View>
-            <View style={styles.driverNoteBox}>
-              <Text style={styles.driverNoteText}>{trip.driverNote.trim()}</Text>
-            </View>
-          </View>
-        )}
-
-        {/* ─── Amenities & Policies ─── */}
+        {/* ─── 3. Chính sách chuyến đi (Gọn, sạch chữ) ─── */}
         <View style={styles.sectionCard}>
           <Text style={styles.cardHeading}>Chính sách chuyến đi</Text>
 
-          <View style={styles.policyRow}>
-            <Suitcase size={18} color="#FF9800" weight="bold" />
+          <View style={styles.policyRowClean}>
+            <View style={[styles.policyIconBadge, { backgroundColor: '#FFF7ED' }]}>
+              <Suitcase size={16} color="#EA580C" weight="fill" />
+            </View>
             <View style={styles.policyTextWrapper}>
-              <Text style={styles.policyTitle}>
-                Hành lý: {getLuggagePolicyMeta(trip.luggagePolicy).label}
-              </Text>
+              <Text style={styles.policyTitle}>Hành lý · {luggageMeta.label}</Text>
+              <Text style={styles.policyDesc}>{luggageMeta.detailDesc}</Text>
+            </View>
+          </View>
+
+          <View style={styles.policyDivider} />
+
+          <View style={styles.policyRowClean}>
+            <View style={[styles.policyIconBadge, { backgroundColor: '#ECFDF5' }]}>
+              <CheckCircle size={16} color="#059669" weight="fill" />
+            </View>
+            <View style={styles.policyTextWrapper}>
+              <Text style={styles.policyTitle}>Hoàn huỷ minh bạch</Text>
               <Text style={styles.policyDesc}>
-                {getLuggagePolicyMeta(trip.luggagePolicy).detailDesc}
+                Hoàn 100% khi huỷ trước mốc chốt lịch 24 giờ.
               </Text>
             </View>
           </View>
 
-          <View style={styles.policyRow}>
-            <CheckCircle size={18} color="#4CAF50" weight="bold" />
-            <View style={styles.policyTextWrapper}>
-              <Text style={styles.policyTitle}>Chính sách hoàn hủy minh bạch</Text>
-              <Text style={styles.policyDesc}>
-                Hoàn 100% khi hủy trước giờ khởi hành trên 24 tiếng; không hoàn tiền khi hủy trong vòng 24 tiếng trước chuyến.
-              </Text>
-            </View>
-          </View>
+          <View style={styles.policyDivider} />
 
-          <View style={styles.policyRow}>
-            <Sparkle size={18} color={BRAND_COLOR} weight="bold" />
+          <View style={[styles.policyRowClean, { paddingBottom: 0 }]}>
+            <View style={[styles.policyIconBadge, { backgroundColor: '#E6F9F2' }]}>
+              <Sparkle size={16} color={BRAND_COLOR} weight="fill" />
+            </View>
             <View style={styles.policyTextWrapper}>
-              <Text style={styles.policyTitle}>Phương thức xác nhận</Text>
+              <Text style={styles.policyTitle}>Xác nhận tự động</Text>
               <Text style={styles.policyDesc}>
-                Xác nhận ngay lập tức (Instant Booking), không cần chờ tài xế duyệt.
+                Giữ chỗ ngay sau khi thanh toán, không cần chờ duyệt.
               </Text>
             </View>
           </View>
         </View>
 
-        {/* ─── Fare Breakdown ─── */}
+        {/* ─── 4. Chi tiết thanh toán ─── */}
         <View style={styles.sectionCard}>
-          <Text style={styles.cardHeading}>Chi tiết giá vé</Text>
+          <Text style={styles.cardHeading}>Chi tiết thanh toán</Text>
 
           <View style={styles.fareRow}>
-            <Text style={styles.fareLabel}>Giá mỗi ghế</Text>
-            <Text style={styles.fareValue}>{formatVND(trip.pricePerSeat)}</Text>
+            <Text style={styles.fareLabel}>
+              Giá vé ({seatsCount} ghế × {formatVND(trip.pricePerSeat)})
+            </Text>
+            <Text style={styles.fareValue}>{formatVND(totalCost)}</Text>
           </View>
 
           <View style={styles.fareRow}>
-            <Text style={styles.fareLabel}>Số lượng hành khách</Text>
-            <Text style={styles.fareValue}>{seatsCount} người</Text>
-          </View>
-
-          <View style={styles.fareRow}>
-            <Text style={styles.fareLabel}>Phí nền tảng SmartRide</Text>
+            <Text style={styles.fareLabel}>Phí nền tảng</Text>
             <Text style={[styles.fareValue, { color: '#008055' }]}>Miễn phí</Text>
           </View>
 
@@ -1434,132 +1457,173 @@ const styles = StyleSheet.create({
     fontSize: FontSize.caption,
     color: '#00695C',
   },
-  timelineBox: {
-    paddingLeft: Spacing.xs,
-  },
-  timelineItem: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-  },
-  markerContainer: {
-    alignItems: 'center',
-    width: 20,
-    marginRight: Spacing.sm,
-  },
-  markerPickup: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: BRAND_COLOR,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  timelineTrack: {
-    width: 2,
-    height: 60,
-    backgroundColor: '#C8E6D9',
-    marginVertical: 2,
-  },
-  markerDropoff: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    backgroundColor: '#FF5252',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  timelineDetail: {
-    flex: 1,
-    paddingBottom: Spacing.sm,
-  },
-  stopTimeRow: {
+  enRouteBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-  },
-  stopTime: {
-    fontFamily: FontFamily.bold,
-    fontSize: 20,
-    color: Colors.neutral[900],
-  },
-  etaRangeTag: {
-    backgroundColor: '#E8F5E9',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  etaRangeTagText: {
-    fontFamily: FontFamily.medium,
-    fontSize: 10,
-    color: '#2E7D32',
-  },
-  stopAddress: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[600],
-    marginTop: 2,
-  },
-  highwaySegment: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F7FAF8',
-    padding: 8,
+    gap: 4,
+    backgroundColor: '#EDE7F6',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: 8,
-    marginVertical: 4,
-    marginLeft: 28,
   },
-  highwayIndicator: {
-    width: 3,
-    height: 16,
-    backgroundColor: BRAND_COLOR,
-    borderRadius: 1.5,
-    marginRight: 8,
+  enRouteBadgeText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.caption,
+    color: '#5E35B1',
   },
-  highwayInfo: {
+  detailTimeHero: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    backgroundColor: '#F4FBF8',
+    borderWidth: 1,
+    borderColor: '#D1EFE2',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    marginBottom: 14,
   },
-  highwayText: {
+  detailTimeCol: {
+    flex: 0.9,
+    gap: 2,
+  },
+  detailTimeDivider: {
+    width: 1,
+    height: 44,
+    backgroundColor: '#CBEAD8',
+    marginHorizontal: 12,
+  },
+  detailTimeCaptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  detailTimeCaptionGreen: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#008055',
+  },
+  detailTimeCaptionMuted: {
     fontFamily: FontFamily.medium,
     fontSize: 11,
-    color: Colors.neutral[600],
+    color: Colors.neutral[500],
+  },
+  detailArrivalBig: {
+    fontFamily: FontFamily.bold,
+    fontSize: 25,
+    color: '#007A52',
+    letterSpacing: -0.5,
+  },
+  detailPickupValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15.5,
+    color: Colors.neutral[900],
+    marginTop: 2,
+  },
+  detailDurationSub: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11.5,
+    color: Colors.neutral[500],
+  },
+  routeCleanBox: {
+    flexDirection: 'row',
+    gap: 12,
+    paddingHorizontal: 2,
+    marginBottom: 12,
+  },
+  routeDotsCol: {
+    alignItems: 'center',
+    width: 16,
+    paddingTop: 4,
+    paddingBottom: 4,
+  },
+  markerPickup: {
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    backgroundColor: BRAND_COLOR,
+  },
+  timelineTrackClean: {
+    width: 2,
+    flex: 1,
+    minHeight: 26,
+    backgroundColor: '#C8E6D9',
+    marginVertical: 4,
+  },
+  markerDropoff: {
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    backgroundColor: '#EF4444',
+  },
+  routeTextCol: {
+    flex: 1,
+    gap: 12,
+  },
+  routeStopBlock: {
+    gap: 2,
+  },
+  routeStopLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: Colors.neutral[500],
+  },
+  stopAddressClean: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[900],
+    lineHeight: 19,
   },
   freezeNoticeBox: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: '#E8F5E9',
-    padding: Spacing.sm,
-    borderRadius: 12,
-    marginTop: Spacing.sm,
-    gap: Spacing.xs,
+    alignItems: 'center',
+    backgroundColor: '#F0FDF4',
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 10,
+    gap: 8,
     borderWidth: 1,
-    borderColor: '#C8E6C9',
+    borderColor: '#BBF7D0',
   },
-  freezeNoticeTextWrapper: {
+  freezeNoticeSingle: {
     flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#166534',
+    lineHeight: 17,
   },
-  freezeNoticeTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.caption,
-    color: '#2E7D32',
+  subBlockDivider: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
-  freezeNoticeBody: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: '#1B5E20',
+  subBlockTitle: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: FontSize.bodySm,
+    color: Colors.neutral[800],
+  },
+  subBlockCount: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: BRAND_COLOR,
+  },
+  policyRowClean: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 11,
+    paddingVertical: 8,
+  },
+  policyIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
     marginTop: 1,
-    lineHeight: 16,
+  },
+  policyDivider: {
+    height: 1,
+    backgroundColor: '#F1F5F9',
   },
   driverProfileRow: {
     flexDirection: 'row',

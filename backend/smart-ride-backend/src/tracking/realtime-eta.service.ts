@@ -523,6 +523,32 @@ export class RealtimeEtaService {
   }
 
   /**
+   * Lấy hoặc khởi tạo mốc khoảng cách ban đầu cho hành khách để tính % tiến trình nhất quán
+   * giữa kênh WebSocket (`eta:update`) và kênh HTTP (`tracking-overview`).
+   */
+  public getOrInitPassengerInitialDistanceM(
+    tripId: number,
+    bookingId: number,
+    stopId: number,
+    currentDistanceM: number,
+    originToStopFallbackM?: number,
+  ): number {
+    const distKey = `${tripId}:booking:${bookingId}:stop:${stopId}`;
+    const existing = this.passengerInitialDistances.get(distKey);
+    const baseline = Math.max(
+      currentDistanceM,
+      originToStopFallbackM ?? 0,
+      100,
+    );
+    if (!existing || currentDistanceM > existing) {
+      const nextInitial = Math.max(existing ?? 0, baseline);
+      this.passengerInitialDistances.set(distKey, nextInitial);
+      return nextInitial;
+    }
+    return existing;
+  }
+
+  /**
    * Xoá sạch trạng thái bộ nhớ của chuyến khi hoàn tất chuyến đi
    */
   public clearTripState(tripId: number) {

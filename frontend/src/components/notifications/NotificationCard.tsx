@@ -1,11 +1,12 @@
 /**
- * SmartRide — NotificationCard Component
+ * SmartRide — Modern NotificationCard Component
  *
- * Card hiển thị 1 thông báo trong Notifications Screen:
- * - Nền trắng (#FFFFFF) cho cả đã đọc và chưa đọc (bỏ nền xanh toàn bộ)
- * - Chưa đọc: Tiêu đề đậm + chấm xanh ngọc lục bảo (8px) nổi bật
- * - Đã đọc: Chữ thường, nền sạch sẽ
- * - Icon hình vuông bo góc 8px (Radius.chip) với màu ngữ nghĩa
+ * Thẻ thông báo bo góc hiện đại, sạch sẽ và giàu ngữ nghĩa:
+ * - Tách thẻ nổi tinh tế trên nền porcelain `#F3F7F6`
+ * - Tự nhận diện ngữ nghĩa cho cả loại `SYSTEM` (đón khách, đến nơi, thanh toán, tin nhắn...)
+ * - Phân biệt rõ trạng thái chưa đọc (viền nhấn xanh ngọc nhẹ + chấm unread + tiêu đề đậm)
+ *   và đã đọc (nhẹ nhàng, không rối mắt)
+ * - Hiệu ứng nhấn spring mượt mà
  */
 
 import React from 'react';
@@ -20,70 +21,166 @@ import {
   XCircle,
   ShieldCheck,
   Info,
+  UserCheck,
+  FlagCheckered,
+  ChatCircleDots,
+  Wallet,
+  Clock,
 } from 'phosphor-react-native';
-import Animated, { FadeInRight } from 'react-native-reanimated';
-import { BRAND_COLOR } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius } from '@/constants/spacing';
+import Animated, {
+  FadeInDown,
+  useSharedValue,
+  useAnimatedStyle,
+  withSpring,
+} from 'react-native-reanimated';
+import { FontFamily } from '@/constants/typography';
+import { Spacing } from '@/constants/spacing';
 import { formatTime, formatDateTime } from '@/utils/formatters';
-import type { Notification, NotificationType } from '@/types/notification.types';
-
-// ─── Semantic icons & colors per notification type ───
-const TYPE_CONFIG: Record<
+import type {
+  Notification,
   NotificationType,
-  { icon: any; color: string; bg: string }
-> = {
+} from '@/types/notification.types';
+
+interface IconTheme {
+  icon: any;
+  color: string;
+  bg: string;
+  tag: string;
+}
+
+const TYPE_CONFIG: Record<string, IconTheme> = {
   BOOKING_CONFIRMED: {
     icon: CheckCircle,
-    color: '#065F46',
+    color: '#059669',
     bg: '#ECFDF5',
+    tag: 'Đặt vé',
   },
   BOOKING_CANCELLED: {
     icon: XCircle,
-    color: '#991B1B',
+    color: '#DC2626',
     bg: '#FEF2F2',
+    tag: 'Huỷ vé',
+  },
+  BOOKING_REFUND: {
+    icon: Wallet,
+    color: '#0284C7',
+    bg: '#F0F9FF',
+    tag: 'Hoàn tiền',
   },
   TRIP_FROZEN: {
     icon: ShieldCheck,
-    color: '#065F46',
+    color: '#047857',
     bg: '#ECFDF5',
+    tag: 'Chốt lịch',
   },
   TRIP_REMINDER: {
     icon: Bell,
-    color: '#92400E',
+    color: '#D97706',
     bg: '#FFFBEB',
+    tag: 'Nhắc lịch',
   },
   DRIVER_ARRIVING: {
     icon: Car,
-    color: '#008055',
-    bg: '#E6F9F2',
+    color: '#059669',
+    bg: '#ECFDF5',
+    tag: 'Đón khách',
   },
   TRIP_STARTED: {
     icon: MapTrifold,
-    color: '#1E40AF',
-    bg: '#EFF6FF',
+    color: '#0284C7',
+    bg: '#F0F9FF',
+    tag: 'Xuất phát',
   },
   TRIP_COMPLETED: {
-    icon: CheckCircle,
-    color: '#008055',
-    bg: '#E6F9F2',
+    icon: FlagCheckered,
+    color: '#059669',
+    bg: '#ECFDF5',
+    tag: 'Hoàn thành',
   },
   PROMOTION: {
     icon: Gift,
-    color: '#92400E',
+    color: '#D97706',
     bg: '#FFFBEB',
+    tag: 'Ưu đãi',
+  },
+  REVIEW_RECEIVED: {
+    icon: Star,
+    color: '#D97706',
+    bg: '#FFFBEB',
+    tag: 'Đánh giá',
+  },
+  REVIEW_REMINDER: {
+    icon: Star,
+    color: '#D97706',
+    bg: '#FFFBEB',
+    tag: 'Đánh giá',
   },
   SYSTEM: {
     icon: Info,
     color: '#475569',
     bg: '#F1F5F9',
-  },
-  REVIEW_RECEIVED: {
-    icon: Star,
-    color: '#F59E0B',
-    bg: '#FFFBEB',
+    tag: 'Hệ thống',
   },
 };
+
+function resolveSemanticTheme(notification: Notification): IconTheme {
+  const titleLower = (notification.title || '').toLowerCase();
+  const type = notification.type as NotificationType;
+
+  if (titleLower.includes('tin nhắn') || titleLower.includes('💬')) {
+    return {
+      icon: ChatCircleDots,
+      color: '#0284C7',
+      bg: '#F0F9FF',
+      tag: 'Tin nhắn',
+    };
+  }
+  if (titleLower.includes('hoàn tiền')) {
+    return TYPE_CONFIG.BOOKING_REFUND;
+  }
+  if (titleLower.includes('thanh toán')) {
+    return {
+      icon: CheckCircle,
+      color: '#059669',
+      bg: '#ECFDF5',
+      tag: 'Thanh toán',
+    };
+  }
+
+  if (type && type !== 'SYSTEM' && TYPE_CONFIG[type]) {
+    return TYPE_CONFIG[type];
+  }
+
+  if (titleLower.includes('đón khách') || titleLower.includes('lên xe')) {
+    return {
+      icon: UserCheck,
+      color: '#059669',
+      bg: '#ECFDF5',
+      tag: 'Đã đón',
+    };
+  }
+  if (titleLower.includes('đến điểm đón')) {
+    return {
+      icon: Car,
+      color: '#059669',
+      bg: '#ECFDF5',
+      tag: 'Điểm đón',
+    };
+  }
+  if (titleLower.includes('đến nơi') || titleLower.includes('hoàn tất')) {
+    return {
+      icon: FlagCheckered,
+      color: '#059669',
+      bg: '#ECFDF5',
+      tag: 'Hoàn thành',
+    };
+  }
+  if (titleLower.includes('huỷ') || titleLower.includes('vắng mặt')) {
+    return TYPE_CONFIG.BOOKING_CANCELLED;
+  }
+
+  return TYPE_CONFIG.SYSTEM;
+}
 
 interface NotificationCardProps {
   notification: Notification;
@@ -96,43 +193,81 @@ export default function NotificationCard({
   index,
   onPress,
 }: NotificationCardProps) {
-  const config = TYPE_CONFIG[notification.type] || TYPE_CONFIG.SYSTEM;
+  const scale = useSharedValue(1);
+  const config = resolveSemanticTheme(notification);
   const IconComponent = config.icon;
   const isUnread = !notification.isRead;
 
-  return (
-    <Animated.View entering={FadeInRight.duration(350).delay(Math.min(index * 40, 300))}>
-      <Pressable
-        onPress={() => onPress(notification)}
-        style={({ pressed }) => [
-          styles.container,
-          pressed && styles.pressed,
-        ]}
-      >
-        {/* Semantic Icon with square crisp radius */}
-        <View style={[styles.iconContainer, { backgroundColor: config.bg }]}>
-          <IconComponent size={20} color={config.color} weight="fill" />
-        </View>
+  const animStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
 
-        {/* Content */}
-        <View style={styles.content}>
-          <View style={styles.headerRow}>
-            <Text
-              style={[styles.title, isUnread && styles.titleUnread]}
-              numberOfLines={2}
-            >
-              {notification.title}
-            </Text>
-            {isUnread && <View style={styles.unreadDot} />}
+  return (
+    <Animated.View
+      entering={FadeInDown.duration(340).delay(Math.min(index * 45, 260))}
+      style={styles.outerWrap}
+    >
+      <Animated.View style={animStyle}>
+        <Pressable
+          onPress={() => onPress(notification)}
+          onPressIn={() => {
+            scale.value = withSpring(0.985, { damping: 16 });
+          }}
+          onPressOut={() => {
+            scale.value = withSpring(1, { damping: 16 });
+          }}
+          style={[
+            styles.card,
+            isUnread ? styles.cardUnread : styles.cardRead,
+          ]}
+        >
+          {/* Thanh nhấn mảnh bên trái cho thông báo chưa đọc */}
+          {isUnread && <View style={styles.unreadAccentBar} />}
+
+          {/* Biểu tượng ngữ nghĩa bo góc */}
+          <View
+            style={[
+              styles.iconContainer,
+              { backgroundColor: config.bg },
+              !isUnread && { opacity: 0.78 },
+            ]}
+          >
+            <IconComponent size={20} color={config.color} weight="duotone" />
           </View>
 
-          <Text style={styles.body} numberOfLines={3}>
-            {notification.body}
-          </Text>
+          {/* Nội dung thông báo */}
+          <View style={styles.content}>
+            <View style={styles.headerRow}>
+              <Text
+                style={[styles.title, isUnread && styles.titleUnread]}
+                numberOfLines={2}
+              >
+                {notification.title}
+              </Text>
+              {isUnread && <View style={styles.unreadDot} />}
+            </View>
 
-          <Text style={styles.time}>{formatNotificationTime(notification.createdAt)}</Text>
-        </View>
-      </Pressable>
+            <Text
+              style={[styles.body, !isUnread && styles.bodyRead]}
+              numberOfLines={3}
+            >
+              {notification.body}
+            </Text>
+
+            <View style={styles.metaRow}>
+              <View style={styles.tagPill}>
+                <Text style={styles.tagText}>{config.tag}</Text>
+              </View>
+              <View style={styles.timeWrap}>
+                <Clock size={11} color="#94A3B8" weight="bold" />
+                <Text style={styles.time}>
+                  {formatNotificationTime(notification.createdAt)}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </Pressable>
+      </Animated.View>
     </Animated.View>
   );
 }
@@ -157,66 +292,118 @@ function formatNotificationTime(dateString: string): string {
 }
 
 const styles = StyleSheet.create({
-  container: {
+  outerWrap: {
+    paddingHorizontal: Spacing.base,
+    marginBottom: 10,
+  },
+  card: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingVertical: Spacing.md,
-    paddingHorizontal: Spacing.base, // 16px chuẩn
-    backgroundColor: '#FFFFFF', // Nền trắng sạch
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    position: 'relative',
+    overflow: 'hidden',
   },
-  pressed: {
-    backgroundColor: '#F8FAF9',
+  cardUnread: {
+    borderColor: '#A7F3D0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  cardRead: {
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FCFDFD',
+  },
+  unreadAccentBar: {
+    position: 'absolute',
+    left: 0,
+    top: 10,
+    bottom: 10,
+    width: 3.5,
+    borderTopRightRadius: 3,
+    borderBottomRightRadius: 3,
+    backgroundColor: '#059669',
   },
   iconContainer: {
-    width: 38,
-    height: 38,
-    borderRadius: Radius.chip, // 8px vuông vức
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
-    marginRight: Spacing.md,
+    marginTop: 1,
+    marginRight: 12,
+    flexShrink: 0,
   },
   content: {
     flex: 1,
+    minWidth: 0,
   },
   headerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 8,
-    marginBottom: 3,
+    marginBottom: 4,
   },
   title: {
     flex: 1,
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.body,
-    color: '#334155',
-    lineHeight: 20,
+    fontFamily: FontFamily.semiBold,
+    fontSize: 14,
+    color: '#475569',
+    lineHeight: 19,
   },
   titleUnread: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.bold,
     color: '#0F172A',
-    fontWeight: '600',
   },
   unreadDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: BRAND_COLOR,
-    alignSelf: 'center',
+    backgroundColor: '#059669',
+    marginTop: 5,
+    flexShrink: 0,
   },
   body: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: '#64748B',
+    fontSize: 12.5,
+    color: '#475569',
     lineHeight: 18,
   },
+  bodyRead: {
+    color: '#64748B',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    gap: 8,
+  },
+  tagPill: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  tagText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10.5,
+    color: '#475569',
+  },
+  timeWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   time: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
     color: '#94A3B8',
-    marginTop: 6,
   },
 });

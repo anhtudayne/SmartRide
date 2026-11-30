@@ -49,6 +49,7 @@ Mở **Terminal 3**:
 
 ```bash
 cd /Users/vovantu/HTML_CSS/ReactNative/SmartRide/frontend
+npx expo start --dev-client
 npx expo start -c
 ```
 - Nhấn phím **`i`** để mở iOS Simulator, hoặc **`a`** để mở Android Emulator, hoặc quét mã QR bằng **Expo Go**.

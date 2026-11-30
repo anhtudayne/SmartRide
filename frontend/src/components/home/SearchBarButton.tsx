@@ -1,16 +1,10 @@
 /**
- * SmartRide — SearchBarButton Component (Harmonized Brand Style)
+ * SmartRide — Floating SearchBarButton Component
  *
- * Thanh tìm kiếm & chọn điểm đến phong cách Be nhưng màu sắc trung hòa,
- * đồng bộ hoàn toàn với Brand Emerald Teal (#00B37D) của toàn app:
- * - Card bo góc nhẹ nhàng, bóng mờ tinh tế
- * - Hàng trên:
- *   + Icon Pin xanh Emerald (#00B37D) trên nền tròn dịu mắt (#E6F9F2)
- *   + Tiêu đề "Bạn muốn đi tới đâu?" (nét rõ, hiện đại)
- *   + Nút capsule "Đặt hộ" (icon Users + text xanh ngọc hài hòa)
- * - Đường kẻ phân cách mỏng nhẹ
- * - Hàng dưới:
- *   + Dãy chips điểm đến nhanh cuộn ngang với nền neutral nhẹ, icon pin xanh ngọc
+ * Thẻ tìm kiếm nổi gối nhẹ lên đường cong của Header Gradient:
+ * - Ô tìm kiếm chính với biểu tượng gradient & hiệu ứng spring khi nhấn
+ * - Nút "Đặt hộ" tiện lợi bên phải
+ * - Dãy chip gợi ý điểm đến nhanh cuộn ngang hiện đại
  */
 
 import React from 'react';
@@ -21,25 +15,24 @@ import {
   ScrollView,
   StyleSheet,
 } from 'react-native';
-import { MapPin, Users } from 'phosphor-react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { MagnifyingGlass, MapPin, Users } from 'phosphor-react-native';
 import Animated, {
   FadeInDown,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
-import { Colors, BRAND_COLOR } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
 import * as Haptics from 'expo-haptics';
+import { FontFamily } from '@/constants/typography';
+import { Spacing, Radius } from '@/constants/spacing';
 
 const QUICK_DESTINATIONS = [
-  'Vinhomes Central Park',
-  'Nhà Thờ Đức Bà',
+  'TP. Vũng Tàu',
+  'TP. Đà Lạt',
   'Sân bay Tân Sơn Nhất',
-  'Landmark 81',
-  'Bến xe Miền Đông',
+  'TP. Phan Thiết',
+  'TP. Cần Thơ',
 ];
 
 interface SearchBarButtonProps {
@@ -60,11 +53,11 @@ export default function SearchBarButton({
   }));
 
   const handlePressIn = () => {
-    scale.value = withSpring(0.98, { damping: 15 });
+    scale.value = withSpring(0.985, { damping: 16, stiffness: 260 });
   };
 
   const handlePressOut = () => {
-    scale.value = withSpring(1, { damping: 15 });
+    scale.value = withSpring(1, { damping: 16, stiffness: 260 });
   };
 
   const handleMainPress = () => {
@@ -91,24 +84,35 @@ export default function SearchBarButton({
   };
 
   return (
-    <Animated.View entering={FadeInDown.duration(400).delay(200)} style={styles.wrapper}>
+    <Animated.View
+      entering={FadeInDown.duration(420).delay(80)}
+      style={styles.wrapper}
+    >
       <Animated.View style={[styles.card, animatedStyle]}>
-        {/* ─── Hàng trên: Input & Nút "Đặt hộ" ─── */}
+        {/* Hàng trên: Ô bấm tìm kiếm + Nút Đặt hộ */}
         <View style={styles.topRow}>
-          {/* Ô bấm tìm kiếm */}
           <Pressable
             onPress={handleMainPress}
             onPressIn={handlePressIn}
             onPressOut={handlePressOut}
             style={styles.searchTarget}
           >
-            <View style={styles.pinWrapper}>
-              <MapPin size={18} color={BRAND_COLOR} weight="fill" />
+            <LinearGradient
+              colors={['#009EFD', '#00C896']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.searchIconBadge}
+            >
+              <MagnifyingGlass size={19} color="#FFFFFF" weight="bold" />
+            </LinearGradient>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.titleText}>Bạn muốn đi tới đâu?</Text>
+              <Text style={styles.subText} numberOfLines={1}>
+                Tìm chuyến ghép liên tỉnh đón tận nơi
+              </Text>
             </View>
-            <Text style={styles.titleText}>Bạn muốn đi tới đâu?</Text>
           </Pressable>
 
-          {/* Nút "Đặt hộ" capsule đồng bộ tông Emerald */}
           <Pressable
             onPress={handleBookForOther}
             style={({ pressed }) => [
@@ -117,30 +121,29 @@ export default function SearchBarButton({
             ]}
             hitSlop={6}
           >
-            <Users size={16} color={BRAND_COLOR} weight="fill" />
+            <Users size={15} color="#047857" weight="fill" />
             <Text style={styles.bookForOtherText}>Đặt hộ</Text>
           </Pressable>
         </View>
 
-        {/* ─── Đường kẻ phân cách ─── */}
         <View style={styles.divider} />
 
-        {/* ─── Hàng dưới: Quick Destination Chips trung hòa ─── */}
+        {/* Hàng dưới: Điểm đến gợi ý nhanh */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.chipsScroll}
         >
-          {QUICK_DESTINATIONS.map((dest, index) => (
+          {QUICK_DESTINATIONS.map((dest) => (
             <Pressable
-              key={index}
+              key={dest}
               onPress={() => handleDestinationSelect(dest)}
               style={({ pressed }) => [
                 styles.chip,
                 pressed && styles.chipPressed,
               ]}
             >
-              <MapPin size={13} color={BRAND_COLOR} weight="fill" />
+              <MapPin size={12} color="#059669" weight="fill" />
               <Text style={styles.chipText} numberOfLines={1}>
                 {dest}
               </Text>
@@ -154,96 +157,103 @@ export default function SearchBarButton({
 
 const styles = StyleSheet.create({
   wrapper: {
-    paddingHorizontal: Spacing.base, // 16px chuẩn
-    marginBottom: Spacing.base,
+    paddingHorizontal: Spacing.base,
+    marginTop: -38,
+    marginBottom: 18,
+    zIndex: 10,
   },
   card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.card, // 12px vuông vức
-    paddingTop: 12,
-    paddingBottom: 12,
+    borderRadius: 20,
+    paddingTop: 14,
+    paddingBottom: 13,
     paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1,
-    overflow: 'hidden',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.1,
+    shadowRadius: 18,
+    elevation: 6,
   },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 10,
   },
   searchTarget: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 2,
+    gap: 12,
   },
-  pinWrapper: {
-    width: 32,
-    height: 32,
-    borderRadius: Radius.chip, // 8px
-    backgroundColor: '#E6F9F2',
+  searchIconBadge: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
   titleText: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.bold,
     fontSize: 16,
     color: '#0F172A',
     letterSpacing: -0.2,
+  },
+  subText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 1,
   },
   bookForOtherBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: '#E6F9F2',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: Radius.chip, // 8px
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: Radius.full,
     borderWidth: 1,
-    borderColor: '#B3EDDA',
+    borderColor: '#A7F3D0',
   },
   bookForOtherPressed: {
-    backgroundColor: '#B3EDDA',
+    backgroundColor: '#D1FAE5',
+    transform: [{ scale: 0.96 }],
   },
   bookForOtherText: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.bold,
     fontSize: 12,
-    color: '#008055',
+    color: '#047857',
   },
   divider: {
     height: 1,
     backgroundColor: '#F1F5F9',
-    marginTop: 10,
-    marginBottom: 10,
+    marginVertical: 11,
   },
   chipsScroll: {
     gap: 8,
-    paddingRight: 6,
+    paddingRight: 4,
   },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#F8FAF9',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: Radius.chip, // 8px
+    gap: 5,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },
   chipPressed: {
-    backgroundColor: '#E6F9F2',
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+    transform: [{ scale: 0.97 }],
   },
   chipText: {
-    fontFamily: FontFamily.medium,
+    fontFamily: FontFamily.semiBold,
     fontSize: 12,
     color: '#334155',
   },

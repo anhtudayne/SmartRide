@@ -76,11 +76,22 @@ export interface TripStatusEventPayload {
   timestamp: string;
 }
 
+export interface TripFrozenEventPayload {
+  tripId: number;
+  isFrozen: boolean;
+  frozenAt: string;
+  timestamp: string;
+}
+
 class TrackingSocketManager {
   private socket: Socket | null = null;
   private currentToken: string | null = null;
   private simulatedOffline = false;
   private connectionListeners = new Set<(connected: boolean) => void>();
+  private activeSubscriptions = new Map<
+    number,
+    { tripId: number; bookingId?: number }
+  >();
 
   public connect(): Socket | null {
     if (this.simulatedOffline) {
@@ -117,6 +128,10 @@ class TrackingSocketManager {
 
       this.socket.on('connect', () => {
         this.notifyConnectionChange(true);
+        // Tự động đăng ký lại toàn bộ phòng đang theo dõi khi Socket.IO kết nối lại
+        for (const sub of this.activeSubscriptions.values()) {
+          this.socket?.emit('trip:subscribe', sub);
+        }
       });
 
       this.socket.on('disconnect', () => {
@@ -144,28 +159,29 @@ class TrackingSocketManager {
   }
 
   public subscribeTrip(tripId: number | string, bookingId?: number | string) {
-    const s = this.connect();
-    if (!s) return;
-
+    const numericTripId = Number(tripId);
     const payload: { tripId: number; bookingId?: number } = {
-      tripId: Number(tripId),
+      tripId: numericTripId,
     };
     if (bookingId !== undefined && bookingId !== null) {
       payload.bookingId = Number(bookingId);
     }
 
+    this.activeSubscriptions.set(numericTripId, payload);
+
+    const s = this.connect();
+    if (!s) return;
+
     if (s.connected) {
       s.emit('trip:subscribe', payload);
-    } else {
-      s.once('connect', () => {
-        s.emit('trip:subscribe', payload);
-      });
     }
   }
 
   public unsubscribeTrip(tripId: number | string) {
+    const numericTripId = Number(tripId);
+    this.activeSubscriptions.delete(numericTripId);
     if (!this.socket) return;
-    this.socket.emit('trip:unsubscribe', { tripId: Number(tripId) });
+    this.socket.emit('trip:unsubscribe', { tripId: numericTripId });
   }
 
   public emitDriverLocation(payload: DriverLocationEventPayload) {

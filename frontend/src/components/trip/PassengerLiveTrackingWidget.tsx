@@ -1,21 +1,13 @@
 /**
- * SmartRide — Passenger Live Tracking Widget (Sprint 6 Task 6.11)
+ * SmartRide — Passenger Live Tracking Widget
  *
- * Widget theo dõi tiến trình di chuyển của Tài xế theo thời gian thực dành cho Hành khách:
- * - Thiết kế tinh gọn KHÔNG dùng bản đồ nặng (tiết kiệm pin & RAM tối đa), tích hợp trực tiếp
- *   vào thẻ vé trên màn hình `Chuyến của tôi` (`app/(passenger)/trips/index.tsx`).
- * - Thanh tiến trình phần trăm (`ProgressBar` 0% -> 100%) hoạt hoạ mượt mà với `react-native-reanimated`
- *   kèm biểu tượng xe ô tô mini trượt theo đầu thanh và nhãn hiển thị `%`.
- * - Đếm ngược thời gian thực (Realtime Countdown ETA) có ticker 1s cục bộ, kẹp cận dưới `>= 1 phút`
- *   khi xe đang di chuyển, tuyệt đối không hiển thị số âm hoặc `NaN`.
- * - Hỗ trợ đầy đủ 5 trạng thái trực quan (bao gồm khách ở trạm sau `Downstream Passengers`):
- *   + `NOT_STARTED`: Chưa xuất phát
- *   + `EN_ROUTE`: Đang trên đường đến (nếu khách ở trạm sau: "Tài xế đang hoàn tất các điểm đón trước...")
- *   + `APPROACHING`: Đang đến gần (≤ 5 phút) — Cảnh báo vàng cam nổi bật nhắc khách bước ra cửa
- *   + `ARRIVED`: Đã đến điểm đón — Thông báo xe đang đợi tại điểm hẹn
- *   + `IN_TRANSIT`: Đã lên xe — Theo dõi tiến trình về điểm trả khách
- * - BẢO MẬT DỮ LIỆU RIÊNG TƯ TUYỆT ĐỐI: Chỉ hiển thị dữ liệu của chính hành khách hiện tại,
- *   không bao giờ chứa hoặc hiển thị tên, SĐT hay điểm đón/trả của hành khách khác cùng chuyến.
+ * Theo dõi tiến trình xe đến đón Hành khách theo thời gian thực:
+ * - Lấy Điểm đón của Hành khách làm mốc 100%
+ * - Khi Tài xế chưa xuất phát (`NOT_STARTED`): hiển thị rõ khung giờ đón (cam kết hoặc dự kiến trước 24h)
+ * - Khi Tài xế bắt đầu chuyến (`EN_ROUTE` / `APPROACHING`): hiển thị đếm ngược phút + khoảng cách + thanh 0% -> 100%
+ * - Khi Tài xế tới điểm hẹn (`ARRIVED`): đạt 100% + nút gọi nhanh
+ * - Khi Tài xế xác nhận đã đón (`IN_TRANSIT` / `PICKED_UP`): hiển thị gọn trạng thái "Đã đón bạn lên xe" (100%)
+ *   kèm giờ cam kết đến đích, không hiển thị các thông số di chuyển thừa phía sau.
  */
 
 import React, { useEffect } from 'react';
@@ -30,16 +22,15 @@ import Animated, {
 import {
   Car,
   Clock,
-  NavigationArrow,
   CheckCircle,
   WarningCircle,
-  WifiHigh,
-  ArrowsClockwise,
   Phone,
+  FlagCheckered,
+  MapPin,
 } from 'phosphor-react-native';
 import { BRAND_COLOR, Colors } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius } from '@/constants/spacing';
+import { FontFamily } from '@/constants/typography';
+import { Radius } from '@/constants/spacing';
 import {
   useTripTrackingSocket,
   clampSafeProgressPercent,
@@ -51,8 +42,10 @@ interface PassengerLiveTrackingWidgetProps {
   bookingId: number | string;
   tripStatus?: string;
   bookingStatus?: string;
+  isFrozen?: boolean;
   committedWindowRangeStr: string;
   promisedTimeStr: string;
+  targetArrivalStr?: string;
   driverPhone?: string;
   onCallDriver?: () => void;
   onStatusChanged?: () => void;
@@ -65,56 +58,62 @@ function formatClockHHMM(date: Date): string {
   return `${hh}:${mm}`;
 }
 
-function getJourneyBadgeConfig(
+function getHeaderBadge(
   status: PassengerJourneyStatus,
   isNextStop: boolean,
+  isFrozen: boolean,
 ) {
   switch (status) {
-    case 'ARRIVED':
+    case 'COMPLETED':
       return {
-        label: '✅ Tài xế đã đến điểm đón',
-        bg: '#DCFCE7',
-        border: '#22C55E',
-        text: '#15803D',
-      };
-    case 'APPROACHING':
-      return {
-        label: '⚡ Sắp đến điểm đón (≤ 5 phút)',
-        bg: '#FEF3C7',
-        border: '#F59E0B',
-        text: '#B45309',
+        label: 'Hoàn thành',
+        bg: '#F1F5F9',
+        text: '#334155',
+        dot: '#64748B',
       };
     case 'IN_TRANSIT':
       return {
-        label: '🚗 Đang trên xe về điểm trả',
-        bg: '#DBEAFE',
-        border: '#3B82F6',
-        text: '#1D4ED8',
+        label: 'Đã đón bạn',
+        bg: '#DCFCE7',
+        text: '#15803D',
+        dot: '#16A34A',
       };
-    case 'COMPLETED':
+    case 'ARRIVED':
       return {
-        label: '🎉 Đã đến nơi an toàn',
-        bg: '#E6F9F2',
-        border: BRAND_COLOR,
-        text: '#008055',
+        label: 'Xe đã đến điểm đón',
+        bg: '#DCFCE7',
+        text: '#15803D',
+        dot: '#16A34A',
+      };
+    case 'APPROACHING':
+      return {
+        label: 'Sắp đến điểm đón',
+        bg: '#FEF3C7',
+        text: '#B45309',
+        dot: '#F59E0B',
       };
     case 'EN_ROUTE':
       return {
-        label: isNextStop
-          ? '🟢 Tài xế đang đến đón bạn'
-          : '🕒 Đang đón khách trạm trước',
-        bg: '#E6F9F2',
-        border: BRAND_COLOR,
-        text: '#008055',
+        label: isNextStop ? 'Xe đang đến đón bạn' : 'Đang đón khách trạm trước',
+        bg: '#ECFDF5',
+        text: '#047857',
+        dot: '#059669',
       };
     case 'NOT_STARTED':
     default:
-      return {
-        label: '⏳ Chuẩn bị khởi hành',
-        bg: '#F1F5F9',
-        border: '#CBD5E1',
-        text: '#475569',
-      };
+      return isFrozen
+        ? {
+            label: 'Đã chốt giờ đón',
+            bg: '#ECFDF5',
+            text: '#047857',
+            dot: '#059669',
+          }
+        : {
+            label: 'Chờ chốt lịch',
+            bg: '#FFFBEB',
+            text: '#B45309',
+            dot: '#F59E0B',
+          };
   }
 }
 
@@ -124,8 +123,10 @@ export const PassengerLiveTrackingWidget = React.memo(
     bookingId,
     tripStatus,
     bookingStatus,
+    isFrozen = false,
     committedWindowRangeStr,
     promisedTimeStr,
+    targetArrivalStr,
     onCallDriver,
     onStatusChanged,
     externalTracking,
@@ -149,7 +150,7 @@ export const PassengerLiveTrackingWidget = React.memo(
 
     useEffect(() => {
       animatedProgress.value = withTiming(safePercent, {
-        duration: 650,
+        duration: 600,
         easing: Easing.out(Easing.cubic),
       });
     }, [safePercent, animatedProgress]);
@@ -159,145 +160,194 @@ export const PassengerLiveTrackingWidget = React.memo(
     }));
 
     const carThumbAnimatedStyle = useAnimatedStyle(() => ({
-      left: `${Math.max(4, Math.min(94, animatedProgress.value))}%`,
+      left: `${Math.max(4, Math.min(95, animatedProgress.value))}%`,
     }));
 
-    const badge = getJourneyBadgeConfig(
+    const badge = getHeaderBadge(
       tracking.journeyStatus,
       tracking.isNextStop,
+      isFrozen,
     );
 
-    // Giờ dự kiến đến thực tế dựa trên số giây đếm ngược hiện tại
-    const dynamicArrivalTimeStr = formatClockHHMM(
+    const isPickedUp = tracking.journeyStatus === 'IN_TRANSIT';
+    const isCompleted = tracking.journeyStatus === 'COMPLETED';
+    const isArrived = tracking.journeyStatus === 'ARRIVED';
+    const isApproaching = tracking.journeyStatus === 'APPROACHING';
+    const isEnRoute = tracking.journeyStatus === 'EN_ROUTE';
+
+    const dynamicPickupClockStr = formatClockHHMM(
       new Date(Date.now() + tracking.remainingSeconds * 1000),
     );
-
-    const isEnRouteOrApproaching =
-      tracking.journeyStatus === 'EN_ROUTE' ||
-      tracking.journeyStatus === 'APPROACHING' ||
-      tracking.journeyStatus === 'IN_TRANSIT';
 
     const distanceDisplay =
       tracking.distanceMeters < 1000
         ? `${Math.max(20, Math.round(tracking.distanceMeters))} m`
         : `${tracking.distanceKm.toFixed(1)} km`;
 
+    // ── Trạng thái đã đón hành khách lên xe (100%) hoặc hoàn thành ──
+    if (isPickedUp || isCompleted) {
+      return (
+        <View style={[styles.card, styles.cardBoarded]}>
+          <View style={styles.topRow}>
+            <View style={[styles.statusPill, { backgroundColor: badge.bg }]}>
+              <View style={[styles.statusDot, { backgroundColor: badge.dot }]} />
+              <Text style={[styles.statusPillText, { color: badge.text }]}>
+                {badge.label}
+              </Text>
+            </View>
+            <View style={styles.percentDoneBadge}>
+              <CheckCircle size={13} color="#059669" weight="fill" />
+              <Text style={styles.percentDoneText}>100%</Text>
+            </View>
+          </View>
+
+          <View style={styles.boardedHero}>
+            <View style={styles.boardedIconWrap}>
+              {isCompleted ? (
+                <FlagCheckered size={26} color="#FFFFFF" weight="fill" />
+              ) : (
+                <CheckCircle size={28} color="#FFFFFF" weight="fill" />
+              )}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.boardedTitle}>
+                {isCompleted
+                  ? 'Chuyến đi đã hoàn thành'
+                  : 'Đã đón bạn lên xe'}
+              </Text>
+              <Text style={styles.boardedSub}>
+                {isCompleted
+                  ? 'Cảm ơn bạn đã đồng hành cùng SmartRide.'
+                  : 'Bạn đã lên xe an toàn. Xe đang di chuyển đến điểm trả của bạn.'}
+              </Text>
+            </View>
+          </View>
+
+          {targetArrivalStr && targetArrivalStr !== '--:--' && !isCompleted && (
+            <View style={styles.arrivalCommitRow}>
+              <Clock size={14} color="#047857" weight="bold" />
+              <Text style={styles.arrivalCommitText}>
+                Cam kết đến đích lúc{' '}
+                <Text style={styles.arrivalCommitBold}>{targetArrivalStr}</Text>
+              </Text>
+            </View>
+          )}
+        </View>
+      );
+    }
+
     return (
       <View
         style={[
-          styles.container,
-          tracking.journeyStatus === 'APPROACHING' && styles.containerApproaching,
-          tracking.journeyStatus === 'ARRIVED' && styles.containerArrived,
+          styles.card,
+          isApproaching && styles.cardApproaching,
+          isArrived && styles.cardArrived,
         ]}
       >
-        {/* Hàng 1: Badge trạng thái hành trình + Trạng thái đồng bộ Realtime / Dự phòng */}
+        {/* Hàng 1: Nhãn trạng thái + Trạng thái kết nối gọn */}
         <View style={styles.topRow}>
-          <View
-            style={[
-              styles.statusPill,
-              {
-                backgroundColor: badge.bg,
-                borderColor: badge.border,
-              },
-            ]}
-          >
+          <View style={[styles.statusPill, { backgroundColor: badge.bg }]}>
+            <View style={[styles.statusDot, { backgroundColor: badge.dot }]} />
             <Text style={[styles.statusPillText, { color: badge.text }]}>
               {badge.label}
             </Text>
           </View>
 
-          <View style={styles.syncMetaWrap}>
-            {tracking.isConnected ? (
-              <View style={styles.liveTag}>
-                <WifiHigh size={12} color={BRAND_COLOR} weight="bold" />
-                <Text style={styles.liveTagText}>GPS Trực tiếp</Text>
-              </View>
-            ) : (
-              <View style={styles.fallbackTag}>
-                <ArrowsClockwise size={11} color="#B45309" weight="bold" />
-                <Text style={styles.fallbackTagText}>
-                  Cập nhật {formatClockHHMM(tracking.lastUpdatedAt)}
-                </Text>
-              </View>
-            )}
-          </View>
-        </View>
-
-        {/* Hàng 2: Số phút đếm ngược chính xác (Realtime Countdown ETA) */}
-        <View style={styles.headlineBox}>
-          {tracking.journeyStatus === 'ARRIVED' ? (
-            <View style={styles.arrivedHighlightRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.arrivedHeadlineText}>
-                  Tài xế đã đỗ tại điểm đón - Xe đang đợi bạn!
-                </Text>
-                <Text style={styles.arrivedSubText}>
-                  Vui lòng di chuyển ra xe (thời gian chờ tối đa 5 phút)
-                </Text>
-              </View>
-              {onCallDriver && (
-                <Pressable onPress={onCallDriver} style={styles.urgentCallBtn}>
-                  <Phone size={16} color="#FFFFFF" weight="fill" />
-                  <Text style={styles.urgentCallText}>Gọi tài xế</Text>
-                </Pressable>
-              )}
-            </View>
-          ) : tracking.journeyStatus === 'APPROACHING' ? (
-            <View style={styles.approachingBanner}>
-              <WarningCircle size={20} color="#D97706" weight="fill" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.approachingTitle}>
-                  Xe sắp đến điểm đón • Còn ~{tracking.etaMinutes} phút ({distanceDisplay})
-                </Text>
-                <Text style={styles.approachingSub}>
-                  Vui lòng chuẩn bị hành lý và bước ra điểm đón ngay nhé!
-                </Text>
-              </View>
-            </View>
-          ) : isEnRouteOrApproaching ? (
-            <View>
-              <Text style={styles.countdownMainText}>
-                {tracking.journeyStatus === 'IN_TRANSIT'
-                  ? `Còn ${tracking.etaMinutes} phút tới điểm trả (${distanceDisplay})`
-                  : `Tài xế còn cách bạn ${tracking.etaMinutes} phút (${distanceDisplay})`}
-              </Text>
-              <Text style={styles.countdownSubText}>
-                {!tracking.isNextStop && tracking.journeyStatus === 'EN_ROUTE'
-                  ? `Tài xế đang hoàn tất các điểm đón trước • Dự kiến đón bạn lúc ${dynamicArrivalTimeStr}`
-                  : `Dự kiến tới lúc ${dynamicArrivalTimeStr} • Tốc độ xe: ${
-                      tracking.driverLocation?.speed || 0
-                    } km/h`}
+          {(isEnRoute || isApproaching || isArrived) && (
+            <View style={styles.liveChip}>
+              <View
+                style={[
+                  styles.livePulseDot,
+                  !tracking.isConnected && { backgroundColor: '#F59E0B' },
+                ]}
+              />
+              <Text style={styles.liveChipText}>
+                {tracking.isConnected
+                  ? 'Trực tiếp'
+                  : formatClockHHMM(tracking.lastUpdatedAt)}
               </Text>
             </View>
-          ) : (
-            <Text style={styles.notStartedText}>
-              {tracking.statusMessage ||
-                `Tài xế sẽ đón bạn trong khung giờ cam kết ${committedWindowRangeStr}`}
-            </Text>
           )}
         </View>
 
-        {/* Hàng 3: Thanh phần trăm (%) tiến trình hoạt hoạ (0% -> 100%) kèm icon Ô tô trượt */}
-        <View style={styles.progressSection}>
-          <View style={styles.progressHeaderRow}>
-            <View style={styles.progressLabelLeft}>
-              <NavigationArrow size={12} color={BRAND_COLOR} weight="fill" />
-              <Text style={styles.progressStageText}>
-                {tracking.targetStopType === 'DROPOFF'
-                  ? 'Hành trình về điểm trả của bạn'
-                  : 'Tiến trình xe di chuyển tới điểm đón'}
+        {/* Hàng 2: Thông tin trọng tâm (Còn bao lâu đón bạn / Khung giờ đón) */}
+        {isArrived ? (
+          <View style={styles.arrivedRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.heroHeadline}>Tài xế đã đến điểm đón</Text>
+              <Text style={styles.heroSub}>
+                Xe đang chờ bạn tại điểm hẹn (chờ tối đa 5 phút)
               </Text>
             </View>
-            <View style={styles.percentPill}>
-              <Text style={styles.percentPillText}>{safePercent}%</Text>
+            {onCallDriver && (
+              <Pressable onPress={onCallDriver} style={styles.quickCallBtn}>
+                <Phone size={15} color="#FFFFFF" weight="fill" />
+                <Text style={styles.quickCallText}>Gọi ngay</Text>
+              </Pressable>
+            )}
+          </View>
+        ) : isApproaching ? (
+          <View style={styles.approachingBox}>
+            <WarningCircle size={22} color="#D97706" weight="fill" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.approachingTitle}>
+                Còn ~{tracking.etaMinutes} phút nữa đến đón ({distanceDisplay})
+              </Text>
+              <Text style={styles.approachingSub}>
+                Vui lòng chuẩn bị sẵn sàng tại điểm đón
+              </Text>
             </View>
           </View>
+        ) : isEnRoute ? (
+          <View style={styles.enRouteHero}>
+            <View style={styles.etaMainRow}>
+              <Text style={styles.etaBigNumber}>
+                Còn {tracking.etaMinutes} phút
+              </Text>
+              <Text style={styles.etaDistanceBadge}>{distanceDisplay}</Text>
+            </View>
+            <Text style={styles.heroSub}>
+              {tracking.isNextStop
+                ? `Dự kiến đón bạn lúc ~${dynamicPickupClockStr}`
+                : `Tài xế đang đón khách trước • Dự kiến đón bạn ~${dynamicPickupClockStr}`}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.notStartedHero}>
+            <Text style={styles.heroHeadline}>
+              {isFrozen
+                ? `Khung đón: ${committedWindowRangeStr}`
+                : `Đón dự kiến: ~${committedWindowRangeStr}`}
+            </Text>
+            <Text style={styles.heroSub}>
+              {isFrozen
+                ? `Dự kiến đón lúc ${promisedTimeStr}${
+                    targetArrivalStr && targetArrivalStr !== '--:--'
+                      ? ` • Cam kết đến đích ${targetArrivalStr}`
+                      : ''
+                  }`
+                : 'Giờ đón chính xác sẽ được thông báo trước 24 giờ'}
+            </Text>
+          </View>
+        )}
 
-          <View style={styles.progressTrackWrap}>
-            <View style={styles.progressTrackBg}>
-              <Animated.View style={[styles.progressFillWrap, fillAnimatedStyle]}>
+        {/* Hàng 3: Thanh tiến trình đến Điểm đón hành khách (= 100%) */}
+        <View style={styles.progressBox}>
+          <View style={styles.progressTopRow}>
+            <View style={styles.progressTitleWrap}>
+              <MapPin size={13} color={BRAND_COLOR} weight="fill" />
+              <Text style={styles.progressTitle}>
+                Hành trình đến điểm đón của bạn
+              </Text>
+            </View>
+            <Text style={styles.percentText}>{safePercent}%</Text>
+          </View>
+
+          <View style={styles.trackWrap}>
+            <View style={styles.trackBg}>
+              <Animated.View style={[styles.trackFill, fillAnimatedStyle]}>
                 <LinearGradient
-                  colors={['#00B37E', '#00D084', '#00F5A0']}
+                  colors={['#009EFD', '#00C896', '#2AF598']}
                   start={{ x: 0, y: 0.5 }}
                   end={{ x: 1, y: 0.5 }}
                   style={StyleSheet.absoluteFill}
@@ -305,59 +355,59 @@ export const PassengerLiveTrackingWidget = React.memo(
               </Animated.View>
             </View>
 
-            {/* Icon Ô tô mini trượt theo đầu thanh tiến trình */}
-            <Animated.View style={[styles.carThumb, carThumbAnimatedStyle]}>
-              <Car size={13} color="#FFFFFF" weight="fill" />
+            <Animated.View style={[styles.carMarker, carThumbAnimatedStyle]}>
+              <Car size={12} color="#FFFFFF" weight="fill" />
             </Animated.View>
           </View>
 
-          <View style={styles.progressMilestonesRow}>
-            <Text style={styles.milestoneText}>
-              {tracking.targetStopType === 'DROPOFF'
-                ? 'Đã lên xe'
-                : 'Điểm xuất phát'}
-            </Text>
-            <Text style={[styles.milestoneText, styles.milestoneTextRight]}>
-              {tracking.targetStopType === 'DROPOFF'
-                ? 'Điểm trả của bạn'
-                : 'Điểm đón của bạn'}
-            </Text>
+          <View style={styles.trackEndpoints}>
+            <Text style={styles.endpointLabel}>Xuất phát</Text>
+            <Text style={styles.endpointLabelEnd}>Điểm đón (100%)</Text>
           </View>
         </View>
 
-        {/* Hàng 4: Đối chiếu Khung giờ đón cam kết (SLA mốc chuẩn khi Freeze) */}
-        <View style={styles.slaFooterRow}>
-          <View style={styles.slaInfoLeft}>
-            <Clock size={13} color="#065F46" weight="bold" />
-            <Text style={styles.slaFooterText}>
-              Khung giờ cam kết (Freeze):{' '}
-              <Text style={styles.slaFooterBold}>{committedWindowRangeStr}</Text>{' '}
-              (Dự kiến {promisedTimeStr})
+        {/* Hàng 4: Nhắc gọn khung giờ đón cam kết khi xe đang di chuyển */}
+        {(isEnRoute || isApproaching || isArrived) && (
+          <View style={styles.footerInfoRow}>
+            <Clock size={13} color="#475569" weight="bold" />
+            <Text style={styles.footerInfoText}>
+              Khung giờ đón đã hẹn:{' '}
+              <Text style={styles.footerInfoBold}>
+                {committedWindowRangeStr}
+              </Text>
             </Text>
           </View>
-        </View>
+        )}
       </View>
     );
   },
 );
 
 const styles = StyleSheet.create({
-  container: {
-    backgroundColor: '#F0FDF9',
-    borderRadius: Radius.lg,
-    padding: Spacing.md,
-    borderWidth: 1.5,
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  cardApproaching: {
+    borderColor: '#FCD34D',
+    backgroundColor: '#FFFDF7',
+  },
+  cardArrived: {
     borderColor: '#6EE7B7',
-    marginBottom: Spacing.md,
-    gap: 10,
+    backgroundColor: '#F5FDF9',
   },
-  containerApproaching: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#F59E0B',
-  },
-  containerArrived: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#10B981',
+  cardBoarded: {
+    borderColor: '#6EE7B7',
+    backgroundColor: '#F2FCF7',
   },
   topRow: {
     flexDirection: 'row',
@@ -366,176 +416,232 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: Radius.full,
-    borderWidth: 1,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
   statusPillText: {
     fontFamily: FontFamily.bold,
-    fontSize: 11,
+    fontSize: 11.5,
   },
-  syncMetaWrap: {
+  liveChip: {
     flexDirection: 'row',
     alignItems: 'center',
-  },
-  liveTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#D1FAE5',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    gap: 5,
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: Radius.full,
   },
-  liveTagText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: '#065F46',
+  livePulseDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
   },
-  fallbackTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: Radius.full,
-  },
-  fallbackTagText: {
+  liveChipText: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 10,
-    color: '#B45309',
+    fontSize: 11,
+    color: '#475569',
   },
-  headlineBox: {
+  percentDoneBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+  },
+  percentDoneText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11.5,
+    color: '#047857',
+  },
+  boardedHero: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
     paddingVertical: 2,
   },
-  countdownMainText: {
+  boardedIconWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#059669',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boardedTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: 16,
-    color: Colors.neutral[900],
+    fontSize: 18,
+    color: '#065F46',
   },
-  countdownSubText: {
+  boardedSub: {
     fontFamily: FontFamily.medium,
-    fontSize: 11.5,
-    color: Colors.neutral[600],
-    marginTop: 3,
+    fontSize: 12.5,
+    color: '#047857',
+    marginTop: 2,
+    lineHeight: 18,
   },
-  notStartedText: {
-    fontFamily: FontFamily.medium,
-    fontSize: 12,
-    color: Colors.neutral[700],
-  },
-  approachingBanner: {
+  arrivalCommitRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#FEF3C7',
-    padding: 10,
-    borderRadius: Radius.md,
+    gap: 6,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     borderWidth: 1,
-    borderColor: '#FCD34D',
+    borderColor: '#A7F3D0',
+  },
+  arrivalCommitText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#065F46',
+  },
+  arrivalCommitBold: {
+    fontFamily: FontFamily.bold,
+    color: '#059669',
+  },
+  enRouteHero: {
+    gap: 3,
+  },
+  etaMainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  etaBigNumber: {
+    fontFamily: FontFamily.bold,
+    fontSize: 23,
+    color: '#0F172A',
+    letterSpacing: -0.4,
+  },
+  etaDistanceBadge: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#047857',
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  notStartedHero: {
+    gap: 3,
+  },
+  heroHeadline: {
+    fontFamily: FontFamily.bold,
+    fontSize: 17,
+    color: '#0F172A',
+  },
+  heroSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: Colors.neutral[600],
+    lineHeight: 18,
+  },
+  approachingBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FEF3C7',
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
   },
   approachingTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: 13,
+    fontSize: 14,
     color: '#92400E',
   },
   approachingSub: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
+    fontSize: 12,
     color: '#B45309',
     marginTop: 2,
   },
-  arrivedHighlightRow: {
+  arrivedRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 10,
   },
-  arrivedHeadlineText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 14,
-    color: '#065F46',
-  },
-  arrivedSubText: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11.5,
-    color: '#047857',
-    marginTop: 2,
-  },
-  urgentCallBtn: {
+  quickCallBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: BRAND_COLOR,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    backgroundColor: '#059669',
+    paddingHorizontal: 13,
+    paddingVertical: 9,
     borderRadius: Radius.full,
   },
-  urgentCallText: {
+  quickCallText: {
     fontFamily: FontFamily.bold,
-    fontSize: 11.5,
+    fontSize: 12,
     color: '#FFFFFF',
   },
-  progressSection: {
-    backgroundColor: '#FFFFFF',
-    padding: 10,
-    borderRadius: Radius.md,
+  progressBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
+    gap: 8,
   },
-  progressHeaderRow: {
+  progressTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 10,
   },
-  progressLabelLeft: {
+  progressTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
   },
-  progressStageText: {
+  progressTitle: {
     fontFamily: FontFamily.semiBold,
-    fontSize: 11.5,
-    color: Colors.neutral[700],
+    fontSize: 12,
+    color: '#334155',
   },
-  percentPill: {
-    backgroundColor: '#E6F9F2',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: Radius.full,
-  },
-  percentPillText: {
+  percentText: {
     fontFamily: FontFamily.bold,
-    fontSize: 11.5,
-    color: BRAND_COLOR,
+    fontSize: 12.5,
+    color: '#047857',
   },
-  progressTrackWrap: {
+  trackWrap: {
     height: 22,
     justifyContent: 'center',
     position: 'relative',
   },
-  progressTrackBg: {
-    height: 10,
+  trackBg: {
+    height: 9,
     backgroundColor: '#E2E8F0',
     borderRadius: 5,
     overflow: 'hidden',
   },
-  progressFillWrap: {
+  trackFill: {
     height: '100%',
     borderRadius: 5,
     overflow: 'hidden',
   },
-  carThumb: {
+  carMarker: {
     position: 'absolute',
     top: 0,
     marginLeft: -11,
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: BRAND_COLOR,
+    backgroundColor: '#00897B',
     borderWidth: 2,
     borderColor: '#FFFFFF',
     alignItems: 'center',
@@ -546,43 +652,33 @@ const styles = StyleSheet.create({
     shadowRadius: 2,
     elevation: 3,
   },
-  progressMilestonesRow: {
+  trackEndpoints: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginTop: 5,
   },
-  milestoneText: {
+  endpointLabel: {
     fontFamily: FontFamily.medium,
-    fontSize: 10.5,
-    color: Colors.neutral[500],
-  },
-  milestoneTextRight: {
-    fontFamily: FontFamily.semiBold,
-    color: Colors.neutral[700],
-  },
-  slaFooterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(16, 185, 129, 0.2)',
-    gap: 8,
-  },
-  slaInfoLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  slaFooterText: {
-    flex: 1,
-    fontFamily: FontFamily.regular,
     fontSize: 11,
-    color: '#065F46',
+    color: '#64748B',
   },
-  slaFooterBold: {
+  endpointLabelEnd: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#0F172A',
+  },
+  footerInfoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: 2,
+  },
+  footerInfoText: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: '#475569',
+  },
+  footerInfoBold: {
     fontFamily: FontFamily.bold,
+    color: '#0F172A',
   },
 });
-

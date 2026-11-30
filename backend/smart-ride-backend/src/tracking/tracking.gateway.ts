@@ -411,6 +411,19 @@ export class TrackingGateway
     });
   }
 
+  /**
+   * Broadcast sự kiện chuyến đi đã chốt lịch đón khách (Freeze T-24h hoặc tài xế chốt thủ công)
+   */
+  broadcastTripFrozen(tripId: number, frozenAt?: string) {
+    if (!this.server) return;
+    this.server.to(`trip:${tripId}`).emit('trip:frozen', {
+      tripId,
+      isFrozen: true,
+      frozenAt: frozenAt || new Date().toISOString(),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   // ===========================================================================
   // PRIVATE AUTH HELPERS
   // ===========================================================================

@@ -1,8 +1,10 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -12,12 +14,17 @@ import {
 } from './dto/booking.dto.js';
 import { BookingStatus, TripStatus } from '@prisma/client';
 import { BookingEngineService } from '../core-algorithm/booking-engine/booking-engine.service.js';
+import { FreezeTripProcessor } from '../core-algorithm/scheduler/freeze-trip.processor.js';
 
 @Injectable()
 export class BookingsService {
+  private readonly logger = new Logger(BookingsService.name);
+
   constructor(
     private prisma: PrismaService,
     private bookingEngineService: BookingEngineService,
+    @Optional()
+    private freezeTripProcessor?: FreezeTripProcessor,
   ) {}
 
   /**
@@ -109,34 +116,91 @@ export class BookingsService {
 
   /**
    * UC-09: Danh sách booking của hành khách
+   * Tự động đảm bảo chốt lịch (Freeze T-24h) nếu chuyến đã tiến vào khung <= 24h trước giờ đến đích cam kết
+   * để vé của hành khách luôn hiển thị chính xác khung giờ đón cam kết.
    */
   async findByPassenger(passengerId: number) {
-    return this.prisma.booking.findMany({
-      where: { passengerId },
-      include: {
-        trip: {
-          include: {
-            vehicle: true,
-            routeStops: { orderBy: { stopOrder: 'asc' } },
-            driver: {
-              include: {
-                user: {
-                  select: {
-                    fullname: true,
-                    avatarUrl: true,
-                    account: { select: { phone: true } },
+    const queryBookings = () =>
+      this.prisma.booking.findMany({
+        where: { passengerId },
+        include: {
+          trip: {
+            include: {
+              vehicle: true,
+              routeStops: { orderBy: { stopOrder: 'asc' } },
+              driver: {
+                include: {
+                  user: {
+                    select: {
+                      fullname: true,
+                      avatarUrl: true,
+                      account: { select: { phone: true } },
+                    },
                   },
+                  statistics: true,
                 },
-                statistics: true,
               },
             },
           },
+          payment: true,
+          review: true,
         },
-        payment: true,
-        review: true,
-      },
-      orderBy: { id: 'desc' },
-    });
+        orderBy: { id: 'desc' },
+      });
+
+    const bookings = await queryBookings();
+
+    if (this.freezeTripProcessor && bookings.length > 0) {
+      const nowMs = Date.now();
+      const cutoffWindowMs = 24 * 60 * 60 * 1000;
+      const dueTripIds = new Set<number>();
+
+      for (const b of bookings) {
+        const t = b.trip;
+        if (!t || t.isFrozen) continue;
+        if (
+          b.status !== BookingStatus.CONFIRMED &&
+          b.status !== BookingStatus.PENDING
+        ) {
+          continue;
+        }
+        if (
+          t.status !== TripStatus.PUBLISHED &&
+          t.status !== TripStatus.OPEN_FOR_BOOKING &&
+          t.status !== TripStatus.PARTIALLY_BOOKED &&
+          t.status !== TripStatus.FULL
+        ) {
+          continue;
+        }
+        if (t.targetArrivalTime) {
+          const arrivalMs = new Date(t.targetArrivalTime).getTime();
+          if (arrivalMs > nowMs && arrivalMs - nowMs <= cutoffWindowMs) {
+            dueTripIds.add(t.id);
+          }
+        }
+      }
+
+      if (dueTripIds.size > 0) {
+        let anyFrozen = false;
+        for (const tripId of dueTripIds) {
+          try {
+            const res = await this.freezeTripProcessor.executeFreezeTrip(tripId);
+            if (res?.isFrozen && !res.skipped) {
+              anyFrozen = true;
+            }
+          } catch (err: any) {
+            this.logger.warn(
+              `[BookingsService] Lazy auto-freeze failed for trip #${tripId}: ${err?.message}`,
+            );
+          }
+        }
+        if (anyFrozen) {
+          return queryBookings();
+        }
+      }
+    }
+
+    return bookings;
   }
 
   /**
