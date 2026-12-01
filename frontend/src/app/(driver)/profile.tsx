@@ -1,16 +1,16 @@
 /**
- * SmartRide — Driver Profile Screen (Tài khoản & Phương tiện & Hồ sơ Giấy tờ động)
+ * SmartRide — Driver Profile Screen (Hồ sơ Tài xế, Phương tiện & Giấy tờ)
  *
- * Màn hình quản lý hồ sơ & cài đặt dành cho Tài xế đối tác:
- * - Khớp nghiệp vụ Class Diagram:
- *   + Driver: rating, totalTrips, acceptance_strategy
- *   + Vehicle: brand, model, license_plate, color, seat_capacity, manufacture_year, is_active, verification
- *   + DriverDocument & VerificationRecord: 100% dữ liệu động từ PostgreSQL
- * - Cho phép chỉnh sửa thông tin phương tiện (Vehicle Form):
- *   + Sau khi gửi form, Vehicle lập tức chuyển sang trạng thái "CHỜ DUYỆT" (PENDING)
- * - Hiển thị động 100% danh sách Giấy tờ lái xe từ DB kèm xem ảnh chụp mặt trước/sau
- * - Chuyển đổi nhanh sang chế độ Hành khách (Passenger Mode)
- * - Hỗ trợ đối tác & Đăng xuất
+ * Bố cục hiện đại, đa sắc hài hoà, đồng bộ toàn hệ thống SmartRide:
+ * - Header Gradient Cyan -> Emerald bo góc tích hợp Avatar + nút đổi ảnh, tên gọn,
+ *   nhãn Đối tác VIP, SĐT & Email xác minh cùng 2 nút tiện ích mờ kính (Sửa & Làm mới)
+ * - 3 thẻ KPI Gradient đa sắc nổi gối lên đường cong Header (Đánh giá sao, Lượt đánh giá, Hoàn thành)
+ * - Thẻ chuyển nhanh sang Chế độ Hành khách nổi bật (Teal -> Ocean Gradient)
+ * - Bộ 2 thẻ màu Cài đặt & Bảo mật song song (Chỉnh sửa hồ sơ & Đổi mật khẩu)
+ * - Thẻ Phương tiện đã đăng ký có dải đầu màu theo trạng thái kiểm duyệt, biển số đóng khung & chip thông số
+ * - Danh sách Hồ sơ & Giấy tờ lái xe động 100% từ PostgreSQL kèm modal xem ảnh mặt trước/sau
+ * - Giữ nguyên 100% luồng API Backend (Avatar Cloudinary, Update Profile + Email OTP,
+ *   Đổi mật khẩu UC 2.4.6, Chỉnh sửa xe chuyển PENDING kiểm duyệt, Giấy tờ động, Đăng xuất)
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -28,6 +28,8 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  RefreshControl,
+  Linking,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -59,16 +61,17 @@ import {
   EyeSlash,
   Phone,
   EnvelopeSimple,
-  UserCircle,
+  ArrowClockwise,
+  BellRinging,
+  Lightning,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
 import { useAuthStore } from '@/stores/useAuthStore';
-import { userService, type UserProfileResponse } from '@/services/userService';
+import { userService } from '@/services/userService';
 import {
   getDriverVehicle,
   getDriverStats,
@@ -80,8 +83,18 @@ import {
   type DocumentTypeEnum,
 } from '@/services/driverService';
 
+const SCREEN_BG = '#F3F7F6';
 const POPULAR_BRANDS = ['Toyota', 'Hyundai', 'Ford', 'Mitsubishi', 'Kia', 'VinFast', 'Honda'];
 const SEAT_OPTIONS = [4, 7, 10, 16];
+
+/** Bỏ hậu tố vai trò trong ngoặc như "(Tài xế Sprint 6)" khi hiển thị */
+function sanitizeDriverName(raw?: string | null): string {
+  const cleaned = (raw || '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'Tài xế SmartRide';
+}
 
 export default function DriverProfileScreen() {
   const insets = useSafeAreaInsets();
@@ -91,6 +104,11 @@ export default function DriverProfileScreen() {
   const [vehicle, setVehicle] = useState<DriverVehicle | null>(null);
   const [stats, setStats] = useState<DriverStats | null>(null);
   const [documents, setDocuments] = useState<DriverDocumentItem[]>([]);
+  const [isLoadingDocs, setIsLoadingDocs] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isPhoneVerified, setIsPhoneVerified] = useState(true);
+  const [isEmailVerified, setIsEmailVerified] = useState(true);
+
   const [autoAccept, setAutoAccept] = useState(true);
   const [soundAlerts, setSoundAlerts] = useState(true);
 
@@ -134,19 +152,36 @@ export default function DriverProfileScreen() {
   // Document Detail Preview Modal State
   const [selectedDoc, setSelectedDoc] = useState<DriverDocumentItem | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (showRefreshSpinner = false) => {
+    if (showRefreshSpinner) {
+      setIsRefreshing(true);
+    }
     try {
       const [v, s, docs, profile] = await Promise.all([
-        getDriverVehicle(),
-        getDriverStats(),
-        getDriverDocuments(),
+        getDriverVehicle().catch((err) => {
+          console.warn('[DriverProfile] getDriverVehicle failed:', err);
+          return null;
+        }),
+        getDriverStats().catch((err) => {
+          console.warn('[DriverProfile] getDriverStats failed:', err);
+          return null;
+        }),
+        getDriverDocuments().catch((err) => {
+          console.warn('[DriverProfile] getDriverDocuments failed:', err);
+          return [] as DriverDocumentItem[];
+        }),
         userService.getProfile().catch(() => null),
       ]);
-      setVehicle(v);
-      setStats(s);
+
+      if (v) setVehicle(v);
+      if (s) setStats(s);
       setDocuments(docs);
 
       if (profile) {
+        if (profile.account) {
+          setIsPhoneVerified(profile.account.isPhoneVerified ?? true);
+          setIsEmailVerified(profile.account.isEmailVerified ?? true);
+        }
         const currentUser = useAuthStore.getState().user;
         useAuthStore.getState().updateUser({
           ...(profile.fullname ? { fullname: profile.fullname } : {}),
@@ -159,12 +194,15 @@ export default function DriverProfileScreen() {
       }
     } catch (err) {
       console.error('[DriverProfile] Error loading data:', err);
+    } finally {
+      setIsLoadingDocs(false);
+      setIsRefreshing(false);
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadData();
+      loadData(false);
     }, [loadData]),
   );
 
@@ -185,7 +223,10 @@ export default function DriverProfileScreen() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert('Quyền truy cập', 'Vui lòng cấp quyền truy cập thư viện ảnh để đổi ảnh đại diện.');
+        Alert.alert(
+          'Quyền truy cập',
+          'Vui lòng cấp quyền truy cập thư viện ảnh để đổi ảnh đại diện.',
+        );
         return;
       }
 
@@ -213,13 +254,16 @@ export default function DriverProfileScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Toast.show({
         type: 'success',
-        text1: 'Thành công',
+        text1: 'Cập nhật thành công',
         text2: 'Ảnh đại diện tài xế đã được cập nhật!',
       });
-      loadData();
+      loadData(false);
     } catch (error: any) {
       console.error('[DriverProfile] Upload avatar error:', error);
-      Alert.alert('Lỗi tải ảnh', error.response?.data?.message || 'Không thể tải ảnh đại diện lên máy chủ.');
+      Alert.alert(
+        'Lỗi tải ảnh',
+        error.response?.data?.message || 'Không thể tải ảnh đại diện lên máy chủ.',
+      );
     } finally {
       setIsUploadingAvatar(false);
     }
@@ -246,7 +290,10 @@ export default function DriverProfileScreen() {
     }
 
     if (!trimmedPhone || !/^(0|\+84)[3|5|7|8|9][0-9]{8}$/.test(trimmedPhone)) {
-      Alert.alert('Lỗi nhập liệu', 'Số điện thoại không hợp lệ (10 số, bắt đầu bằng 03, 05, 07, 08, 09).');
+      Alert.alert(
+        'Lỗi nhập liệu',
+        'Số điện thoại không hợp lệ (10 số, bắt đầu bằng 03, 05, 07, 08, 09).',
+      );
       return;
     }
 
@@ -282,7 +329,7 @@ export default function DriverProfileScreen() {
           text1: 'Thành công',
           text2: 'Thông tin hồ sơ đã được cập nhật!',
         });
-        loadData();
+        loadData(false);
       }
     } catch (err: any) {
       console.error('[DriverProfile] Save profile error:', err);
@@ -310,7 +357,7 @@ export default function DriverProfileScreen() {
         text1: 'Đổi email thành công',
         text2: `Email đã được cập nhật thành ${pendingNewEmail}`,
       });
-      loadData();
+      loadData(false);
     } catch (err: any) {
       console.error('[DriverProfile] Verify OTP error:', err);
       const msg = err.response?.data?.message || 'Mã OTP không hợp lệ hoặc đã hết hạn.';
@@ -421,7 +468,14 @@ export default function DriverProfileScreen() {
 
   // Open Edit Vehicle Form & Prefill
   const handleOpenEditVehicle = () => {
-    if (!vehicle) return;
+    if (!vehicle) {
+      Toast.show({
+        type: 'info',
+        text1: 'Đang tải thông tin xe',
+        text2: 'Vui lòng chờ hoặc kéo xuống để làm mới dữ liệu phương tiện.',
+      });
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setEditBrand(vehicle.brand || '');
     setEditModel(vehicle.model || '');
@@ -432,18 +486,26 @@ export default function DriverProfileScreen() {
     setIsEditVehicleModalVisible(true);
   };
 
-  // Submit Vehicle Edit Form
+  // Submit Vehicle Edit Form (PATCH /vehicles/:id -> backend tự động chuyển PENDING)
   const handleSubmitEditVehicle = async () => {
     if (!editBrand.trim()) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập hãng xe (ví dụ: Toyota, Hyundai...)');
       return;
     }
     if (!editModel.trim()) {
-      Alert.alert('Thiếu thông tin', 'Vui lòng nhập dòng xe / model (ví dụ: Innova Cross, Xpander...)');
+      Alert.alert(
+        'Thiếu thông tin',
+        'Vui lòng nhập dòng xe / model (ví dụ: Innova Cross, Xpander...)',
+      );
       return;
     }
     if (!editLicensePlate.trim()) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập biển số xe (ví dụ: 76A-123.45)');
+      return;
+    }
+    const parsedYear = parseInt(editManufactureYear, 10);
+    if (Number.isNaN(parsedYear) || parsedYear < 2000 || parsedYear > 2030) {
+      Alert.alert('Năm sản xuất không hợp lệ', 'Vui lòng nhập năm sản xuất từ 2000 đến 2030.');
       return;
     }
 
@@ -461,7 +523,6 @@ export default function DriverProfileScreen() {
             if (!vehicle) return;
             try {
               setIsSavingVehicle(true);
-              const yearNum = parseInt(editManufactureYear, 10) || 2024;
               let vType: 'CAR_4_SEATS' | 'CAR_7_SEATS' | 'CAR_10_SEATS' = 'CAR_7_SEATS';
               if (editSeatCapacity <= 4) vType = 'CAR_4_SEATS';
               else if (editSeatCapacity >= 10) vType = 'CAR_10_SEATS';
@@ -472,7 +533,7 @@ export default function DriverProfileScreen() {
                 licensePlate: editLicensePlate.trim().toUpperCase(),
                 color: editColor.trim() || 'Trắng',
                 seatCapacity: editSeatCapacity,
-                manufactureYear: yearNum,
+                manufactureYear: parsedYear,
                 vehicleType: vType,
               });
 
@@ -517,6 +578,17 @@ export default function DriverProfileScreen() {
     );
   };
 
+  const handleCallSupport = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Linking.openURL('tel:19006868').catch(() => {
+      Toast.show({
+        type: 'info',
+        text1: 'Hotline Hỗ trợ Đối tác 24/7',
+        text2: 'Tổng đài SmartRide: 1900 6868 (Miễn phí)',
+      });
+    });
+  };
+
   const handleLogout = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     Alert.alert('Đăng xuất tài khoản', 'Bạn có chắc chắn muốn đăng xuất khỏi SmartRide Đối tác?', [
@@ -537,7 +609,6 @@ export default function DriverProfileScreen() {
     ]);
   };
 
-  // Helper format Document Type to Vietnamese label
   const getDocumentLabel = (type: DocumentTypeEnum): string => {
     switch (type) {
       case 'DRIVER_LICENSE':
@@ -555,7 +626,6 @@ export default function DriverProfileScreen() {
     }
   };
 
-  // Helper format Date
   const formatDateVN = (dateStr?: string | null): string => {
     if (!dateStr) return 'Không thời hạn';
     try {
@@ -570,261 +640,448 @@ export default function DriverProfileScreen() {
     }
   };
 
+  const displayName = sanitizeDriverName(user?.fullname);
+  const avatarInitial = displayName.charAt(0).toUpperCase();
+  const displayPhone = user?.account?.phone || 'Chưa cập nhật SĐT';
+  const displayEmail = user?.account?.email || '';
   const approvedDocsCount = documents.filter((d) => d.status === 'APPROVED').length;
+  const ratingText =
+    stats && stats.totalReviews > 0 ? Number(stats.rating).toFixed(1) : '5.0';
+
+  const fallbackVehicle = user?.driver?.vehicles?.[0];
+  const vehicleTitle = vehicle
+    ? `${vehicle.brand} ${vehicle.model}`
+    : fallbackVehicle
+    ? `${fallbackVehicle.brand} ${fallbackVehicle.model}`
+    : 'Đang tải thông tin xe...';
+  const vehicleSeats = vehicle?.seatCapacity || fallbackVehicle?.seatCapacity || 7;
+  const vehicleYear = vehicle?.manufactureYear || fallbackVehicle?.manufactureYear || 2024;
+  const vehicleColor = vehicle?.color || fallbackVehicle?.color || 'Trắng';
+  const vehiclePlate = vehicle?.licensePlate || fallbackVehicle?.licensePlate || '---';
+
+  const vehicleBandTheme: {
+    gradient: readonly [string, string];
+    label: string;
+    statusType: 'APPROVED' | 'PENDING' | 'REJECTED';
+  } =
+    vehicle?.verificationStatus === 'PENDING'
+      ? {
+          gradient: ['#D97706', '#F59E0B'],
+          label: 'Chờ duyệt',
+          statusType: 'PENDING',
+        }
+      : vehicle?.verificationStatus === 'REJECTED'
+      ? {
+          gradient: ['#DC2626', '#EF4444'],
+          label: 'Bị từ chối',
+          statusType: 'REJECTED',
+        }
+      : {
+          gradient: ['#059669', '#10B981'],
+          label: 'Đã duyệt',
+          statusType: 'APPROVED',
+        };
 
   return (
     <View style={styles.container}>
-      {/* ─── Ambient Aura Gradient Header ─── */}
+      {/* ─── Header Gradient Cyan -> Emerald bo góc đồng bộ SmartRide ─── */}
       <LinearGradient
-        colors={['#E6F9F2', '#F0FBF7', '#F8FAF9']}
-        style={[styles.headerGradient, { paddingTop: Math.max(insets.top, 16) }]}
+        colors={['#009EFD', '#12C9B4', '#2AF598']}
+        locations={[0, 0.55, 1]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[styles.heroHeader, { paddingTop: insets.top + 10 }]}
       >
-        <View style={styles.headerContent}>
-          <View>
-            <Text style={styles.headerTitle}>Hồ sơ tài xế</Text>
-            <Text style={styles.headerSubtitle}>Thông tin đối tác, xe & giấy tờ lái xe</Text>
+        <View style={styles.headerOrbLarge} pointerEvents="none" />
+        <View style={styles.headerOrbSmall} pointerEvents="none" />
+
+        {/* Hàng tiêu đề & 2 nút tiện ích kính mờ */}
+        <View style={styles.headerTopRow}>
+          <Text style={styles.headerTitle}>Hồ sơ tài xế</Text>
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={handleOpenEditProfile}
+              style={({ pressed }) => [
+                styles.headerCircleBtn,
+                pressed && { opacity: 0.78, transform: [{ scale: 0.94 }] },
+              ]}
+              accessibilityLabel="Chỉnh sửa hồ sơ"
+            >
+              <PencilSimple size={17} color="#FFFFFF" weight="bold" />
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync();
+                loadData(true);
+              }}
+              disabled={isRefreshing}
+              style={({ pressed }) => [
+                styles.headerCircleBtn,
+                pressed && { opacity: 0.78, transform: [{ scale: 0.94 }] },
+              ]}
+              accessibilityLabel="Làm mới hồ sơ"
+            >
+              {isRefreshing ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <ArrowClockwise size={17} color="#FFFFFF" weight="bold" />
+              )}
+            </Pressable>
           </View>
-          <View style={styles.partnerBadge}>
-            <Sparkle size={14} color={BRAND_COLOR} weight="fill" />
-            <Text style={styles.partnerBadgeText}>VIP Partner</Text>
+        </View>
+
+        {/* Thông tin đối tác tích hợp tự nhiên ngay trong Header */}
+        <View style={styles.heroIdentityRow}>
+          <Pressable
+            onPress={handlePickAndUploadAvatar}
+            disabled={isUploadingAvatar}
+            style={({ pressed }) => [
+              styles.avatarPressable,
+              pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] },
+            ]}
+          >
+            {isUploadingAvatar ? (
+              <View style={[styles.avatar, styles.avatarLoading]}>
+                <ActivityIndicator size="small" color="#047857" />
+              </View>
+            ) : user?.avatarUrl ? (
+              <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <Text style={styles.avatarInitial}>{avatarInitial}</Text>
+              </View>
+            )}
+            <View style={styles.cameraBadge}>
+              <Camera size={13} color="#047857" weight="fill" />
+            </View>
+          </Pressable>
+
+          <View style={styles.heroInfoCol}>
+            <Text style={styles.driverName} numberOfLines={1}>
+              {displayName}
+            </Text>
+
+            <View style={styles.badgeRow}>
+              <View style={styles.vipGlassPill}>
+                <Sparkle size={12} color="#FEF08A" weight="fill" />
+                <Text style={styles.vipGlassText}>Đối tác VIP</Text>
+              </View>
+            </View>
+
+            <View style={styles.contactInlineRow}>
+              <Phone size={12} color="rgba(255,255,255,0.9)" weight="fill" />
+              <Text style={styles.contactInlineText} numberOfLines={1}>
+                {displayPhone}
+              </Text>
+              {isPhoneVerified && (
+                <CheckCircle size={13} color="#FEF08A" weight="fill" />
+              )}
+            </View>
+
+            {displayEmail ? (
+              <View style={styles.contactInlineRow}>
+                <EnvelopeSimple size={12} color="rgba(255,255,255,0.9)" weight="fill" />
+                <Text style={styles.contactInlineText} numberOfLines={1}>
+                  {displayEmail}
+                </Text>
+                {isEmailVerified && (
+                  <CheckCircle size={13} color="#FEF08A" weight="fill" />
+                )}
+              </View>
+            ) : null}
           </View>
         </View>
       </LinearGradient>
 
       <ScrollView
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 100 }]}
+        style={styles.scrollOverlap}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: insets.bottom + 100 },
+        ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={() => loadData(true)}
+            tintColor={BRAND_COLOR}
+            colors={[BRAND_COLOR]}
+          />
+        }
       >
-        {/* ─── Driver Profile Card ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(50)} style={styles.profileCard}>
-          <View style={styles.profileHeaderRow}>
-            {/* Avatar with Camera Button */}
-            <View style={styles.avatarWrapper}>
-              <Pressable
-                onPress={handlePickAndUploadAvatar}
-                disabled={isUploadingAvatar}
-                style={({ pressed }) => [
-                  styles.avatarPressable,
-                  pressed && { opacity: 0.8 },
-                ]}
-              >
-                {isUploadingAvatar ? (
-                  <View style={[styles.avatar, styles.avatarLoading]}>
-                    <ActivityIndicator size="small" color={BRAND_COLOR} />
-                  </View>
-                ) : user?.avatarUrl ? (
-                  <Image source={{ uri: user.avatarUrl }} style={styles.avatar} />
-                ) : (
-                  <View style={styles.avatarPlaceholder}>
-                    <Text style={styles.avatarInitial}>
-                      {(user?.fullname || 'TX').charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
-                )}
-                <View style={styles.cameraBadge}>
-                  <Camera size={13} color="#FFFFFF" weight="fill" />
-                </View>
-              </Pressable>
+        {/* ─── 1. Dải 3 thẻ KPI Gradient đa sắc nổi gối lên đường cong Header ─── */}
+        <Animated.View entering={FadeInDown.duration(320)} style={styles.kpiRow}>
+          {/* KPI 1: Đánh giá sao — Hổ phách */}
+          <LinearGradient
+            colors={['#F59E0B', '#D97706']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.kpiCard}
+          >
+            <View style={styles.kpiOrb} pointerEvents="none" />
+            <View style={styles.kpiValueRow}>
+              <Star size={15} color="#FFFFFF" weight="fill" />
+              <Text style={styles.kpiValue}>{ratingText}</Text>
             </View>
+            <Text style={styles.kpiLabel} numberOfLines={1}>
+              Đánh giá sao
+            </Text>
+          </LinearGradient>
 
-            {/* Info */}
-            <View style={styles.profileTextInfo}>
-              <View style={styles.nameRow}>
-                <Text style={styles.driverName}>{user?.fullname || 'Tài xế SmartRide'}</Text>
-              </View>
-              <View style={styles.metaRowInfo}>
-                <Phone size={13} color={Colors.neutral[500]} weight="bold" />
-                <Text style={styles.driverPhone}>{user?.account?.phone || '0904444444'}</Text>
-                <CheckCircle size={14} color="#10B981" weight="fill" />
-              </View>
-              {user?.account?.email ? (
-                <View style={styles.metaRowInfo}>
-                  <EnvelopeSimple size={13} color={Colors.neutral[500]} weight="bold" />
-                  <Text style={styles.driverEmail} numberOfLines={2}>
-                    {user.account.email}
-                  </Text>
-                  <CheckCircle size={14} color="#10B981" weight="fill" />
-                </View>
-              ) : null}
-            </View>
-          </View>
+          {/* KPI 2: Lượt đánh giá — Xanh biển */}
+          <LinearGradient
+            colors={['#0284C7', '#0EA5E9']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.kpiCard}
+          >
+            <View style={styles.kpiOrb} pointerEvents="none" />
+            <Text style={styles.kpiValue}>{stats?.totalReviews ?? 0}</Text>
+            <Text style={styles.kpiLabel} numberOfLines={1}>
+              Lượt đánh giá
+            </Text>
+          </LinearGradient>
 
-          {/* 3 KPI Metrics Cân đối */}
-          <View style={styles.kpiContainer}>
-            <View style={styles.kpiCol}>
-              <View style={styles.kpiValueRow}>
-                <Star size={14} color="#F59E0B" weight="fill" />
-                <Text style={styles.kpiValue}>
-                  {stats && stats.totalReviews > 0 ? Number(stats.rating).toFixed(1) : '5.0'}
+          {/* KPI 3: Tỉ lệ hoàn thành — Ngọc lục bảo */}
+          <LinearGradient
+            colors={['#059669', '#10B981']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.kpiCard}
+          >
+            <View style={styles.kpiOrb} pointerEvents="none" />
+            <Text style={styles.kpiValue}>{stats?.completionRate || 100}%</Text>
+            <Text style={styles.kpiLabel} numberOfLines={1}>
+              Hoàn thành
+            </Text>
+          </LinearGradient>
+        </Animated.View>
+
+        {/* ─── 2. Nút chuyển nhanh sang Chế độ Hành khách (Gradient Teal -> Ocean) ─── */}
+        <Animated.View entering={FadeInDown.duration(340).delay(50)}>
+          <Pressable
+            onPress={handleSwitchToPassenger}
+            style={({ pressed }) => [
+              styles.switchModeWrap,
+              pressed && { opacity: 0.92, transform: [{ scale: 0.985 }] },
+            ]}
+          >
+            <LinearGradient
+              colors={['#0F766E', '#0D9488', '#0284C7']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.switchModeGradient}
+            >
+              <View style={styles.switchOrb} pointerEvents="none" />
+              <View style={styles.switchIconGlass}>
+                <ArrowsLeftRight size={20} color="#FFFFFF" weight="bold" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.switchModeTitle}>Chế độ Hành khách</Text>
+                <Text style={styles.switchModeSub} numberOfLines={1}>
+                  Chuyển sang giao diện tìm & đặt vé xe SmartRide
                 </Text>
               </View>
-              <Text style={styles.kpiLabel}>Đánh giá sao</Text>
-            </View>
-            <View style={styles.kpiDivider} />
-            <View style={styles.kpiCol}>
-              <Text style={styles.kpiValue}>{stats?.totalReviews ?? 0}</Text>
-              <Text style={styles.kpiLabel}>Lượt đánh giá</Text>
-            </View>
-            <View style={styles.kpiDivider} />
-            <View style={styles.kpiCol}>
-              <Text style={styles.kpiValue}>{stats?.completionRate || 100}%</Text>
-              <Text style={styles.kpiLabel}>Hoàn thành</Text>
-            </View>
-          </View>
+              <View style={styles.switchArrowGlass}>
+                <CaretRight size={16} color="#FFFFFF" weight="bold" />
+              </View>
+            </LinearGradient>
+          </Pressable>
         </Animated.View>
 
-        {/* ─── Cài đặt & Thao tác tài khoản (UC 2.4.6, UC 2.4.8, Xoá TK) ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(80)} style={styles.sectionCard}>
-          <Text style={styles.cardHeaderTitle}>CÀI ĐẶT & THAO TÁC</Text>
-
-          {/* Chỉnh sửa hồ sơ */}
+        {/* ─── 3. Thao tác nhanh tài khoản (2 thẻ màu riêng biệt song song) ─── */}
+        <Animated.View entering={FadeInDown.duration(360).delay(90)} style={styles.quickActionGrid}>
           <Pressable
-            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
             onPress={handleOpenEditProfile}
+            style={({ pressed }) => [
+              styles.quickActionTile,
+              styles.quickActionTileSky,
+              pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] },
+            ]}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#E0F2FE' }]}>
-              <PencilSimple size={18} color="#0284C7" weight="bold" />
+            <View style={[styles.quickActionIconTile, { backgroundColor: '#0284C7' }]}>
+              <PencilSimple size={17} color="#FFFFFF" weight="bold" />
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.actionTitle}>Chỉnh sửa hồ sơ</Text>
-              <Text style={styles.actionDesc}>Cập nhật họ tên, số điện thoại, email</Text>
-            </View>
-            <CaretRight size={16} color={Colors.neutral[400]} />
+            <Text style={[styles.quickActionTitle, { color: '#0C4A6E' }]}>
+              Chỉnh sửa hồ sơ
+            </Text>
+            <Text style={[styles.quickActionDesc, { color: '#0369A1' }]} numberOfLines={1}>
+              Họ tên, SĐT, email
+            </Text>
           </Pressable>
 
-          <View style={styles.actionDivider} />
-
-          {/* Đổi mật khẩu */}
           <Pressable
-            style={({ pressed }) => [styles.actionRow, pressed && styles.actionRowPressed]}
             onPress={handleChangePassword}
+            style={({ pressed }) => [
+              styles.quickActionTile,
+              styles.quickActionTileAmber,
+              pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] },
+            ]}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#FEF3C7' }]}>
-              <LockKey size={18} color="#D97706" weight="bold" />
+            <View style={[styles.quickActionIconTile, { backgroundColor: '#D97706' }]}>
+              <LockKey size={17} color="#FFFFFF" weight="bold" />
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.actionTitle}>Đổi mật khẩu</Text>
-              <Text style={styles.actionDesc}>Bảo mật tài khoản với mật khẩu mới</Text>
-            </View>
-            <CaretRight size={16} color={Colors.neutral[400]} />
+            <Text style={[styles.quickActionTitle, { color: '#78350F' }]}>
+              Đổi mật khẩu
+            </Text>
+            <Text style={[styles.quickActionDesc, { color: '#B45309' }]} numberOfLines={1}>
+              Bảo mật tài khoản
+            </Text>
           </Pressable>
         </Animated.View>
 
-        {/* ─── Switch Mode Button (Passenger / Driver) ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(100)}>
-          <Pressable onPress={handleSwitchToPassenger} style={styles.switchModeCard}>
-            <View style={styles.switchIconBox}>
-              <ArrowsLeftRight size={22} color={BRAND_COLOR} weight="bold" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.switchModeTitle}>Chế độ Hành khách</Text>
-              <Text style={styles.switchModeSub}>
-                Chuyển sang giao diện tìm & đặt vé xe SmartRide
-              </Text>
-            </View>
-            <CaretRight size={18} color={BRAND_COLOR} weight="bold" />
-          </Pressable>
-        </Animated.View>
-
-        {/* ─── Registered Vehicle (Class Diagram: Vehicle) ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(150)} style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <View style={styles.sectionTitleRow}>
-              <Car size={20} color={BRAND_COLOR} weight="fill" />
-              <Text style={styles.sectionTitle}>Phương tiện đã đăng ký</Text>
+        {/* ─── 4. Phương tiện đã đăng ký (Dải đầu màu theo trạng thái duyệt) ─── */}
+        <Animated.View entering={FadeInDown.duration(380).delay(130)} style={styles.vehicleCard}>
+          <LinearGradient
+            colors={vehicleBandTheme.gradient}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.vehicleHeaderBand}
+          >
+            <View style={styles.vehicleBandOrb} pointerEvents="none" />
+            <View style={styles.vehicleBandLeft}>
+              <View style={styles.vehicleBandIconGlass}>
+                <Car size={16} color="#FFFFFF" weight="fill" />
+              </View>
+              <Text style={styles.vehicleBandTitle}>Phương tiện đã đăng ký</Text>
             </View>
 
-            {/* Status Chip */}
-            {vehicle?.verificationStatus === 'PENDING' ? (
-              <View style={styles.statusChipPending}>
-                <Clock size={12} color="#D97706" weight="bold" />
-                <Text style={styles.statusChipTextPending}>Chờ duyệt</Text>
-              </View>
-            ) : vehicle?.verificationStatus === 'REJECTED' ? (
-              <View style={styles.statusChipRejected}>
-                <XCircle size={12} color={Colors.error.main} weight="bold" />
-                <Text style={styles.statusChipTextRejected}>Bị từ chối</Text>
-              </View>
-            ) : (
-              <View style={styles.statusChip}>
-                <View style={styles.statusDot} />
-                <Text style={styles.statusChipText}>Đã duyệt</Text>
+            <View style={styles.vehicleBandStatusPill}>
+              {vehicleBandTheme.statusType === 'PENDING' ? (
+                <Clock size={12} color="#FFFFFF" weight="fill" />
+              ) : vehicleBandTheme.statusType === 'REJECTED' ? (
+                <XCircle size={12} color="#FFFFFF" weight="fill" />
+              ) : (
+                <CheckCircle size={12} color="#FFFFFF" weight="fill" />
+              )}
+              <Text style={styles.vehicleBandStatusText}>{vehicleBandTheme.label}</Text>
+            </View>
+          </LinearGradient>
+
+          <View style={styles.vehicleCardBody}>
+            {/* Cảnh báo chờ duyệt / từ chối */}
+            {vehicle?.verificationStatus === 'PENDING' && (
+              <View style={styles.vehiclePendingNotice}>
+                <WarningCircle size={17} color="#D97706" weight="fill" />
+                <Text style={styles.vehiclePendingNoticeText}>
+                  Thông tin xe mới đã gửi và đang chờ SmartRide kiểm duyệt hồ sơ.
+                </Text>
               </View>
             )}
-          </View>
 
-          {/* Pending Notice Banner if Vehicle was updated */}
-          {vehicle?.verificationStatus === 'PENDING' && (
-            <View style={styles.vehiclePendingNotice}>
-              <WarningCircle size={18} color="#D97706" weight="fill" />
-              <Text style={styles.vehiclePendingNoticeText}>
-                Thông tin xe đã được cập nhật và đang chờ Ban Quản Trị SmartRide kiểm duyệt hồ sơ.
-              </Text>
-            </View>
-          )}
+            {vehicle?.verificationStatus === 'REJECTED' && (
+              <View style={styles.vehicleRejectedNotice}>
+                <XCircle size={17} color="#DC2626" weight="fill" />
+                <Text style={styles.vehicleRejectedNoticeText}>
+                  {vehicle.rejectionReason ||
+                    'Thông tin xe chưa đạt yêu cầu. Vui lòng cập nhật lại và gửi duyệt.'}
+                </Text>
+              </View>
+            )}
 
-          <View style={styles.vehicleDetailsBox}>
+            {/* Tên xe + Biển số đóng khung */}
             <View style={styles.vehicleMainRow}>
-              <View style={{ flex: 1, paddingRight: Spacing.sm }}>
-                <Text style={styles.vehicleModelName}>
-                  {vehicle
-                    ? `${vehicle.brand} ${vehicle.model}`
-                    : user?.driver?.vehicles?.[0]
-                    ? `${user.driver.vehicles[0].brand} ${user.driver.vehicles[0].model}`
-                    : 'Đang tải xe...'}
-                </Text>
-                <Text style={styles.vehicleTypeTag}>
-                  Xe {vehicle?.seatCapacity || user?.driver?.vehicles?.[0]?.seatCapacity || 7} chỗ • Năm SX: {vehicle?.manufactureYear || user?.driver?.vehicles?.[0]?.manufactureYear || 2024} • {vehicle?.color || user?.driver?.vehicles?.[0]?.color || 'Trắng'}
+              <Text style={styles.vehicleModelName} numberOfLines={1}>
+                {vehicleTitle}
+              </Text>
+              <View style={styles.licensePlatePill}>
+                <Text style={styles.licensePlateText}>{vehiclePlate}</Text>
+              </View>
+            </View>
+
+            {/* 3 chip thông số xe đa sắc */}
+            <View style={styles.vehicleSpecsRow}>
+              <View style={[styles.vehicleSpecChip, { backgroundColor: '#E0F2FE' }]}>
+                <Text style={[styles.vehicleSpecText, { color: '#0369A1' }]}>
+                  Xe {vehicleSeats} chỗ
                 </Text>
               </View>
-              {/* License Plate Display */}
-              <View style={styles.licensePlatePill}>
-                <Text style={styles.licensePlateText}>
-                  {vehicle?.licensePlate || user?.driver?.vehicles?.[0]?.licensePlate || '---'}
+              <View style={[styles.vehicleSpecChip, { backgroundColor: '#EEF2FF' }]}>
+                <Text style={[styles.vehicleSpecText, { color: '#4338CA' }]}>
+                  Năm SX {vehicleYear}
+                </Text>
+              </View>
+              <View style={[styles.vehicleSpecChip, { backgroundColor: '#ECFDF5' }]}>
+                <Text style={[styles.vehicleSpecText, { color: '#047857' }]} numberOfLines={1}>
+                  {vehicleColor}
                 </Text>
               </View>
             </View>
 
-            {/* Action Row: Edit Vehicle Button */}
-            <View style={styles.vehicleActionDivider} />
+            {/* Nút chỉnh sửa xe */}
             <Pressable
               onPress={handleOpenEditVehicle}
               style={({ pressed }) => [
                 styles.editVehicleBtn,
-                pressed && { opacity: 0.8, backgroundColor: Colors.primary[100] },
+                pressed && { opacity: 0.85, transform: [{ scale: 0.985 }] },
               ]}
             >
-              <PencilSimpleLine size={16} color={BRAND_COLOR} weight="bold" />
+              <PencilSimpleLine size={16} color="#047857" weight="bold" />
               <Text style={styles.editVehicleBtnText}>Chỉnh sửa thông tin xe</Text>
             </Pressable>
           </View>
         </Animated.View>
 
-        {/* ─── Driver Documents & Verification (Class Diagram: DriverDocument) 100% Dynamic ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(200)} style={styles.sectionCard}>
+        {/* ─── 5. Hồ sơ & Giấy tờ lái xe (100% động từ DB) ─── */}
+        <Animated.View entering={FadeInDown.duration(400).delay(170)} style={styles.sectionCard}>
           <View style={styles.sectionHeaderRow}>
             <View style={styles.sectionTitleRow}>
-              <ShieldCheck size={20} color={BRAND_COLOR} weight="fill" />
-              <Text style={styles.sectionTitle}>Hồ sơ & Giấy tờ lái xe</Text>
+              <LinearGradient
+                colors={['#4F46E5', '#6366F1']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.sectionIconTile}
+              >
+                <ShieldCheck size={15} color="#FFFFFF" weight="fill" />
+              </LinearGradient>
+              <Text style={styles.sectionTitle}>Hồ sơ & Giấy tờ</Text>
             </View>
-            <Text style={styles.verifiedAllTag}>
-              {approvedDocsCount}/{documents.length || 4} Đã duyệt ✓
-            </Text>
+
+            <View style={styles.docsCountPill}>
+              <Text style={styles.docsCountText}>
+                {approvedDocsCount}/{documents.length || 0} Đã duyệt
+              </Text>
+            </View>
           </View>
 
-          {/* Admin Intake Notice */}
           <View style={styles.adminIntakeNoticeBox}>
-            <ShieldCheck size={18} color={BRAND_COLOR} weight="fill" />
+            <ShieldCheck size={16} color="#047857" weight="fill" />
             <Text style={styles.adminIntakeNoticeText}>
-              Giấy tờ pháp lý lái xe được tiếp nhận và xác thực trực tiếp tại trung tâm SmartRide bởi Quản trị viên. Ứng dụng hiển thị bản số hoá đã được lưu trữ.
+              Giấy tờ đã xác thực tại trung tâm SmartRide. Chạm vào từng mục để xem ảnh bản số hoá.
             </Text>
           </View>
 
           <View style={styles.docList}>
-            {documents.length > 0 ? (
+            {isLoadingDocs && documents.length === 0 ? (
+              <View style={styles.docEmptyBox}>
+                <ActivityIndicator size="small" color={BRAND_COLOR} />
+                <Text style={styles.docEmptyText}>Đang tải hồ sơ giấy tờ...</Text>
+              </View>
+            ) : documents.length > 0 ? (
               documents.map((doc) => {
                 const isApproved = doc.status === 'APPROVED';
                 const isPending = doc.status === 'PENDING';
+
+                const rowTheme = isApproved
+                  ? {
+                      bg: '#F2FDF8',
+                      border: '#BBF7D0',
+                      iconBg: '#D1FAE5',
+                      iconColor: '#059669',
+                    }
+                  : isPending
+                  ? {
+                      bg: '#FFFBEB',
+                      border: '#FDE68A',
+                      iconBg: '#FEF3C7',
+                      iconColor: '#D97706',
+                    }
+                  : {
+                      bg: '#FEF2F2',
+                      border: '#FECACA',
+                      iconBg: '#FEE2E2',
+                      iconColor: '#DC2626',
+                    };
 
                 return (
                   <Pressable
@@ -833,34 +1090,32 @@ export default function DriverProfileScreen() {
                       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                       setSelectedDoc(doc);
                     }}
-                    style={({ pressed }) => [styles.docRow, pressed && { opacity: 0.75 }]}
+                    style={({ pressed }) => [
+                      styles.docRow,
+                      {
+                        backgroundColor: rowTheme.bg,
+                        borderColor: rowTheme.border,
+                      },
+                      pressed && { opacity: 0.82, transform: [{ scale: 0.99 }] },
+                    ]}
                   >
-                    <View
-                      style={[
-                        styles.docIconBox,
-                        isApproved && { backgroundColor: Colors.primary[50] },
-                        isPending && { backgroundColor: '#FEF3C7' },
-                      ]}
-                    >
-                      <FileText
-                        size={18}
-                        color={isApproved ? BRAND_COLOR : isPending ? '#D97706' : Colors.neutral[700]}
-                        weight="bold"
-                      />
+                    <View style={[styles.docIconBox, { backgroundColor: rowTheme.iconBg }]}>
+                      <FileText size={17} color={rowTheme.iconColor} weight="fill" />
                     </View>
 
-                    <View style={{ flex: 1, paddingRight: 6 }}>
+                    <View style={{ flex: 1, paddingRight: 4 }}>
                       <Text style={styles.docTitle} numberOfLines={1}>
                         {getDocumentLabel(doc.documentType)}
                       </Text>
                       <Text style={styles.docSub} numberOfLines={1}>
-                        Số: {doc.documentNumber} • {doc.expiryDate ? `HSD: ${formatDateVN(doc.expiryDate)}` : 'Không thời hạn'}
+                        Số: {doc.documentNumber} ·{' '}
+                        {doc.expiryDate ? `HSD ${formatDateVN(doc.expiryDate)}` : 'Không thời hạn'}
                       </Text>
                     </View>
 
                     {isApproved ? (
                       <View style={styles.docBadgeApproved}>
-                        <CheckCircle size={12} color={BRAND_COLOR} weight="fill" />
+                        <CheckCircle size={12} color="#059669" weight="fill" />
                         <Text style={styles.docBadgeTextApproved}>Đã duyệt</Text>
                       </View>
                     ) : isPending ? (
@@ -870,41 +1125,50 @@ export default function DriverProfileScreen() {
                       </View>
                     ) : (
                       <View style={styles.docBadgeRejected}>
-                        <XCircle size={12} color={Colors.error.main} weight="fill" />
+                        <XCircle size={12} color="#DC2626" weight="fill" />
                         <Text style={styles.docBadgeTextRejected}>Từ chối</Text>
                       </View>
                     )}
 
-                    <CaretRight size={14} color={Colors.neutral[400]} />
+                    <CaretRight size={14} color={Colors.neutral[400]} weight="bold" />
                   </Pressable>
                 );
               })
             ) : (
-              <View style={{ paddingVertical: 12, alignItems: 'center' }}>
-                <ActivityIndicator size="small" color={BRAND_COLOR} />
-                <Text style={{ fontSize: 12, color: Colors.neutral[500], marginTop: 6 }}>
-                  Đang tải hồ sơ giấy tờ từ máy chủ...
+              <View style={styles.docEmptyBox}>
+                <FileText size={22} color="#64748B" weight="duotone" />
+                <Text style={styles.docEmptyText}>
+                  Chưa có giấy tờ nào được lưu trữ trên hồ sơ.
                 </Text>
               </View>
             )}
           </View>
         </Animated.View>
 
-        {/* ─── Driver Preferences & Settings ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(250)} style={styles.sectionCard}>
+        {/* ─── 6. Cài đặt nhận chuyến ─── */}
+        <Animated.View entering={FadeInDown.duration(420).delay(210)} style={styles.sectionCard}>
           <View style={styles.sectionHeaderRow}>
             <View style={styles.sectionTitleRow}>
-              <Gear size={20} color={BRAND_COLOR} weight="fill" />
+              <LinearGradient
+                colors={['#0284C7', '#0EA5E9']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.sectionIconTile}
+              >
+                <Gear size={15} color="#FFFFFF" weight="fill" />
+              </LinearGradient>
               <Text style={styles.sectionTitle}>Cài đặt nhận chuyến</Text>
             </View>
           </View>
 
-          {/* Auto Accept Switch */}
           <View style={styles.settingRow}>
+            <View style={[styles.settingIconBox, { backgroundColor: '#ECFDF5' }]}>
+              <Lightning size={16} color="#059669" weight="fill" />
+            </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.settingLabel}>Tự động nhận ghép chuyến</Text>
               <Text style={styles.settingDesc}>
-                Nhận ngay yêu cầu khi khách đặt trùng lộ trình di chuyển
+                Nhận ngay yêu cầu khi khách đặt trùng tuyến di chuyển
               </Text>
             </View>
             <Switch
@@ -913,19 +1177,21 @@ export default function DriverProfileScreen() {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setAutoAccept(val);
               }}
-              trackColor={{ false: Colors.neutral[300], true: BRAND_COLOR }}
+              trackColor={{ false: '#CBD5E1', true: '#10B981' }}
               thumbColor="#FFFFFF"
             />
           </View>
 
           <View style={styles.settingDivider} />
 
-          {/* Sound Alerts Switch */}
           <View style={styles.settingRow}>
+            <View style={[styles.settingIconBox, { backgroundColor: '#FEF3C7' }]}>
+              <BellRinging size={16} color="#D97706" weight="fill" />
+            </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.settingLabel}>Chuông báo cuốc xe mới</Text>
               <Text style={styles.settingDesc}>
-                Phát âm thanh thông báo lớn khi có khách gửi yêu cầu đặt chỗ
+                Phát âm thanh rõ khi có hành khách đặt chỗ mới
               </Text>
             </View>
             <Switch
@@ -934,47 +1200,47 @@ export default function DriverProfileScreen() {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setSoundAlerts(val);
               }}
-              trackColor={{ false: Colors.neutral[300], true: BRAND_COLOR }}
+              trackColor={{ false: '#CBD5E1', true: '#10B981' }}
               thumbColor="#FFFFFF"
             />
           </View>
         </Animated.View>
 
-        {/* ─── Driver Support ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(300)}>
+        {/* ─── 7. Hỗ trợ đối tác 24/7 (Thẻ Xanh lam dịu) ─── */}
+        <Animated.View entering={FadeInDown.duration(440).delay(240)}>
           <Pressable
-            onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-              Toast.show({
-                type: 'info',
-                text1: 'Hotline Hỗ trợ Đối tác 24/7',
-                text2: 'Đang kết nối tổng đài SmartRide: 1900 6868',
-              });
-            }}
-            style={styles.supportCard}
+            onPress={handleCallSupport}
+            style={({ pressed }) => [
+              styles.supportCard,
+              pressed && { opacity: 0.88, transform: [{ scale: 0.985 }] },
+            ]}
           >
             <View style={styles.supportIconBox}>
-              <Headset size={22} color="#2563EB" weight="fill" />
+              <Headset size={20} color="#FFFFFF" weight="fill" />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.supportTitle}>Tổng đài hỗ trợ Tài xế 24/7</Text>
-              <Text style={styles.supportSub}>Hotline: 1900 6868 (Miễn phí cuộc gọi)</Text>
+              <Text style={styles.supportSub}>Hotline: 1900 6868 · Miễn phí cuộc gọi</Text>
             </View>
-            <CaretRight size={18} color={Colors.neutral[400]} />
+            <CaretRight size={17} color="#1D4ED8" weight="bold" />
           </Pressable>
         </Animated.View>
 
-
-        {/* ─── Logout Button ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(350)}>
-          <Pressable onPress={handleLogout} style={styles.logoutBtn}>
-            <SignOut size={20} color={Colors.error.main} weight="bold" />
+        {/* ─── 8. Đăng xuất tài khoản ─── */}
+        <Animated.View entering={FadeInDown.duration(460).delay(270)}>
+          <Pressable
+            onPress={handleLogout}
+            style={({ pressed }) => [
+              styles.logoutBtn,
+              pressed && { opacity: 0.85, transform: [{ scale: 0.985 }] },
+            ]}
+          >
+            <SignOut size={19} color="#DC2626" weight="bold" />
             <Text style={styles.logoutBtnText}>Đăng xuất tài khoản</Text>
           </Pressable>
         </Animated.View>
 
-        {/* App Version */}
-        <Text style={styles.versionText}>SmartRide Driver v2.4.0 • Build 2026.10</Text>
+        <Text style={styles.versionText}>SmartRide Driver v2.4.0 · Build 2026.10</Text>
       </ScrollView>
 
       {/* ═══════════════════════════════════════════════════════════════════ */}
@@ -998,7 +1264,7 @@ export default function DriverProfileScreen() {
           </View>
 
           <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-            {/* Modal Header */}
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeaderRow}>
               <View>
                 <Text style={styles.modalTitle}>Chỉnh sửa phương tiện</Text>
@@ -1008,17 +1274,18 @@ export default function DriverProfileScreen() {
                 onPress={() => !isSavingVehicle && setIsEditVehicleModalVisible(false)}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} weight="bold" />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
-            {/* Warning Box Requirement */}
             <View style={styles.modalWarningBox}>
               <WarningCircle size={18} color="#D97706" weight="fill" />
               <Text style={styles.modalWarningText}>
                 Lưu ý: Sau khi gửi form, phương tiện sẽ chuyển sang trạng thái{' '}
-                <Text style={{ fontFamily: FontFamily.bold, color: '#B45309' }}>"Chờ duyệt"</Text> để
-                Ban Quản Trị SmartRide xác thực biển số và hồ sơ xe.
+                <Text style={{ fontFamily: FontFamily.bold, color: '#B45309' }}>
+                  &quot;Chờ duyệt&quot;
+                </Text>{' '}
+                để Ban Quản Trị SmartRide xác thực biển số và hồ sơ xe.
               </Text>
             </View>
 
@@ -1026,7 +1293,6 @@ export default function DriverProfileScreen() {
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.formScrollContent}
             >
-              {/* Field: Hãng xe */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
                   Hãng xe <Text style={{ color: Colors.error.main }}>*</Text>
@@ -1038,7 +1304,6 @@ export default function DriverProfileScreen() {
                   placeholderTextColor={Colors.neutral[400]}
                   style={styles.formInput}
                 />
-                {/* Popular Brand Pills */}
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow}>
                   {POPULAR_BRANDS.map((b) => (
                     <Pressable
@@ -1059,7 +1324,6 @@ export default function DriverProfileScreen() {
                 </ScrollView>
               </View>
 
-              {/* Field: Dòng xe / Model */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
                   Dòng xe / Model <Text style={{ color: Colors.error.main }}>*</Text>
@@ -1073,7 +1337,6 @@ export default function DriverProfileScreen() {
                 />
               </View>
 
-              {/* Field: Biển số xe */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
                   Biển số xe <Text style={{ color: Colors.error.main }}>*</Text>
@@ -1088,7 +1351,6 @@ export default function DriverProfileScreen() {
                 />
               </View>
 
-              {/* Field: Màu sắc xe & Năm sản xuất (2 cột) */}
               <View style={styles.formRow}>
                 <View style={[styles.formGroup, { flex: 1 }]}>
                   <Text style={styles.formLabel}>Màu sắc</Text>
@@ -1115,7 +1377,6 @@ export default function DriverProfileScreen() {
                 </View>
               </View>
 
-              {/* Field: Số chỗ ngồi */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>Số chỗ ngồi đăng ký</Text>
                 <View style={styles.seatOptionsRow}>
@@ -1132,7 +1393,7 @@ export default function DriverProfileScreen() {
                       >
                         <Car
                           size={18}
-                          color={isSelected ? BRAND_COLOR : Colors.neutral[500]}
+                          color={isSelected ? '#047857' : Colors.neutral[500]}
                           weight={isSelected ? 'fill' : 'regular'}
                         />
                         <Text
@@ -1150,7 +1411,6 @@ export default function DriverProfileScreen() {
               </View>
             </ScrollView>
 
-            {/* Modal Actions */}
             <View style={styles.modalActionRow}>
               <Pressable
                 onPress={() => !isSavingVehicle && setIsEditVehicleModalVisible(false)}
@@ -1163,13 +1423,20 @@ export default function DriverProfileScreen() {
               <Pressable
                 onPress={handleSubmitEditVehicle}
                 disabled={isSavingVehicle}
-                style={[styles.modalSubmitBtn, isSavingVehicle && { opacity: 0.7 }]}
+                style={[styles.modalSubmitBtnWrap, isSavingVehicle && { opacity: 0.7 }]}
               >
-                {isSavingVehicle ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.modalSubmitBtnText}>Lưu & Gửi kiểm duyệt</Text>
-                )}
+                <LinearGradient
+                  colors={['#009EFD', '#00C896']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.modalSubmitGradient}
+                >
+                  {isSavingVehicle ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSubmitBtnText}>Lưu & Gửi duyệt</Text>
+                  )}
+                </LinearGradient>
               </Pressable>
             </View>
           </View>
@@ -1189,26 +1456,28 @@ export default function DriverProfileScreen() {
           <Pressable style={styles.modalBackdrop} onPress={() => setSelectedDoc(null)} />
 
           <View style={[styles.docPreviewSheet, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-            {/* Header */}
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeaderRow}>
               <View style={{ flex: 1, paddingRight: Spacing.sm }}>
                 <Text style={styles.modalTitle}>
                   {selectedDoc ? getDocumentLabel(selectedDoc.documentType) : ''}
                 </Text>
                 <Text style={styles.modalSubtitle}>
-                  Số hiệu: <Text style={{ fontFamily: FontFamily.bold, color: Colors.neutral[900] }}>{selectedDoc?.documentNumber}</Text>
+                  Số hiệu:{' '}
+                  <Text style={{ fontFamily: FontFamily.bold, color: Colors.neutral[900] }}>
+                    {selectedDoc?.documentNumber}
+                  </Text>
                 </Text>
               </View>
               <Pressable onPress={() => setSelectedDoc(null)} style={styles.modalCloseBtn}>
-                <X size={20} color={Colors.neutral[600]} weight="bold" />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
-            {/* Document Status Tag */}
             <View style={styles.docDetailStatusRow}>
               {selectedDoc?.status === 'APPROVED' ? (
                 <View style={styles.docBadgeApprovedLarge}>
-                  <CheckCircle size={16} color={BRAND_COLOR} weight="fill" />
+                  <CheckCircle size={16} color="#059669" weight="fill" />
                   <Text style={styles.docBadgeTextApprovedLarge}>
                     Đã được Quản trị viên duyệt xác thực
                   </Text>
@@ -1220,17 +1489,18 @@ export default function DriverProfileScreen() {
                 </View>
               ) : (
                 <View style={styles.docBadgeRejectedLarge}>
-                  <XCircle size={16} color={Colors.error.main} weight="fill" />
-                  <Text style={styles.docBadgeTextRejectedLarge}>Bị từ chối phê duyệt</Text>
+                  <XCircle size={16} color="#DC2626" weight="fill" />
+                  <Text style={styles.docBadgeTextRejectedLarge}>
+                    {selectedDoc?.rejectionReason || 'Bị từ chối phê duyệt'}
+                  </Text>
                 </View>
               )}
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 16 }}>
-              {/* Photo Front */}
               <View>
                 <View style={styles.photoHeaderRow}>
-                  <ImageIcon size={16} color={Colors.neutral[700]} weight="bold" />
+                  <ImageIcon size={16} color="#334155" weight="bold" />
                   <Text style={styles.photoHeaderTitle}>Ảnh chụp mặt trước</Text>
                 </View>
                 <View style={styles.docPhotoBox}>
@@ -1248,10 +1518,9 @@ export default function DriverProfileScreen() {
                 </View>
               </View>
 
-              {/* Photo Back */}
               <View>
                 <View style={styles.photoHeaderRow}>
-                  <ImageIcon size={16} color={Colors.neutral[700]} weight="bold" />
+                  <ImageIcon size={16} color="#334155" weight="bold" />
                   <Text style={styles.photoHeaderTitle}>Ảnh chụp mặt sau</Text>
                 </View>
                 <View style={styles.docPhotoBox}>
@@ -1269,17 +1538,16 @@ export default function DriverProfileScreen() {
                 </View>
               </View>
 
-              {/* Extra Info */}
               <View style={styles.docMetaBox}>
                 <View style={styles.docMetaRow}>
-                  <Text style={styles.docMetaLabel}>Hạn sử dụng giấy tờ:</Text>
+                  <Text style={styles.docMetaLabel}>Hạn sử dụng giấy tờ</Text>
                   <Text style={styles.docMetaValue}>
                     {selectedDoc ? formatDateVN(selectedDoc.expiryDate) : '---'}
                   </Text>
                 </View>
                 {selectedDoc?.verifiedAt && (
                   <View style={styles.docMetaRow}>
-                    <Text style={styles.docMetaLabel}>Ngày duyệt:</Text>
+                    <Text style={styles.docMetaLabel}>Ngày duyệt</Text>
                     <Text style={styles.docMetaValue}>
                       {formatDateVN(selectedDoc.verifiedAt)}
                     </Text>
@@ -1288,8 +1556,15 @@ export default function DriverProfileScreen() {
               </View>
             </ScrollView>
 
-            <Pressable onPress={() => setSelectedDoc(null)} style={styles.docCloseFullBtn}>
-              <Text style={styles.docCloseFullBtnText}>Đóng</Text>
+            <Pressable onPress={() => setSelectedDoc(null)} style={styles.docCloseFullBtnWrap}>
+              <LinearGradient
+                colors={['#009EFD', '#00C896']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.docCloseFullBtn}
+              >
+                <Text style={styles.docCloseFullBtnText}>Đóng</Text>
+              </LinearGradient>
             </Pressable>
           </View>
         </View>
@@ -1316,6 +1591,7 @@ export default function DriverProfileScreen() {
           </View>
 
           <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeaderRow}>
               <View>
                 <Text style={styles.modalTitle}>Chỉnh sửa hồ sơ tài xế</Text>
@@ -1325,7 +1601,7 @@ export default function DriverProfileScreen() {
                 onPress={() => !isSavingProfile && setIsEditProfileModalVisible(false)}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} weight="bold" />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
@@ -1391,13 +1667,20 @@ export default function DriverProfileScreen() {
               <Pressable
                 onPress={handleSaveProfile}
                 disabled={isSavingProfile}
-                style={[styles.modalSubmitBtn, isSavingProfile && { opacity: 0.7 }]}
+                style={[styles.modalSubmitBtnWrap, isSavingProfile && { opacity: 0.7 }]}
               >
-                {isSavingProfile ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.modalSubmitBtnText}>Lưu thay đổi</Text>
-                )}
+                <LinearGradient
+                  colors={['#009EFD', '#00C896']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.modalSubmitGradient}
+                >
+                  {isSavingProfile ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSubmitBtnText}>Lưu thay đổi</Text>
+                  )}
+                </LinearGradient>
               </Pressable>
             </View>
           </View>
@@ -1425,6 +1708,7 @@ export default function DriverProfileScreen() {
           </View>
 
           <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeaderRow}>
               <View>
                 <Text style={styles.modalTitle}>Xác thực email mới</Text>
@@ -1434,7 +1718,7 @@ export default function DriverProfileScreen() {
                 onPress={() => !isVerifyingOtp && setIsOtpModalVisible(false)}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} weight="bold" />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
@@ -1483,13 +1767,20 @@ export default function DriverProfileScreen() {
               <Pressable
                 onPress={handleVerifyOtp}
                 disabled={isVerifyingOtp}
-                style={[styles.modalSubmitBtn, isVerifyingOtp && { opacity: 0.7 }]}
+                style={[styles.modalSubmitBtnWrap, isVerifyingOtp && { opacity: 0.7 }]}
               >
-                {isVerifyingOtp ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.modalSubmitBtnText}>Xác nhận OTP</Text>
-                )}
+                <LinearGradient
+                  colors={['#009EFD', '#00C896']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.modalSubmitGradient}
+                >
+                  {isVerifyingOtp ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSubmitBtnText}>Xác nhận OTP</Text>
+                  )}
+                </LinearGradient>
               </Pressable>
             </View>
           </View>
@@ -1517,6 +1808,7 @@ export default function DriverProfileScreen() {
           </View>
 
           <View style={[styles.modalSheetContainer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.modalHandle} />
             <View style={styles.modalHeaderRow}>
               <View>
                 <Text style={styles.modalTitle}>Đổi mật khẩu</Text>
@@ -1526,7 +1818,7 @@ export default function DriverProfileScreen() {
                 onPress={() => !isChangingPassword && setIsChangePasswordModalVisible(false)}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} weight="bold" />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
@@ -1534,7 +1826,6 @@ export default function DriverProfileScreen() {
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.formScrollContent}
             >
-              {/* Mật khẩu hiện tại */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
                   Mật khẩu hiện tại <Text style={{ color: Colors.error.main }}>*</Text>
@@ -1561,7 +1852,6 @@ export default function DriverProfileScreen() {
                 </View>
               </View>
 
-              {/* Mật khẩu mới */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
                   Mật khẩu mới <Text style={{ color: Colors.error.main }}>*</Text>
@@ -1591,7 +1881,6 @@ export default function DriverProfileScreen() {
                 </Text>
               </View>
 
-              {/* Xác nhận mật khẩu mới */}
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>
                   Xác nhận mật khẩu mới <Text style={{ color: Colors.error.main }}>*</Text>
@@ -1631,20 +1920,25 @@ export default function DriverProfileScreen() {
               <Pressable
                 onPress={handleSubmitChangePassword}
                 disabled={isChangingPassword}
-                style={[styles.modalSubmitBtn, isChangingPassword && { opacity: 0.7 }]}
+                style={[styles.modalSubmitBtnWrap, isChangingPassword && { opacity: 0.7 }]}
               >
-                {isChangingPassword ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.modalSubmitBtnText}>Lưu mật khẩu</Text>
-                )}
+                <LinearGradient
+                  colors={['#009EFD', '#00C896']}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.modalSubmitGradient}
+                >
+                  {isChangingPassword ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.modalSubmitBtnText}>Lưu mật khẩu</Text>
+                  )}
+                </LinearGradient>
               </Pressable>
             </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
-
-
     </View>
   );
 }
@@ -1652,141 +1946,201 @@ export default function DriverProfileScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F8FAF9',
+    backgroundColor: SCREEN_BG,
   },
-  headerGradient: {
-    paddingHorizontal: Spacing.xl,
-    paddingBottom: Spacing.base,
+
+  // ── Header Gradient Cyan -> Emerald bo góc ──
+  heroHeader: {
+    paddingHorizontal: Spacing.base,
+    paddingBottom: 46,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+    overflow: 'hidden',
+    shadowColor: '#0077B6',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    elevation: 6,
   },
-  headerContent: {
+  headerOrbLarge: {
+    position: 'absolute',
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    top: -68,
+    right: -48,
+  },
+  headerOrbSmall: {
+    position: 'absolute',
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    bottom: -36,
+    left: -26,
+  },
+  headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 14,
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize['2xl'],
-    color: Colors.neutral[900],
+    fontSize: 22,
+    color: '#FFFFFF',
     letterSpacing: -0.3,
   },
-  headerSubtitle: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[600],
-    marginTop: 2,
-  },
-  partnerBadge: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 6,
-    borderRadius: Radius.full,
+    gap: 8,
+  },
+  headerCircleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
     borderWidth: 1,
-    borderColor: Colors.primary[100],
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  partnerBadgeText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.primary[700],
-  },
-  scrollContent: {
-    paddingHorizontal: Spacing.xl,
-    paddingTop: Spacing.md,
-    gap: Spacing.base,
-  },
-  profileCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
-  },
-  profileHeaderRow: {
+
+  // Thông tin đối tác trong Header
+  heroIdentityRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
+    gap: 14,
   },
-  avatarWrapper: {
+  avatarPressable: {
     position: 'relative',
   },
   avatar: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    borderWidth: 2,
-    borderColor: BRAND_COLOR,
+    width: 70,
+    height: 70,
+    borderRadius: 35,
+    borderWidth: 2.5,
+    borderColor: 'rgba(255, 255, 255, 0.9)',
   },
-  avatarPlaceholder: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: Colors.primary[100],
+  avatarLoading: {
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: BRAND_COLOR,
+  },
+  avatarFallback: {
+    width: 70,
+    height: 70,
+    borderRadius: 35,
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+    borderWidth: 2.5,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   avatarInitial: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize['2xl'],
-    color: Colors.primary[800],
+    fontSize: 28,
+    color: '#FFFFFF',
   },
-  verifiedCheckBadge: {
+  cameraBadge: {
     position: 'absolute',
-    bottom: -2,
-    right: -2,
+    bottom: -1,
+    right: -1,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     backgroundColor: '#FFFFFF',
-    borderRadius: 10,
-  },
-  profileTextInfo: {
-    flex: 1,
-  },
-  nameRow: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  heroInfoCol: {
+    flex: 1,
+    gap: 4,
   },
   driverName: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.lg,
-    color: Colors.neutral[900],
+    fontSize: 19,
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
   },
-  driverPhone: {
+  badgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  vipGlassPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  vipGlassText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11,
+    color: '#FFFFFF',
+  },
+  contactInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  contactInlineText: {
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
-  },
-  driverEmail: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
+    fontSize: 12.5,
+    color: 'rgba(255, 255, 255, 0.94)',
     flexShrink: 1,
   },
-  metaRowInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 4,
-  },
-  kpiContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#F8FAF9',
-    borderRadius: Radius.chip,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginTop: Spacing.md,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-  },
-  kpiCol: {
+
+  // ── Nội dung cuộn gối lên Header ──
+  scrollOverlap: {
     flex: 1,
+    marginTop: -28,
+  },
+  scrollContent: {
+    paddingHorizontal: Spacing.base,
+    gap: 14,
+  },
+
+  // ── 1. Dải 3 thẻ KPI Gradient đa sắc ──
+  kpiRow: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  kpiCard: {
+    flex: 1,
+    borderRadius: 18,
+    paddingVertical: 13,
+    paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 3,
+    overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  kpiOrb: {
+    position: 'absolute',
+    width: 66,
+    height: 66,
+    borderRadius: 33,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    right: -18,
+    top: -18,
   },
   kpiValueRow: {
     flexDirection: 'row',
@@ -1795,623 +2149,795 @@ const styles = StyleSheet.create({
   },
   kpiValue: {
     fontFamily: FontFamily.bold,
-    fontSize: 15,
-    color: '#0F172A',
+    fontSize: 18,
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
   },
   kpiLabel: {
-    fontFamily: FontFamily.regular,
+    fontFamily: FontFamily.medium,
     fontSize: 11,
-    color: '#64748B',
-    marginTop: 2,
+    color: 'rgba(255, 255, 255, 0.92)',
   },
-  kpiDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: '#CBD5E1',
+
+  // ── 2. Chế độ Hành khách (Gradient Teal -> Ocean) ──
+  switchModeWrap: {
+    borderRadius: 20,
+    overflow: 'hidden',
+    shadowColor: '#0F766E',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 4,
   },
-  switchModeCard: {
+  switchModeGradient: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
-    backgroundColor: Colors.primary[50],
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
-    borderWidth: 1.5,
-    borderColor: Colors.primary[200],
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    overflow: 'hidden',
   },
-  switchIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#FFFFFF',
+  switchOrb: {
+    position: 'absolute',
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    right: -24,
+    top: -36,
+  },
+  switchIconGlass: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
     alignItems: 'center',
     justifyContent: 'center',
-    ...Shadows.sm,
+    flexShrink: 0,
   },
   switchModeTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.primary[900],
+    fontSize: 15,
+    color: '#FFFFFF',
   },
   switchModeSub: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.primary[700],
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.9)',
     marginTop: 2,
   },
-  sectionCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
+  switchArrowGlass: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  sectionHeaderRow: {
+
+  // ── 3. Hai thẻ Thao tác nhanh đa sắc ──
+  quickActionGrid: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  quickActionTile: {
+    flex: 1,
+    borderRadius: 18,
+    padding: 13,
+    borderWidth: 1,
+    gap: 6,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  quickActionTileSky: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  quickActionTileAmber: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  quickActionIconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  quickActionTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+  },
+  quickActionDesc: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+  },
+
+  // ── 4. Phương tiện đã đăng ký ──
+  vehicleCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#E5EEF0',
+    overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 3,
+  },
+  vehicleHeaderBand: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: Spacing.md,
-    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    overflow: 'hidden',
   },
-  sectionTitleRow: {
+  vehicleBandOrb: {
+    position: 'absolute',
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    right: -20,
+    top: -30,
+  },
+  vehicleBandLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    flex: 1,
-    flexShrink: 1,
   },
-  sectionTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.base,
-    color: Colors.neutral[900],
-    flexShrink: 1,
-  },
-  statusChip: {
-    flexDirection: 'row',
+  vehicleBandIconGlass: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-    flexShrink: 0,
+    justifyContent: 'center',
   },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: BRAND_COLOR,
-  },
-  statusChipText: {
+  vehicleBandTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: BRAND_COLOR,
+    fontSize: 14.5,
+    color: '#FFFFFF',
   },
-  statusChipPending: {
+  vehicleBandStatusPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: Radius.full,
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    flexShrink: 0,
   },
-  statusChipTextPending: {
+  vehicleBandStatusText: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: '#B45309',
+    fontSize: 11.5,
+    color: '#FFFFFF',
   },
-  statusChipRejected: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FEE2E2',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    flexShrink: 0,
-  },
-  statusChipTextRejected: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: Colors.error.main,
+  vehicleCardBody: {
+    padding: 14,
+    gap: 12,
   },
   vehiclePendingNotice: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     backgroundColor: '#FFFBEB',
-    borderRadius: Radius.md,
-    padding: 10,
     borderWidth: 1,
-    borderColor: '#FDE68A',
-    marginBottom: Spacing.sm,
+    borderColor: '#FCD34D',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
   },
   vehiclePendingNoticeText: {
     flex: 1,
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
     color: '#92400E',
-    lineHeight: 16,
+    lineHeight: 17,
   },
-  verifiedAllTag: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: BRAND_COLOR,
-    flexShrink: 0,
-  },
-  vehicleDetailsBox: {
-    backgroundColor: Colors.neutral[50],
-    borderRadius: Radius.md,
-    padding: Spacing.md,
+  vehicleRejectedNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  vehicleRejectedNoticeText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#B91C1C',
+    lineHeight: 17,
   },
   vehicleMainRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
   },
   vehicleModelName: {
+    flex: 1,
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
-  },
-  vehicleTypeTag: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
-    marginTop: 4,
+    fontSize: 16.5,
+    color: '#0F172A',
   },
   licensePlatePill: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#F8FAFC',
     borderWidth: 1.5,
-    borderColor: Colors.neutral[800],
-    borderRadius: Radius.xs,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    borderColor: '#334155',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4.5,
   },
   licensePlateText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[900],
-    letterSpacing: 1,
+    fontSize: 13,
+    color: '#0F172A',
+    letterSpacing: 0.7,
   },
-  vehicleActionDivider: {
-    height: 1,
-    backgroundColor: Colors.neutral[200],
-    marginVertical: Spacing.sm,
+  vehicleSpecsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  vehicleSpecChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  vehicleSpecText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11.5,
   },
   editVehicleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    backgroundColor: Colors.primary[50],
-    borderRadius: Radius.sm,
-    paddingVertical: 8,
+    gap: 7,
+    backgroundColor: '#ECFDF5',
     borderWidth: 1,
-    borderColor: Colors.primary[200],
+    borderColor: '#A7F3D0',
+    borderRadius: 13,
+    paddingVertical: 11,
   },
   editVehicleBtnText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: BRAND_COLOR,
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#047857',
+  },
+
+  // ── 5 & 6. Thẻ Section chung ──
+  sectionCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: '#E5EEF0',
+    gap: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    elevation: 2,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+  },
+  sectionIconTile: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15.5,
+    color: '#0F172A',
+  },
+  docsCountPill: {
+    backgroundColor: '#D1FAE5',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: Radius.full,
+  },
+  docsCountText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 11.5,
+    color: '#065F46',
+  },
+  adminIntakeNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 13,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  adminIntakeNoticeText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#065F46',
+    lineHeight: 17,
   },
   docList: {
-    gap: Spacing.xs,
+    gap: 9,
   },
   docRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.neutral[100],
+    gap: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 11,
   },
   docIconBox: {
     width: 36,
     height: 36,
-    borderRadius: 18,
-    backgroundColor: Colors.neutral[100],
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   docTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[900],
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#0F172A',
   },
   docSub: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#475569',
     marginTop: 2,
   },
   docBadgeApproved: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 7,
+    paddingVertical: 3.5,
     borderRadius: Radius.full,
-    flexShrink: 0,
   },
   docBadgeTextApproved: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: BRAND_COLOR,
+    fontSize: 10.5,
+    color: '#047857',
   },
   docBadgePending: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 7,
+    paddingVertical: 3.5,
     borderRadius: Radius.full,
-    flexShrink: 0,
   },
   docBadgeTextPending: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
+    fontSize: 10.5,
     color: '#B45309',
   },
   docBadgeRejected: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    backgroundColor: '#FEE2E2',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingHorizontal: 7,
+    paddingVertical: 3.5,
     borderRadius: Radius.full,
-    flexShrink: 0,
   },
   docBadgeTextRejected: {
     fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: Colors.error.main,
+    fontSize: 10.5,
+    color: '#B91C1C',
   },
+  docEmptyBox: {
+    paddingVertical: 18,
+    alignItems: 'center',
+    gap: 6,
+  },
+  docEmptyText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#64748B',
+    textAlign: 'center',
+  },
+
+  // Cài đặt nhận chuyến
   settingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 4,
+    gap: 11,
+  },
+  settingIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   settingLabel: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#0F172A',
   },
   settingDesc: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
+    fontSize: 11.5,
+    color: '#64748B',
     marginTop: 2,
-    paddingRight: Spacing.sm,
+    lineHeight: 16,
   },
   settingDivider: {
     height: 1,
-    backgroundColor: Colors.neutral[100],
-    marginVertical: Spacing.sm,
+    backgroundColor: '#F1F5F9',
   },
+
+  // ── 7. Hỗ trợ đối tác ──
   supportCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
+    gap: 12,
+    backgroundColor: '#EFF6FF',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
+    borderColor: '#BFDBFE',
+    borderRadius: 20,
+    padding: 14,
   },
   supportIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#EFF6FF',
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   supportTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontSize: 14.5,
+    color: '#1E3A8A',
   },
   supportSub: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#1D4ED8',
     marginTop: 2,
   },
+
+  // ── 8. Đăng xuất ──
   logoutBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: Spacing.sm,
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    paddingVertical: 14,
+    gap: 8,
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
-    borderColor: '#FEE2E2',
-    ...Shadows.sm,
+    borderColor: '#FECACA',
+    borderRadius: 18,
+    paddingVertical: 14,
   },
   logoutBtnText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.error.main,
+    fontSize: 14.5,
+    color: '#DC2626',
   },
   versionText: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[400],
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#94A3B8',
     textAlign: 'center',
-    marginTop: Spacing.sm,
+    marginTop: 2,
   },
 
-  // ── Modal Styles ──
+  // ══════════════════════════════════════════════════
+  // ── MODALS (Chỉnh sửa hồ sơ, OTP, Đổi MK, Xe, Giấy tờ) ──
+  // ══════════════════════════════════════════════════
   modalOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
   },
   modalBackdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.52)',
   },
   modalSheetContainer: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 10,
     maxHeight: '90%',
-    paddingHorizontal: Spacing.xl,
-    paddingTop: Spacing.lg,
-    ...Shadows.lg,
+  },
+  modalHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
+    marginBottom: 12,
   },
   modalHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: Spacing.sm,
+    marginBottom: 14,
   },
   modalTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.lg,
-    color: Colors.neutral[900],
+    fontSize: 18,
+    color: '#0F172A',
   },
   modalSubtitle: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
+    fontSize: 12.5,
+    color: '#64748B',
     marginTop: 2,
   },
   modalCloseBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: Colors.neutral[100],
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalWarningBox: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 8,
     backgroundColor: '#FFFBEB',
-    borderRadius: Radius.md,
-    padding: 10,
     borderWidth: 1,
     borderColor: '#FDE68A',
-    marginVertical: Spacing.sm,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 14,
   },
   modalWarningText: {
     flex: 1,
     fontFamily: FontFamily.regular,
-    fontSize: 11,
+    fontSize: 12,
     color: '#92400E',
-    lineHeight: 16,
+    lineHeight: 17,
   },
   formScrollContent: {
-    paddingVertical: Spacing.sm,
-    gap: 12,
+    gap: 14,
+    paddingBottom: 12,
   },
   formGroup: {
-    gap: 4,
+    gap: 6,
   },
   formRow: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 10,
   },
   formLabel: {
     fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
+    fontSize: 13,
+    color: '#1E293B',
   },
   formInput: {
-    backgroundColor: Colors.neutral[50],
+    height: 46,
+    borderRadius: 13,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    borderRadius: Radius.md,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 14,
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontSize: 14,
+    color: '#0F172A',
+  },
+  inputHelp: {
+    fontFamily: FontFamily.regular,
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 2,
   },
   pillRow: {
     marginTop: 4,
   },
   brandPill: {
-    backgroundColor: Colors.neutral[100],
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
     borderRadius: Radius.full,
-    marginRight: 6,
+    backgroundColor: '#F1F5F9',
     borderWidth: 1,
-    borderColor: 'transparent',
+    borderColor: '#E2E8F0',
+    marginRight: 7,
   },
   brandPillActive: {
-    backgroundColor: Colors.primary[50],
-    borderColor: BRAND_COLOR,
+    backgroundColor: '#ECFDF5',
+    borderColor: '#10B981',
   },
   brandPillText: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[700],
+    fontSize: 12,
+    color: '#475569',
   },
   brandPillTextActive: {
-    color: BRAND_COLOR,
     fontFamily: FontFamily.bold,
+    color: '#047857',
   },
   seatOptionsRow: {
     flexDirection: 'row',
     gap: 8,
-    marginTop: 4,
   },
   seatOptionBox: {
     flex: 1,
-    flexDirection: 'row',
+    paddingVertical: 11,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    backgroundColor: Colors.neutral[50],
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    borderRadius: Radius.md,
-    paddingVertical: 10,
   },
   seatOptionBoxActive: {
-    backgroundColor: Colors.primary[50],
-    borderColor: BRAND_COLOR,
+    borderColor: '#10B981',
+    backgroundColor: '#ECFDF5',
   },
   seatOptionText: {
-    fontFamily: FontFamily.medium,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: '#475569',
   },
   seatOptionTextActive: {
     fontFamily: FontFamily.bold,
-    color: BRAND_COLOR,
+    color: '#047857',
   },
   modalActionRow: {
     flexDirection: 'row',
-    gap: 12,
-    marginTop: Spacing.md,
+    gap: 10,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
   modalCancelBtn: {
     flex: 1,
-    paddingVertical: 13,
-    borderRadius: Radius.md,
-    backgroundColor: Colors.neutral[100],
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalCancelBtnText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[700],
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+    color: '#475569',
   },
-  modalSubmitBtn: {
-    flex: 2,
-    paddingVertical: 13,
-    borderRadius: Radius.md,
-    backgroundColor: BRAND_COLOR,
+  modalSubmitBtnWrap: {
+    flex: 1.5,
+    borderRadius: 14,
+    overflow: 'hidden',
+  },
+  modalSubmitGradient: {
+    height: 46,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalSubmitBtnText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
+    fontSize: 14.5,
     color: '#FFFFFF',
   },
 
-  // ── Document Preview Sheet ──
+  // Document Preview Modal
   docPreviewSheet: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '92%',
-    paddingHorizontal: Spacing.xl,
-    paddingTop: Spacing.lg,
-    ...Shadows.lg,
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 10,
+    maxHeight: '88%',
   },
   docDetailStatusRow: {
-    marginVertical: 10,
+    marginBottom: 14,
   },
   docBadgeApprovedLarge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: Radius.md,
+    gap: 8,
+    backgroundColor: '#ECFDF5',
     borderWidth: 1,
-    borderColor: Colors.primary[200],
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
   },
   docBadgeTextApprovedLarge: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: BRAND_COLOR,
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#047857',
+    flex: 1,
   },
   docBadgePendingLarge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: Radius.md,
+    gap: 8,
+    backgroundColor: '#FFFBEB',
     borderWidth: 1,
-    borderColor: '#FDE68A',
+    borderColor: '#FCD34D',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
   },
   docBadgeTextPendingLarge: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
     color: '#B45309',
+    flex: 1,
   },
   docBadgeRejectedLarge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FEE2E2',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: Radius.md,
+    gap: 8,
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
     borderColor: '#FECACA',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
   },
   docBadgeTextRejectedLarge: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.error.main,
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#B91C1C',
+    flex: 1,
   },
   photoHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   photoHeaderTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[800],
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#1E293B',
   },
   docPhotoBox: {
     width: '100%',
-    height: 180,
-    borderRadius: Radius.md,
-    backgroundColor: Colors.neutral[100],
+    height: 190,
+    borderRadius: 16,
     overflow: 'hidden',
+    backgroundColor: '#F1F5F9',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
   },
   docImage: {
     width: '100%',
@@ -2423,17 +2949,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   noPhotoText: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[400],
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#94A3B8',
   },
   docMetaBox: {
-    backgroundColor: Colors.neutral[50],
-    borderRadius: Radius.md,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
     padding: 12,
-    gap: 6,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
+    gap: 8,
   },
   docMetaRow: {
     flexDirection: 'row',
@@ -2441,174 +2967,84 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   docMetaLabel: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#64748B',
   },
   docMetaValue: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[900],
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#0F172A',
+  },
+  docCloseFullBtnWrap: {
+    marginTop: 14,
+    borderRadius: 14,
+    overflow: 'hidden',
   },
   docCloseFullBtn: {
-    backgroundColor: Colors.neutral[100],
-    borderRadius: Radius.md,
-    paddingVertical: 12,
+    height: 46,
     alignItems: 'center',
-    marginTop: 12,
+    justifyContent: 'center',
   },
   docCloseFullBtnText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[700],
+    fontFamily: FontFamily.bold,
+    fontSize: 14.5,
+    color: '#FFFFFF',
   },
 
-  // ── Extra Profile & Account Actions Styles ──
-  avatarPressable: {
-    position: 'relative',
-  },
-  avatarLoading: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Colors.primary[50],
-  },
-  cameraBadge: {
-    position: 'absolute',
-    bottom: -2,
-    right: -2,
-    backgroundColor: BRAND_COLOR,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  verifiedMiniTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: Radius.xs,
-    flexShrink: 0,
-  },
-  verifiedMiniTagText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 10,
-    color: BRAND_COLOR,
-  },
-  cardHeaderTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
-    letterSpacing: 0.5,
-    marginBottom: Spacing.sm,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    paddingVertical: 10,
-  },
-  actionRowPressed: {
-    opacity: 0.7,
-  },
-  actionIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  actionTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[800],
-  },
-  actionDesc: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
-    marginTop: 2,
-  },
-  actionDivider: {
-    height: 1,
-    backgroundColor: Colors.neutral[100],
-    marginVertical: 2,
-  },
-  adminIntakeNoticeBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: Colors.primary[50],
-    borderRadius: Radius.md,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: Colors.primary[200],
-    marginBottom: Spacing.sm,
-  },
-  adminIntakeNoticeText: {
-    flex: 1,
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.primary[800],
-    lineHeight: 16,
-  },
-  inputHelp: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: 4,
-    fontStyle: 'italic',
-  },
+  // OTP & Password Inputs
   otpDescription: {
     fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-    marginBottom: 4,
+    fontSize: 13,
+    color: '#475569',
+    textAlign: 'center',
   },
   otpEmailHighlight: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: BRAND_COLOR,
-    marginBottom: 12,
+    fontSize: 14,
+    color: '#047857',
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 16,
   },
   otpInput: {
-    letterSpacing: 6,
-    fontSize: FontSize.lg,
+    fontSize: 22,
     fontFamily: FontFamily.bold,
+    letterSpacing: 8,
+    height: 52,
   },
   resendBtn: {
     alignSelf: 'center',
-    paddingVertical: 8,
-    marginTop: 4,
+    marginTop: 12,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
   },
   resendBtnText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: BRAND_COLOR,
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#0284C7',
   },
   passwordInputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Colors.neutral[50],
+    height: 46,
+    borderRadius: 13,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    borderRadius: Radius.md,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    paddingLeft: 14,
+    paddingRight: 8,
   },
   passwordInputField: {
     flex: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontSize: 14,
+    color: '#0F172A',
   },
   eyeBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

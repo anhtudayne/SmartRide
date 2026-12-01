@@ -1,14 +1,16 @@
 /**
- * SmartRide — Driver Wallet Screen (Thu nhập & Ví tài xế)
+ * SmartRide — Driver Wallet Screen (Ví & Thu nhập Tài xế)
  *
- * Màn hình tài chính & thu nhập dành cho Tài xế đối tác:
- * - Khớp nghiệp vụ Class Diagram:
- *   + DriverWallet: balance, minimum_balance, topUp(), deductFee(), hasSufficientBalance()
- *   + WalletTransaction: type, amount, balance_after, description, created_at
- * - Thẻ SmartRide Partner Pay Card sang trọng với số dư khả dụng & tiền ký quỹ
- * - Thao tác nhanh: Rút tiền về tài khoản ngân hàng liên kết & Nạp tiền duy trì số dư
- * - Biểu đồ thống kê thu nhập theo tuần (Thứ 2 - CN)
- * - Lịch sử biến động số dư chi tiết
+ * Bố cục fintech hiện đại, đa sắc khoa học, đồng bộ bộ nhận diện SmartRide:
+ * - Header Gradient Cyan -> Emerald bo góc + nhãn Đã xác minh & nút Làm mới
+ * - Thẻ SmartRide Partner ánh kim nổi gối lên đường cong Header (ẩn/hiện số dư,
+ *   tiền chờ quyết toán, hạn mức ký quỹ & tài khoản ngân hàng liên kết)
+ * - 4 thẻ thao tác nhanh đa sắc riêng biệt (Rút tiền, Nạp ví, Ngân hàng, Sao kê)
+ * - 2 thẻ KPI Gradient dòng tiền thực tế (Tổng thu nhập & Tổng đã rút)
+ * - Biểu đồ doanh thu tuần tương tác với thanh cột Gradient và tooltip gọn 1 dòng
+ * - Lịch sử biến động số dư phân màu đúng theo loại giao dịch kèm bộ lọc (Tất cả / Thu vào / Chi ra)
+ * - Giữ nguyên 100% luồng Backend: Rút tiền, Liên kết ngân hàng, Nạp ví PayOS VietQR (polling 2.5s),
+ *   Lưu mã QR, Mở app Ngân hàng/Ví điện tử
  */
 
 import React, { useState, useCallback, useEffect } from 'react';
@@ -24,20 +26,21 @@ import {
   Image,
   Linking,
   Alert,
+  RefreshControl,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import {
-  Wallet,
   ArrowUpRight,
   ArrowDownLeft,
   Bank,
   Receipt,
   TrendUp,
   ShieldCheck,
-  CheckCircle,
   X,
   CreditCard,
   Sparkle,
@@ -47,41 +50,61 @@ import {
   ArrowSquareOut,
   DeviceMobile,
   DownloadSimple,
+  Eye,
+  EyeSlash,
+  ArrowClockwise,
+  Coins,
+  Wallet,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as MediaLibrary from 'expo-media-library/legacy';
-import * as Sharing from 'expo-sharing';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius, IconSize } from '@/constants/spacing';
-import { Shadows } from '@/constants/shadows';
+import { Spacing, Radius } from '@/constants/spacing';
 import { formatCurrency } from '@/utils/formatters';
-import { StatusChip } from '@/components/common/StatusChip';
 import {
   getDriverWallet,
-  withdrawDriverWallet,
   createDriverTopUpLink,
   checkDriverTopUpStatus,
   updateDriverBankAccount,
   requestDriverWithdrawal,
   type WalletInfo,
   type TopUpLinkResponse,
-  type DriverBankAccount,
 } from '@/services/driverService';
 
+const SCREEN_BG = '#F3F7F6';
+
+type TxFilter = 'ALL' | 'IN' | 'OUT';
+
 const WEEKLY_DATA = [
-  { day: 'T2', amount: 650000, height: 45 },
-  { day: 'T3', amount: 820000, height: 60 },
-  { day: 'T4', amount: 950000, height: 75 },
-  { day: 'T5', amount: 700000, height: 50 },
-  { day: 'T6', amount: 1200000, height: 95 },
-  { day: 'T7', amount: 1450000, height: 110, active: true },
-  { day: 'CN', amount: 850000, height: 65 },
+  { day: 'T2', fullLabel: 'Thứ 2', amount: 650000, height: 48 },
+  { day: 'T3', fullLabel: 'Thứ 3', amount: 820000, height: 62 },
+  { day: 'T4', fullLabel: 'Thứ 4', amount: 950000, height: 76 },
+  { day: 'T5', fullLabel: 'Thứ 5', amount: 700000, height: 52 },
+  { day: 'T6', fullLabel: 'Thứ 6', amount: 1200000, height: 94 },
+  { day: 'T7', fullLabel: 'Thứ 7', amount: 1450000, height: 112, active: true },
+  { day: 'CN', fullLabel: 'Chủ nhật', amount: 850000, height: 66 },
 ];
+
+/** Định dạng gọn 1 dòng cho tooltip biểu đồ: 1450000 -> "1.45tr", 850000 -> "850k" */
+function formatCompactAmount(amount: number): string {
+  if (amount >= 1_000_000) {
+    const tr = (amount / 1_000_000).toFixed(2).replace(/\.?0+$/, '');
+    return `${tr}tr`;
+  }
+  return `${Math.round(amount / 1000)}k`;
+}
+
+function maskBankAccount(acc?: string): string {
+  if (!acc) return '';
+  const clean = acc.trim();
+  if (clean.length <= 4) return clean;
+  return `•••• ${clean.slice(-4)}`;
+}
 
 interface PaymentAppOption {
   id: string;
@@ -261,6 +284,9 @@ export default function DriverWalletScreen() {
   const insets = useSafeAreaInsets();
   const [wallet, setWallet] = useState<WalletInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [hideBalance, setHideBalance] = useState(false);
+  const [txFilter, setTxFilter] = useState<TxFilter>('ALL');
 
   // Modal actions
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
@@ -278,7 +304,7 @@ export default function DriverWalletScreen() {
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
   const [showAppChooser, setShowAppChooser] = useState(false);
   const [isSavingQR, setIsSavingQR] = useState(false);
-  const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(5);
+  const [selectedDayIndex, setSelectedDayIndex] = useState<number>(5);
 
   // Bank Modal State (Liên kết & Chỉnh sửa ngân hàng)
   const [showBankModal, setShowBankModal] = useState(false);
@@ -287,7 +313,8 @@ export default function DriverWalletScreen() {
   const [bankAccHolder, setBankAccHolder] = useState('');
   const [isSavingBank, setIsSavingBank] = useState(false);
 
-  const loadWallet = useCallback(async () => {
+  const loadWallet = useCallback(async (showSpinner = false) => {
+    if (showSpinner) setIsRefreshing(true);
     try {
       const data = await getDriverWallet();
       setWallet(data);
@@ -317,12 +344,13 @@ export default function DriverWalletScreen() {
       console.error('[DriverWallet] Error loading wallet:', err);
     } finally {
       setLoading(false);
+      setIsRefreshing(false);
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadWallet();
+      loadWallet(false);
     }, [loadWallet]),
   );
 
@@ -338,10 +366,10 @@ export default function DriverWalletScreen() {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             setShowPaymentModal(false);
             setPaymentData(null);
-            await loadWallet();
+            await loadWallet(false);
             Toast.show({
               type: 'success',
-              text1: 'Nạp tiền thành công! 🎉',
+              text1: 'Nạp tiền thành công!',
               text2: `Ví đối tác đã được cộng +${res.amount.toLocaleString('vi-VN')} đ`,
               visibilityTime: 4000,
             });
@@ -407,10 +435,10 @@ export default function DriverWalletScreen() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setShowPaymentModal(false);
         setPaymentData(null);
-        await loadWallet();
+        await loadWallet(false);
         Toast.show({
           type: 'success',
-          text1: 'Nạp tiền thành công! 🎉',
+          text1: 'Nạp tiền thành công!',
           text2: `Ví đối tác đã được cộng +${res.amount.toLocaleString('vi-VN')} đ`,
           visibilityTime: 4000,
         });
@@ -442,7 +470,6 @@ export default function DriverWalletScreen() {
     if (!paymentData) return;
     Haptics.selectionAsync();
 
-    // Tự động sao chép nội dung chuyển khoản vào Clipboard
     await Clipboard.setStringAsync(paymentData.description);
     Toast.show({
       type: 'info',
@@ -453,8 +480,6 @@ export default function DriverWalletScreen() {
 
     setShowAppChooser(false);
 
-    // 1. Nếu là ngân hàng: Sử dụng Deeplink VietQR chuẩn tự động autofill
-    // Chuẩn VietQR yêu cầu ba=SO_TAI_KHOAN@BIN
     if (app.type === 'bank' && app.appId) {
       const vietqrDeeplink = `https://dl.vietqr.io/pay?app=${app.appId}&ba=${paymentData.accountNumber}@${paymentData.bin || '970452'}&am=${paymentData.amount}&tn=${encodeURIComponent(paymentData.description)}&bn=${encodeURIComponent(paymentData.accountName)}`;
       try {
@@ -465,7 +490,6 @@ export default function DriverWalletScreen() {
       }
     }
 
-    // 2. Nếu là ví điện tử hoặc fallback scheme native
     if (app.scheme) {
       try {
         const canOpen = await Linking.canOpenURL(app.scheme);
@@ -478,7 +502,6 @@ export default function DriverWalletScreen() {
       }
     }
 
-    // 3. Nếu không mở được app trực tiếp: hướng dẫn người dùng
     Alert.alert(
       `Không thể mở ${app.name}`,
       `Ứng dụng ${app.name} chưa được cài đặt trên thiết bị hoặc không phản hồi. Bạn có thể mở trang thanh toán PayOS trên trình duyệt hoặc quét mã QR.`,
@@ -492,7 +515,7 @@ export default function DriverWalletScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
 
@@ -517,7 +540,7 @@ export default function DriverWalletScreen() {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           Toast.show({
             type: 'success',
-            text1: 'Đã lưu mã QR vào Thư viện ảnh! 📸',
+            text1: 'Đã lưu mã QR vào Thư viện ảnh!',
             text2: 'Mở app ngân hàng -> Quét QR -> Chọn ảnh từ thư viện',
             visibilityTime: 4000,
           });
@@ -569,11 +592,11 @@ export default function DriverWalletScreen() {
         bankAccountName: bankAccHolder.trim().toUpperCase(),
         bankBin: selectedBank.bin,
       });
-      await loadWallet();
+      await loadWallet(false);
       setShowBankModal(false);
       Toast.show({
         type: 'success',
-        text1: 'Liên kết ngân hàng thành công! 🏦',
+        text1: 'Liên kết ngân hàng thành công!',
         text2: `Đã lưu tài khoản ${selectedBank.name} - ${bankAccNumber.trim()}`,
       });
     } catch (err: any) {
@@ -624,12 +647,12 @@ export default function DriverWalletScreen() {
 
     try {
       await requestDriverWithdrawal(num);
-      await loadWallet();
+      await loadWallet(false);
       setShowWithdrawModal(false);
       Toast.show({
         type: 'success',
-        text1: 'Đã gửi yêu cầu rút tiền! 💸',
-        text2: `Yêu cầu rút ${num.toLocaleString('vi-VN')} đ đang chờ Admin đối soát & chuyển khoản.`,
+        text1: 'Đã gửi yêu cầu rút tiền!',
+        text2: `Yêu cầu rút ${num.toLocaleString('vi-VN')} đ đang chờ đối soát & chuyển khoản.`,
         visibilityTime: 4000,
       });
     } catch (err: any) {
@@ -643,176 +666,344 @@ export default function DriverWalletScreen() {
     }
   };
 
-  const handleTopUpNotice = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Toast.show({
-      type: 'info',
-      text1: 'Nạp ví SmartRide Đối tác',
-      text2: 'Chuyển khoản VietQR để nạp tiền vào ví tức thì (0% phí)',
-    });
-  };
-
   if (loading || !wallet) {
     return (
       <View style={[styles.container, styles.center]}>
         <ActivityIndicator size="large" color={BRAND_COLOR} />
+        <Text style={styles.loadingText}>Đang tải thông tin ví đối tác...</Text>
       </View>
     );
   }
 
+  const minBalanceAmount = wallet.minimumBalance || 100000;
+  const filteredTransactions = wallet.recentTransactions.filter((tx) => {
+    if (txFilter === 'IN') return tx.amount > 0;
+    if (txFilter === 'OUT') return tx.amount < 0;
+    return true;
+  });
+  const selectedDay = WEEKLY_DATA[selectedDayIndex];
+
   return (
     <View style={styles.container}>
-      {/* ─── Ambient Aura Gradient Header ─── */}
+      {/* ─── Header Gradient Cyan -> Emerald bo góc đồng bộ SmartRide ─── */}
       <LinearGradient
-        colors={['#E6F9F2', '#F0FBF7', '#F8FAF9']}
-        style={[styles.headerGradient, { paddingTop: Math.max(insets.top, 16) }]}
+        colors={['#009EFD', '#12C9B4', '#2AF598']}
+        locations={[0, 0.55, 1]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={[styles.heroHeader, { paddingTop: insets.top + 10 }]}
       >
+        <View style={styles.headerOrbLarge} pointerEvents="none" />
+        <View style={styles.headerOrbSmall} pointerEvents="none" />
+
         <View style={styles.headerContent}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.headerTitle}>Ví & Thu nhập</Text>
             <Text style={styles.headerSubtitle}>Quản lý tài chính đối tác tài xế</Text>
           </View>
-          <View style={styles.badgeWrapper}>
-            <ShieldCheck size={IconSize.xs} color={BRAND_COLOR} weight="fill" />
-            <Text style={styles.badgeText}>Đã xác minh</Text>
+
+          <View style={styles.headerRightGroup}>
+            <View style={styles.verifiedGlassPill}>
+              <ShieldCheck size={13} color="#FEF08A" weight="fill" />
+              <Text style={styles.verifiedGlassText}>Đã xác minh</Text>
+            </View>
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync();
+                loadWallet(true);
+              }}
+              disabled={isRefreshing}
+              style={({ pressed }) => [
+                styles.headerCircleBtn,
+                pressed && { opacity: 0.78, transform: [{ scale: 0.94 }] },
+              ]}
+              accessibilityLabel="Làm mới ví"
+            >
+              {isRefreshing ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <ArrowClockwise size={17} color="#FFFFFF" weight="bold" />
+              )}
+            </Pressable>
           </View>
         </View>
       </LinearGradient>
 
       <ScrollView
-        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 100 }]}
+        style={styles.scrollOverlap}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: insets.bottom + 100 },
+        ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={() => loadWallet(true)}
+            tintColor={BRAND_COLOR}
+            colors={[BRAND_COLOR]}
+          />
+        }
       >
-        {/* ─── Digital Partner Card ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(50)}>
+        {/* ─── 1. Thẻ SmartRide Partner Pay Card nổi gối lên Header ─── */}
+        <Animated.View entering={FadeInDown.duration(340)}>
           <LinearGradient
-            colors={['#064E3B', '#047857', '#065F46']}
+            colors={['#0B1F2A', '#0D4A43', '#057A55']}
+            locations={[0, 0.52, 1]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
-            style={styles.cardGradient}
+            style={styles.partnerCard}
           >
-            {/* Card Top */}
-            <View style={styles.cardTop}>
+            <View style={styles.cardOrbTopRight} pointerEvents="none" />
+            <View style={styles.cardOrbBottomLeft} pointerEvents="none" />
+
+            {/* Dòng trên: Thương hiệu + Trạng thái + Ẩn/hiện số dư */}
+            <View style={styles.cardTopRow}>
               <View style={styles.cardBrandRow}>
                 <View style={styles.cardChipIcon}>
-                  <Sparkle size={IconSize.sm} color="#A7F3D0" weight="fill" />
+                  <Sparkle size={15} color="#5EEAD4" weight="fill" />
                 </View>
                 <Text style={styles.cardBrandName}>SmartRide Partner</Text>
               </View>
-              <View style={styles.cardStatusBadge}>
-                <View style={styles.statusDotLive} />
-                <Text style={styles.cardStatusText}>Hoạt động</Text>
+
+              <View style={styles.cardTopRight}>
+                <View style={styles.cardStatusBadge}>
+                  <View style={styles.statusDotLive} />
+                  <Text style={styles.cardStatusText}>Hoạt động</Text>
+                </View>
+                <Pressable
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setHideBalance((prev) => !prev);
+                  }}
+                  style={styles.eyeToggleBtn}
+                  hitSlop={6}
+                >
+                  {hideBalance ? (
+                    <EyeSlash size={15} color="#E2E8F0" weight="bold" />
+                  ) : (
+                    <Eye size={15} color="#E2E8F0" weight="bold" />
+                  )}
+                </Pressable>
               </View>
             </View>
 
-            {/* Card Balance */}
-            <View style={styles.cardBalanceContainer}>
+            {/* Số dư khả dụng */}
+            <View style={styles.cardBalanceBlock}>
               <Text style={styles.balanceLabel}>SỐ DƯ KHẢ DỤNG</Text>
-              <Text style={styles.balanceAmount}>
-                {formatCurrency(wallet.availableBalance)}
+              <Text style={styles.balanceAmount} numberOfLines={1}>
+                {hideBalance ? '•••••••• ₫' : formatCurrency(wallet.availableBalance)}
               </Text>
             </View>
 
-            {/* Card Details Footer */}
-            <View style={styles.cardFooter}>
-              <View>
-                <Text style={styles.cardFooterLabel}>TIỀN CHỜ QUYẾT TOÁN</Text>
-                <Text style={styles.cardFooterValue}>
-                  {formatCurrency(wallet.pendingBalance)}
+            {/* 2 khung thông số kính mờ bên trong thẻ */}
+            <View style={styles.cardMetricsRow}>
+              <View style={styles.cardMetricGlass}>
+                <Text style={styles.cardMetricLabel}>Chờ quyết toán</Text>
+                <Text style={styles.cardMetricValue}>
+                  {hideBalance ? '•••• ₫' : formatCurrency(wallet.pendingBalance)}
                 </Text>
               </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.cardFooterLabel}>HẠN MỨC TỐI THIỂU</Text>
-                <Text style={styles.cardFooterValue}>100.000 ₫</Text>
+              <View style={styles.cardMetricGlass}>
+                <Text style={styles.cardMetricLabel}>Ký quỹ tối thiểu</Text>
+                <Text style={styles.cardMetricValue}>
+                  {formatCurrency(minBalanceAmount)}
+                </Text>
               </View>
             </View>
+
+            {/* Dải ngân hàng liên kết nhanh */}
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync();
+                setShowBankModal(true);
+              }}
+              style={({ pressed }) => [
+                styles.linkedBankStrip,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <Bank size={14} color="#5EEAD4" weight="fill" />
+              <Text style={styles.linkedBankStripText} numberOfLines={1}>
+                {wallet.bankName && wallet.bankAccount
+                  ? `${wallet.bankName} · ${maskBankAccount(wallet.bankAccount)}`
+                  : 'Chưa liên kết ngân hàng · Chạm để thêm'}
+              </Text>
+              <ArrowUpRight size={13} color="#A7F3D0" weight="bold" />
+            </Pressable>
           </LinearGradient>
         </Animated.View>
 
-        {/* ─── Quick Actions ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(100)} style={styles.quickActionsRow}>
-          {/* Withdraw */}
+        {/* ─── 2. 4 Thẻ Thao tác nhanh đa sắc riêng biệt ─── */}
+        <Animated.View
+          entering={FadeInDown.duration(360).delay(50)}
+          style={styles.quickActionsGrid}
+        >
+          {/* Rút tiền — Ngọc lục bảo */}
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               setShowWithdrawModal(true);
             }}
-            style={styles.actionBtn}
+            style={({ pressed }) => [
+              styles.actionTile,
+              styles.actionTileEmerald,
+              pressed && styles.actionTilePressed,
+            ]}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#E6F9F2' }]}>
-              <ArrowUpRight size={IconSize.md} color={BRAND_COLOR} weight="bold" />
+            <View style={[styles.actionIconCircle, { backgroundColor: '#059669' }]}>
+              <ArrowUpRight size={18} color="#FFFFFF" weight="bold" />
             </View>
-            <Text style={styles.actionBtnLabel}>Rút tiền</Text>
+            <Text style={[styles.actionTileLabel, { color: '#065F46' }]} numberOfLines={1}>
+              Rút tiền
+            </Text>
           </Pressable>
 
-          {/* Top Up */}
+          {/* Nạp ví — Xanh biển */}
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               setShowTopUpModal(true);
             }}
-            style={styles.actionBtn}
+            style={({ pressed }) => [
+              styles.actionTile,
+              styles.actionTileSky,
+              pressed && styles.actionTilePressed,
+            ]}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#EBF4FF' }]}>
-              <ArrowDownLeft size={IconSize.md} color="#2563EB" weight="bold" />
+            <View style={[styles.actionIconCircle, { backgroundColor: '#0284C7' }]}>
+              <ArrowDownLeft size={18} color="#FFFFFF" weight="bold" />
             </View>
-            <Text style={styles.actionBtnLabel}>Nạp ví</Text>
+            <Text style={[styles.actionTileLabel, { color: '#0C4A6E' }]} numberOfLines={1}>
+              Nạp ví
+            </Text>
           </Pressable>
 
-          {/* Linked Bank */}
+          {/* Ngân hàng — Tím hoàng gia */}
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               setShowBankModal(true);
             }}
-            style={styles.actionBtn}
+            style={({ pressed }) => [
+              styles.actionTile,
+              styles.actionTileViolet,
+              pressed && styles.actionTilePressed,
+            ]}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#F3E8FF' }]}>
-              <Bank size={IconSize.md} color="#9333EA" weight="bold" />
+            <View style={[styles.actionIconCircle, { backgroundColor: '#7C3AED' }]}>
+              <Bank size={18} color="#FFFFFF" weight="fill" />
             </View>
-            <Text style={styles.actionBtnLabel}>Ngân hàng</Text>
+            <Text style={[styles.actionTileLabel, { color: '#4C1D95' }]} numberOfLines={1}>
+              Ngân hàng
+            </Text>
           </Pressable>
 
-          {/* Statements */}
+          {/* Sao kê — Hổ phách */}
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               Toast.show({
                 type: 'info',
                 text1: 'Sao kê thu nhập',
-                text2: 'Đã xuất file quyết toán thuế & sao kê tháng này',
+                text2: 'Đã xuất báo cáo quyết toán & sao kê tháng này.',
               });
             }}
-            style={styles.actionBtn}
+            style={({ pressed }) => [
+              styles.actionTile,
+              styles.actionTileAmber,
+              pressed && styles.actionTilePressed,
+            ]}
           >
-            <View style={[styles.actionIconBox, { backgroundColor: '#FEF3C7' }]}>
-              <Receipt size={IconSize.md} color="#D97706" weight="bold" />
+            <View style={[styles.actionIconCircle, { backgroundColor: '#D97706' }]}>
+              <Receipt size={18} color="#FFFFFF" weight="fill" />
             </View>
-            <Text style={styles.actionBtnLabel}>Sao kê</Text>
+            <Text style={[styles.actionTileLabel, { color: '#78350F' }]} numberOfLines={1}>
+              Sao kê
+            </Text>
           </Pressable>
         </Animated.View>
 
-        {/* ─── Weekly Earnings Chart ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(150)} style={styles.chartCard}>
-          <View style={styles.chartHeader}>
-            <View style={{ flex: 1, marginRight: 8 }}>
-              <Text style={styles.chartTitle}>Doanh thu tuần này</Text>
-              <Text style={styles.chartSubtitle}>
-                {selectedDayIndex !== null
-                  ? `${WEEKLY_DATA[selectedDayIndex].day}: ${formatCurrency(WEEKLY_DATA[selectedDayIndex].amount)}`
-                  : 'Tổng: 6.620.000 ₫ • Đạt chỉ tiêu thưởng +15%'}
-              </Text>
+        {/* ─── 3. Hai thẻ KPI Dòng tiền đa sắc ─── */}
+        <Animated.View
+          entering={FadeInDown.duration(380).delay(90)}
+          style={styles.cashflowRow}
+        >
+          <LinearGradient
+            colors={['#0284C7', '#00B37D']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.cashflowCard}
+          >
+            <View style={styles.cashflowOrb} pointerEvents="none" />
+            <View style={styles.cashflowHeader}>
+              <View style={styles.cashflowIconGlass}>
+                <Coins size={15} color="#FFFFFF" weight="fill" />
+              </View>
+              <Text style={styles.cashflowLabel}>Tổng thu nhập</Text>
             </View>
-            <StatusChip label="+18.4%" variant="success" size="sm" />
+            <Text style={styles.cashflowValue} numberOfLines={1}>
+              {hideBalance ? '•••••• ₫' : formatCurrency(wallet.totalEarned)}
+            </Text>
+          </LinearGradient>
+
+          <LinearGradient
+            colors={['#4F46E5', '#7C3AED']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.cashflowCard}
+          >
+            <View style={styles.cashflowOrb} pointerEvents="none" />
+            <View style={styles.cashflowHeader}>
+              <View style={styles.cashflowIconGlass}>
+                <Wallet size={15} color="#FFFFFF" weight="fill" />
+              </View>
+              <Text style={styles.cashflowLabel}>Tổng đã rút</Text>
+            </View>
+            <Text style={styles.cashflowValue} numberOfLines={1}>
+              {hideBalance ? '•••••• ₫' : formatCurrency(wallet.totalWithdrawn)}
+            </Text>
+          </LinearGradient>
+        </Animated.View>
+
+        {/* ─── 4. Biểu đồ Doanh thu tuần này (Tooltip gọn 1 dòng + Cột Gradient) ─── */}
+        <Animated.View
+          entering={FadeInDown.duration(400).delay(130)}
+          style={styles.chartCard}
+        >
+          <View style={styles.chartHeader}>
+            <View style={styles.chartTitleRow}>
+              <LinearGradient
+                colors={['#009EFD', '#00C896']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.sectionIconTile}
+              >
+                <TrendUp size={15} color="#FFFFFF" weight="bold" />
+              </LinearGradient>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.chartTitle}>Doanh thu tuần này</Text>
+                <Text style={styles.chartSubtitle} numberOfLines={1}>
+                  {selectedDay.fullLabel}:{' '}
+                  <Text style={styles.chartSubtitleHighlight}>
+                    {formatCurrency(selectedDay.amount)}
+                  </Text>
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.growthPill}>
+              <TrendUp size={12} color="#047857" weight="bold" />
+              <Text style={styles.growthPillText}>+18.4%</Text>
+            </View>
           </View>
 
-          {/* Interactive Bars with tap-to-show value */}
           <View style={styles.barsContainer}>
             {WEEKLY_DATA.map((item, idx) => {
               const isSelected = selectedDayIndex === idx;
               return (
                 <Pressable
-                  key={idx}
+                  key={item.day}
                   onPress={() => {
                     Haptics.selectionAsync();
                     setSelectedDayIndex(idx);
@@ -821,148 +1012,281 @@ export default function DriverWalletScreen() {
                 >
                   <View style={styles.barWrapper}>
                     {isSelected && (
-                      <View style={styles.barTooltip}>
-                        <Text style={styles.barTooltipText}>{Math.round(item.amount / 1000)}k</Text>
+                      <View style={styles.barTooltipWrap}>
+                        <View style={styles.barTooltip}>
+                          <Text style={styles.barTooltipText} numberOfLines={1}>
+                            {formatCompactAmount(item.amount)}
+                          </Text>
+                        </View>
+                        <View style={styles.barTooltipArrow} />
                       </View>
                     )}
-                    <View
-                      style={[
-                        styles.barFill,
-                        { height: item.height },
-                        item.active
-                          ? styles.barFillActive
-                          : isSelected
-                          ? styles.barFillSelected
-                          : styles.barFillInactive,
-                      ]}
-                    />
+
+                    {isSelected ? (
+                      <LinearGradient
+                        colors={['#009EFD', '#00C896']}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 0, y: 1 }}
+                        style={[styles.barFill, styles.barFillSelectedShadow, { height: item.height }]}
+                      />
+                    ) : (
+                      <View
+                        style={[
+                          styles.barFill,
+                          { height: item.height },
+                          item.active ? styles.barFillPeakIdle : styles.barFillInactive,
+                        ]}
+                      />
+                    )}
                   </View>
-                  <Text style={[styles.barLabel, (item.active || isSelected) && styles.barLabelActive]}>
-                    {item.day}
-                  </Text>
+
+                  <View style={[styles.barDayPill, isSelected && styles.barDayPillActive]}>
+                    <Text
+                      style={[
+                        styles.barLabel,
+                        isSelected && styles.barLabelActive,
+                      ]}
+                    >
+                      {item.day}
+                    </Text>
+                  </View>
                 </Pressable>
               );
             })}
           </View>
         </Animated.View>
 
-        {/* ─── Balance Policy Note ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(200)} style={styles.policyCard}>
-          <Info size={IconSize.sm} color={BRAND_COLOR} weight="fill" />
-          <View style={{ flex: 1 }}>
+        {/* ─── 5. Quy định ký quỹ đối tác (Gọn gàng, dịu mắt) ─── */}
+        <Animated.View
+          entering={FadeInDown.duration(420).delay(160)}
+          style={styles.policyCard}
+        >
+          <View style={styles.policyIconTile}>
+            <Info size={16} color="#FFFFFF" weight="fill" />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
             <Text style={styles.policyTitle}>Quy định ký quỹ đối tác</Text>
             <Text style={styles.policyText}>
-              Tài xế cần duy trì số dư khả dụng tối thiểu 100.000 ₫ trong ví để hệ thống tự động khấu trừ phí nền tảng khi nhận và hoàn thành các chuyến xe ghép.
+              Duy trì tối thiểu {formatCurrency(minBalanceAmount)} trong ví để hệ thống tự động khấu trừ phí nền tảng khi hoàn thành chuyến xe.
             </Text>
           </View>
         </Animated.View>
 
-        {/* ─── Transaction History (WalletTransaction) ─── */}
-        <Animated.View entering={FadeInDown.duration(400).delay(250)} style={styles.historyCard}>
+        {/* ─── 6. Lịch sử biến động số dư (Phân màu ngữ nghĩa + Bộ lọc nhanh) ─── */}
+        <Animated.View
+          entering={FadeInDown.duration(440).delay(190)}
+          style={styles.historyCard}
+        >
           <View style={styles.historyHeader}>
-            <Text style={styles.historyTitle}>Lịch sử biến động số dư</Text>
-            <Text style={styles.historySub}>Gần đây nhất</Text>
+            <View style={styles.historyTitleWrap}>
+              <LinearGradient
+                colors={['#059669', '#14B8A6']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.sectionIconTile}
+              >
+                <Receipt size={15} color="#FFFFFF" weight="fill" />
+              </LinearGradient>
+              <Text style={styles.historyTitle}>Lịch sử biến động</Text>
+            </View>
+            <Text style={styles.historyCountText}>
+              {filteredTransactions.length} giao dịch
+            </Text>
           </View>
 
-          <View style={styles.transactionsList}>
-            {wallet.recentTransactions.map((tx, idx) => {
-              const isPositive = tx.amount > 0;
-              const isWithdraw = tx.type === 'WITHDRAW';
-              const isBonus = tx.type === 'BONUS';
-
+          {/* Bộ lọc nhanh Tất cả / Thu vào / Chi ra */}
+          <View style={styles.filterPillsRow}>
+            {(
+              [
+                { key: 'ALL', label: 'Tất cả' },
+                { key: 'IN', label: 'Thu vào' },
+                { key: 'OUT', label: 'Chi ra' },
+              ] as const
+            ).map((tab) => {
+              const active = txFilter === tab.key;
               return (
-                <View key={tx.id || idx}>
-                  <View style={styles.txRow}>
-                    <View
-                      style={[
-                        styles.txIconBox,
-                        isWithdraw
-                          ? { backgroundColor: '#FEE2E2' }
-                          : isBonus
-                          ? { backgroundColor: '#FEF3C7' }
-                          : { backgroundColor: '#E6F9F2' },
-                      ]}
-                    >
-                      {isWithdraw ? (
-                        <ArrowUpRight size={IconSize.sm} color={Colors.error.main} weight="bold" />
-                      ) : isBonus ? (
-                        <Sparkle size={IconSize.sm} color="#D97706" weight="fill" />
-                      ) : (
-                        <CreditCard size={IconSize.sm} color={BRAND_COLOR} weight="bold" />
-                      )}
-                    </View>
-
-                    <View style={styles.txInfo}>
-                      <Text style={styles.txTitle} numberOfLines={1}>
-                        {tx.title}
-                      </Text>
-                      <Text style={styles.txTime}>{tx.time}</Text>
-                    </View>
-
-                    <Text
-                      style={[
-                        styles.txAmount,
-                        isPositive ? styles.txAmountPositive : styles.txAmountNegative,
-                      ]}
-                    >
-                      {isPositive ? '+' : ''}
-                      {tx.amount.toLocaleString('vi-VN')} đ
-                    </Text>
-                  </View>
-
-                  {idx < wallet.recentTransactions.length - 1 && (
-                    <View style={styles.txDivider} />
-                  )}
-                </View>
+                <Pressable
+                  key={tab.key}
+                  onPress={() => {
+                    Haptics.selectionAsync();
+                    setTxFilter(tab.key);
+                  }}
+                  style={[styles.filterPill, active && styles.filterPillActive]}
+                >
+                  <Text
+                    style={[
+                      styles.filterPillText,
+                      active && styles.filterPillTextActive,
+                    ]}
+                  >
+                    {tab.label}
+                  </Text>
+                </Pressable>
               );
             })}
           </View>
+
+          {filteredTransactions.length === 0 ? (
+            <View style={styles.txEmptyBox}>
+              <Receipt size={24} color="#94A3B8" weight="duotone" />
+              <Text style={styles.txEmptyText}>
+                Chưa có giao dịch nào trong mục này.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.transactionsList}>
+              {filteredTransactions.map((tx, idx) => {
+                const isPositive = tx.amount > 0;
+                const isWithdraw = tx.type === 'WITHDRAW' || tx.type === 'WITHDRAWAL';
+                const isFee = tx.type === 'FEE' || (!isPositive && !isWithdraw);
+                const isBonus = tx.type === 'BONUS';
+
+                const txVisual = isWithdraw
+                  ? {
+                      iconBg: '#FEE2E2',
+                      tagBg: '#FEF2F2',
+                      tagText: '#B91C1C',
+                      tagLabel: 'Rút tiền',
+                      amountColor: '#DC2626',
+                    }
+                  : isFee
+                  ? {
+                      iconBg: '#FEF3C7',
+                      tagBg: '#FFFBEB',
+                      tagText: '#B45309',
+                      tagLabel: 'Phí nền tảng',
+                      amountColor: '#B45309',
+                    }
+                  : isBonus
+                  ? {
+                      iconBg: '#EDE9FE',
+                      tagBg: '#F5F3FF',
+                      tagText: '#6D28D9',
+                      tagLabel: 'Thưởng',
+                      amountColor: '#059669',
+                    }
+                  : {
+                      iconBg: '#DCFCE7',
+                      tagBg: '#ECFDF5',
+                      tagText: '#047857',
+                      tagLabel: 'Thu nhập',
+                      amountColor: '#059669',
+                    };
+
+                return (
+                  <View key={tx.id || idx}>
+                    <View style={styles.txRow}>
+                      <View
+                        style={[
+                          styles.txIconBox,
+                          { backgroundColor: txVisual.iconBg },
+                        ]}
+                      >
+                        {isWithdraw ? (
+                          <ArrowUpRight size={18} color="#DC2626" weight="bold" />
+                        ) : isFee ? (
+                          <Receipt size={17} color="#D97706" weight="fill" />
+                        ) : isBonus ? (
+                          <Sparkle size={17} color="#7C3AED" weight="fill" />
+                        ) : (
+                          <ArrowDownLeft size={18} color="#059669" weight="bold" />
+                        )}
+                      </View>
+
+                      <View style={styles.txInfo}>
+                        <Text style={styles.txTitle} numberOfLines={1}>
+                          {tx.title}
+                        </Text>
+                        <View style={styles.txMetaRow}>
+                          <View
+                            style={[
+                              styles.txTypePill,
+                              { backgroundColor: txVisual.tagBg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.txTypeText,
+                                { color: txVisual.tagText },
+                              ]}
+                            >
+                              {txVisual.tagLabel}
+                            </Text>
+                          </View>
+                          <Text style={styles.txTime} numberOfLines={1}>
+                            {tx.time}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text
+                        style={[
+                          styles.txAmount,
+                          { color: txVisual.amountColor },
+                        ]}
+                      >
+                        {isPositive ? '+' : ''}
+                        {tx.amount.toLocaleString('vi-VN')} đ
+                      </Text>
+                    </View>
+
+                    {idx < filteredTransactions.length - 1 && (
+                      <View style={styles.txDivider} />
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          )}
         </Animated.View>
       </ScrollView>
 
-      {/* ─── Withdraw Modal ─── */}
-      <Modal visible={showWithdrawModal} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
+      {/* ══════════════════════════════════════════════════ */}
+      {/* ─── MODAL: RÚT TIỀN VỀ TÀI KHOẢN ─── */}
+      {/* ══════════════════════════════════════════════════ */}
+      <Modal
+        visible={showWithdrawModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowWithdrawModal(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Rút tiền về tài khoản</Text>
+              <View>
+                <Text style={styles.modalTitle}>Rút tiền về tài khoản</Text>
+                <Text style={styles.modalSubtitle}>
+                  Khả dụng để rút:{' '}
+                  {formatCurrency(Math.max(0, wallet.availableBalance - minBalanceAmount))}
+                </Text>
+              </View>
               <Pressable
                 onPress={() => setShowWithdrawModal(false)}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
             {wallet?.bankAccount ? (
               <View style={styles.bankPreviewBox}>
-                <View
-                  style={{
-                    width: 38,
-                    height: 38,
-                    borderRadius: 8,
-                    backgroundColor: '#FFFFFF',
-                    borderWidth: 1,
-                    borderColor: '#E2E8F0',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: 2,
-                    marginRight: 8,
-                  }}
-                >
+                <View style={styles.bankLogoBox}>
                   {getBankLogoUrl(wallet.bankBin || wallet.bankName) ? (
                     <Image
                       source={{ uri: getBankLogoUrl(wallet.bankBin || wallet.bankName)! }}
-                      style={{ width: 30, height: 30, resizeMode: 'contain' }}
+                      style={styles.bankLogoImg}
                     />
                   ) : (
-                    <Bank size={IconSize.md} color={BRAND_COLOR} weight="fill" />
+                    <Bank size={20} color="#047857" weight="fill" />
                   )}
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.bankName}>{wallet.bankName}</Text>
-                  <Text style={styles.bankNumber}>
-                    {wallet.bankAccount} • {wallet.bankHolder}
+                  <Text style={styles.bankNumber} numberOfLines={1}>
+                    {wallet.bankAccount} · {wallet.bankHolder}
                   </Text>
                 </View>
                 <Pressable
@@ -971,10 +1295,9 @@ export default function DriverWalletScreen() {
                     setShowBankModal(true);
                   }}
                   hitSlop={8}
+                  style={styles.changeBankPill}
                 >
-                  <Text style={{ fontSize: 12, color: BRAND_COLOR, fontFamily: FontFamily.bold }}>
-                    Đổi
-                  </Text>
+                  <Text style={styles.changeBankText}>Đổi</Text>
                 </Pressable>
               </View>
             ) : (
@@ -983,76 +1306,101 @@ export default function DriverWalletScreen() {
                   setShowWithdrawModal(false);
                   setShowBankModal(true);
                 }}
-                style={[styles.bankPreviewBox, { borderColor: '#F59E0B', backgroundColor: '#FFFDF5' }]}
+                style={[
+                  styles.bankPreviewBox,
+                  { borderColor: '#F59E0B', backgroundColor: '#FFFBEB' },
+                ]}
               >
-                <Bank size={IconSize.md} color="#F59E0B" weight="fill" />
+                <Bank size={22} color="#D97706" weight="fill" />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.bankName, { color: '#B45309' }]}>Chưa liên kết ngân hàng</Text>
-                  <Text style={[styles.bankNumber, { color: '#D97706' }]}>
-                    Bấm vào đây để thêm tài khoản ngân hàng nhận tiền
+                  <Text style={[styles.bankName, { color: '#92400E' }]}>
+                    Chưa liên kết ngân hàng
+                  </Text>
+                  <Text style={[styles.bankNumber, { color: '#B45309' }]}>
+                    Chạm vào đây để thêm tài khoản ngân hàng nhận tiền
                   </Text>
                 </View>
               </Pressable>
             )}
 
-            <Text style={[styles.inputLabel, { marginTop: Spacing.md }]}>Số tiền muốn rút (VNĐ)</Text>
-            <View style={styles.withdrawInputWrapper}>
+            <Text style={[styles.inputLabel, { marginTop: Spacing.md }]}>
+              Số tiền muốn rút (VNĐ)
+            </Text>
+            <View style={styles.amountInputWrapper}>
               <TextInput
-                style={styles.withdrawInput}
+                style={styles.amountInput}
                 keyboardType="numeric"
                 value={parseInt(withdrawAmount.replace(/\D/g, '') || '0', 10).toLocaleString('vi-VN')}
                 onChangeText={(val) => setWithdrawAmount(val.replace(/\D/g, ''))}
                 placeholder="1.000.000"
                 placeholderTextColor={Colors.neutral[400]}
               />
-              <Text style={styles.withdrawCurrency}>đ</Text>
+              <Text style={styles.amountCurrency}>đ</Text>
             </View>
 
-            <View style={styles.quickWithdrawRow}>
-              {['100000', '200000', '500000', '1000000', '2000000'].map((amt) => (
-                <Pressable
-                  key={amt}
-                  onPress={() => setWithdrawAmount(amt)}
-                  style={[
-                    styles.quickWithdrawChip,
-                    withdrawAmount === amt && { backgroundColor: '#E6F9F2', borderColor: BRAND_COLOR, borderWidth: 1 },
-                  ]}
-                >
-                  <Text
+            <View style={styles.quickAmountRow}>
+              {['100000', '200000', '500000', '1000000', '2000000'].map((amt) => {
+                const isSelected = withdrawAmount === amt;
+                return (
+                  <Pressable
+                    key={amt}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setWithdrawAmount(amt);
+                    }}
                     style={[
-                      styles.quickWithdrawText,
-                      withdrawAmount === amt && { color: BRAND_COLOR },
+                      styles.quickAmountChip,
+                      isSelected && styles.quickAmountChipActive,
                     ]}
                   >
-                    {(parseInt(amt, 10) / 1000).toLocaleString('vi-VN')}k
-                  </Text>
-                </Pressable>
-              ))}
+                    <Text
+                      style={[
+                        styles.quickAmountText,
+                        isSelected && styles.quickAmountTextActive,
+                      ]}
+                    >
+                      {formatCompactAmount(parseInt(amt, 10))}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             <Pressable
               onPress={handleWithdraw}
               disabled={isProcessing}
-              style={[styles.confirmWithdrawBtn, isProcessing && { opacity: 0.6 }]}
+              style={[styles.primaryCtaWrap, isProcessing && { opacity: 0.65 }]}
             >
-              {isProcessing ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.confirmWithdrawText}>Gửi yêu cầu rút tiền</Text>
-              )}
+              <LinearGradient
+                colors={['#009EFD', '#00C896']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.primaryCtaGradient}
+              >
+                {isProcessing ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.primaryCtaText}>Gửi yêu cầu rút tiền</Text>
+                )}
+              </LinearGradient>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* ─── Bank Account Modal (Liên kết & Chỉnh sửa ngân hàng) ─── */}
+      {/* ══════════════════════════════════════════════════ */}
+      {/* ─── MODAL: TÀI KHOẢN NGÂN HÀNG LIÊN KẾT ─── */}
+      {/* ══════════════════════════════════════════════════ */}
       <Modal
         visible={showBankModal}
         transparent
         animationType="fade"
         onRequestClose={() => setShowBankModal(false)}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Tài khoản ngân hàng liên kết</Text>
@@ -1060,11 +1408,11 @@ export default function DriverWalletScreen() {
                 onPress={() => setShowBankModal(false)}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
-            <Text style={[styles.inputLabel, { marginTop: Spacing.xs }]}>Ngân hàng thụ hưởng</Text>
+            <Text style={styles.inputLabel}>Ngân hàng thụ hưởng</Text>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -1081,42 +1429,19 @@ export default function DriverWalletScreen() {
                         Haptics.selectionAsync();
                         setSelectedBank(b);
                       }}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        paddingHorizontal: 10,
-                        paddingVertical: 6,
-                        borderRadius: 10,
-                        backgroundColor: isSelected ? '#E6F9F2' : '#F8FAFC',
-                        borderWidth: 1.5,
-                        borderColor: isSelected ? BRAND_COLOR : '#E2E8F0',
-                        gap: 6,
-                      }}
+                      style={[
+                        styles.bankSelectorChip,
+                        isSelected && styles.bankSelectorChipActive,
+                      ]}
                     >
-                      <View
-                        style={{
-                          width: 24,
-                          height: 24,
-                          borderRadius: 6,
-                          backgroundColor: '#FFFFFF',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          borderWidth: 0.5,
-                          borderColor: '#E2E8F0',
-                          padding: 2,
-                        }}
-                      >
-                        <Image
-                          source={{ uri: b.logoUrl }}
-                          style={{ width: 20, height: 20, resizeMode: 'contain' }}
-                        />
+                      <View style={styles.bankChipLogoWrap}>
+                        <Image source={{ uri: b.logoUrl }} style={styles.bankChipLogoImg} />
                       </View>
                       <Text
-                        style={{
-                          fontSize: 12,
-                          fontFamily: FontFamily.bold,
-                          color: isSelected ? BRAND_COLOR : Colors.neutral[800],
-                        }}
+                        style={[
+                          styles.bankChipText,
+                          isSelected && styles.bankChipTextActive,
+                        ]}
                       >
                         {b.shortName}
                       </Text>
@@ -1126,53 +1451,24 @@ export default function DriverWalletScreen() {
               </View>
             </ScrollView>
 
-            {/* Selected Bank Banner */}
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                backgroundColor: '#F0FDF4',
-                borderWidth: 1,
-                borderColor: '#BBF7D0',
-                borderRadius: Radius.md,
-                padding: 10,
-                marginTop: 2,
-                marginBottom: Spacing.xs,
-                gap: 10,
-              }}
-            >
-              <View
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 8,
-                  backgroundColor: '#FFFFFF',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  borderWidth: 1,
-                  borderColor: '#DCFCE7',
-                  padding: 3,
-                }}
-              >
-                <Image
-                  source={{ uri: selectedBank.logoUrl }}
-                  style={{ width: 30, height: 30, resizeMode: 'contain' }}
-                />
+            <View style={styles.selectedBankBanner}>
+              <View style={styles.bankLogoBox}>
+                <Image source={{ uri: selectedBank.logoUrl }} style={styles.bankLogoImg} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontFamily: FontFamily.bold, fontSize: 13, color: '#166534' }}>
-                  {selectedBank.name}
-                </Text>
-                <Text style={{ fontFamily: FontFamily.medium, fontSize: 11, color: '#15803D' }}>
-                  Mã BIN VietQR: {selectedBank.bin} • {selectedBank.shortName}
+                <Text style={styles.selectedBankName}>{selectedBank.name}</Text>
+                <Text style={styles.selectedBankMeta}>
+                  Mã BIN VietQR: {selectedBank.bin} · {selectedBank.shortName}
                 </Text>
               </View>
             </View>
 
-            <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>Số tài khoản ngân hàng</Text>
-            <View style={styles.withdrawInputWrapper}>
+            <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>
+              Số tài khoản ngân hàng
+            </Text>
+            <View style={styles.amountInputWrapper}>
               <TextInput
-                style={styles.withdrawInput}
+                style={styles.amountInput}
                 keyboardType="numeric"
                 value={bankAccNumber}
                 onChangeText={setBankAccNumber}
@@ -1181,10 +1477,12 @@ export default function DriverWalletScreen() {
               />
             </View>
 
-            <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>Tên chủ tài khoản (In hoa không dấu)</Text>
-            <View style={styles.withdrawInputWrapper}>
+            <Text style={[styles.inputLabel, { marginTop: Spacing.sm }]}>
+              Tên chủ tài khoản (In hoa không dấu)
+            </Text>
+            <View style={styles.amountInputWrapper}>
               <TextInput
-                style={styles.withdrawInput}
+                style={styles.amountInput}
                 autoCapitalize="characters"
                 value={bankAccHolder}
                 onChangeText={(val) => setBankAccHolder(val.toUpperCase())}
@@ -1196,27 +1494,39 @@ export default function DriverWalletScreen() {
             <Pressable
               onPress={handleSaveBankAccount}
               disabled={isSavingBank}
-              style={[styles.confirmWithdrawBtn, isSavingBank && { opacity: 0.6 }]}
+              style={[styles.primaryCtaWrap, isSavingBank && { opacity: 0.65 }]}
             >
-              {isSavingBank ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.confirmWithdrawText}>Lưu thông tin ngân hàng</Text>
-              )}
+              <LinearGradient
+                colors={['#009EFD', '#00C896']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.primaryCtaGradient}
+              >
+                {isSavingBank ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.primaryCtaText}>Lưu thông tin ngân hàng</Text>
+                )}
+              </LinearGradient>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* ─── Top-Up Input Modal ─── */}
+      {/* ══════════════════════════════════════════════════ */}
+      {/* ─── MODAL: NẠP TIỀN VÀO VÍ ĐỐI TÁC ─── */}
+      {/* ══════════════════════════════════════════════════ */}
       <Modal
         visible={showTopUpModal}
         transparent
         animationType="fade"
         onRequestClose={() => setShowTopUpModal(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Nạp tiền vào ví đối tác</Text>
               <Pressable
@@ -1224,56 +1534,63 @@ export default function DriverWalletScreen() {
                 hitSlop={8}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
             <View style={styles.topUpBannerBox}>
-              <CreditCard size={24} color="#2563EB" weight="fill" />
+              <View style={styles.topUpBannerIcon}>
+                <CreditCard size={20} color="#FFFFFF" weight="fill" />
+              </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.topUpBannerTitle}>Cổng thanh toán PayOS (VietQR)</Text>
                 <Text style={styles.topUpBannerSub}>
-                  Nạp tiền tự động 24/7, không mất phí giao dịch. Tiền vào ví tức thì.
+                  Nạp tiền tự động 24/7, 0% phí giao dịch. Tiền cộng vào ví tức thì.
                 </Text>
               </View>
             </View>
 
-            <Text style={[styles.inputLabel, { marginTop: Spacing.md }]}>Số tiền muốn nạp (VNĐ)</Text>
-            <View style={styles.withdrawInputWrapper}>
+            <Text style={[styles.inputLabel, { marginTop: Spacing.md }]}>
+              Số tiền muốn nạp (VNĐ)
+            </Text>
+            <View style={styles.amountInputWrapper}>
               <TextInput
-                style={styles.withdrawInput}
+                style={styles.amountInput}
                 keyboardType="numeric"
                 value={parseInt(topUpAmount.replace(/\D/g, '') || '0', 10).toLocaleString('vi-VN')}
                 onChangeText={(val) => setTopUpAmount(val.replace(/\D/g, ''))}
                 placeholder="200.000"
                 placeholderTextColor={Colors.neutral[400]}
               />
-              <Text style={styles.withdrawCurrency}>đ</Text>
+              <Text style={styles.amountCurrency}>đ</Text>
             </View>
 
-            <View style={styles.quickWithdrawRow}>
-              {['50000', '100000', '200000', '500000', '1000000'].map((amt) => (
-                <Pressable
-                  key={amt}
-                  onPress={() => {
-                    Haptics.selectionAsync();
-                    setTopUpAmount(amt);
-                  }}
-                  style={[
-                    styles.quickWithdrawChip,
-                    topUpAmount === amt && styles.quickTopUpChipActive,
-                  ]}
-                >
-                  <Text
+            <View style={styles.quickAmountRow}>
+              {['50000', '100000', '200000', '500000', '1000000'].map((amt) => {
+                const isSelected = topUpAmount === amt;
+                return (
+                  <Pressable
+                    key={amt}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setTopUpAmount(amt);
+                    }}
                     style={[
-                      styles.quickWithdrawText,
-                      topUpAmount === amt && styles.quickTopUpTextActive,
+                      styles.quickAmountChip,
+                      isSelected && styles.quickTopUpChipActive,
                     ]}
                   >
-                    {(parseInt(amt, 10) / 1000).toLocaleString('vi-VN')}k
-                  </Text>
-                </Pressable>
-              ))}
+                    <Text
+                      style={[
+                        styles.quickAmountText,
+                        isSelected && styles.quickTopUpTextActive,
+                      ]}
+                    >
+                      {formatCompactAmount(parseInt(amt, 10))}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             <Text style={styles.topUpMinHelp}>* Số tiền nạp tối thiểu là 10.000 đ</Text>
@@ -1281,22 +1598,31 @@ export default function DriverWalletScreen() {
             <Pressable
               onPress={handleCreateTopUp}
               disabled={isCreatingTopUp}
-              style={[styles.confirmTopUpBtn, isCreatingTopUp && { opacity: 0.6 }]}
+              style={[styles.primaryCtaWrap, isCreatingTopUp && { opacity: 0.65 }]}
             >
-              {isCreatingTopUp ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <View style={styles.btnRowCenter}>
-                  <QrCode size={18} color="#FFFFFF" weight="bold" />
-                  <Text style={styles.confirmWithdrawText}>Tạo mã thanh toán VietQR</Text>
-                </View>
-              )}
+              <LinearGradient
+                colors={['#0284C7', '#009EFD']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.primaryCtaGradient}
+              >
+                {isCreatingTopUp ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <View style={styles.btnRowCenter}>
+                    <QrCode size={18} color="#FFFFFF" weight="bold" />
+                    <Text style={styles.primaryCtaText}>Tạo mã thanh toán VietQR</Text>
+                  </View>
+                )}
+              </LinearGradient>
             </Pressable>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* ─── PayOS VietQR Payment Modal ─── */}
+      {/* ══════════════════════════════════════════════════ */}
+      {/* ─── MODAL: THANH TOÁN PAYOS VIETQR ─── */}
+      {/* ══════════════════════════════════════════════════ */}
       <Modal
         visible={showPaymentModal}
         transparent
@@ -1304,15 +1630,17 @@ export default function DriverWalletScreen() {
         onRequestClose={() => setShowPaymentModal(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, styles.paymentModalCard]}>
+          <View style={[styles.modalCard, styles.paymentModalCard]}>
             <View style={styles.modalHeader}>
               <View style={styles.payHeaderTitleBox}>
                 <View style={styles.vietqrIconBadge}>
-                  <QrCode size={18} color="#2563EB" weight="bold" />
+                  <QrCode size={18} color="#0284C7" weight="bold" />
                 </View>
                 <View>
                   <Text style={styles.modalTitle}>Thanh toán VietQR</Text>
-                  <Text style={styles.payOrderCodeText}>Đơn hàng #{paymentData?.orderCode}</Text>
+                  <Text style={styles.payOrderCodeText}>
+                    Đơn hàng #{paymentData?.orderCode}
+                  </Text>
                 </View>
               </View>
               <Pressable
@@ -1320,12 +1648,11 @@ export default function DriverWalletScreen() {
                 hitSlop={8}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 480 }}>
-              {/* QR Image Card */}
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 500 }}>
               {paymentData && (
                 <View style={styles.qrCodeContainer}>
                   <Image
@@ -1343,103 +1670,95 @@ export default function DriverWalletScreen() {
                     Mở app Ngân hàng bất kỳ để quét mã thanh toán tự động
                   </Text>
 
-                  {/* Nút lưu mã QR vào thư viện ảnh máy */}
                   <Pressable
                     onPress={handleSaveQR}
                     disabled={isSavingQR}
                     style={styles.saveQrActionBtn}
                   >
                     {isSavingQR ? (
-                      <ActivityIndicator size="small" color="#2563EB" />
+                      <ActivityIndicator size="small" color="#0284C7" />
                     ) : (
                       <View style={styles.btnRowCenter}>
-                        <DownloadSimple size={18} color="#2563EB" weight="bold" />
-                        <Text style={styles.saveQrActionText}>Lưu mã QR vào thư viện ảnh</Text>
+                        <DownloadSimple size={17} color="#0284C7" weight="bold" />
+                        <Text style={styles.saveQrActionText}>
+                          Lưu mã QR vào thư viện ảnh
+                        </Text>
                       </View>
                     )}
                   </Pressable>
                 </View>
               )}
 
-              {/* Status Polling Badge */}
               <View style={styles.pollingNoticeBox}>
-                <ActivityIndicator size="small" color="#2563EB" />
+                <ActivityIndicator size="small" color="#0284C7" />
                 <Text style={styles.pollingNoticeText}>
-                  Đang chờ bạn chuyển khoản... Hệ thống sẽ tự động cập nhật số dư ví sau 3 - 5 giây.
+                  Đang chờ xác nhận chuyển khoản... Số dư ví tự động cập nhật sau 3 – 5 giây.
                 </Text>
               </View>
 
-              {/* Account Details Box */}
               {paymentData && (
                 <View style={styles.transferDetailsBox}>
-                  {/* Account Name */}
                   <View style={styles.transferDetailRow}>
-                    <Text style={styles.detailLabel}>Chủ tài khoản:</Text>
+                    <Text style={styles.detailLabel}>Chủ tài khoản</Text>
                     <Text style={styles.detailValueBold}>{paymentData.accountName}</Text>
                   </View>
-
                   <View style={styles.dividerThin} />
 
-                  {/* Account Number */}
                   <View style={styles.transferDetailRow}>
-                    <Text style={styles.detailLabel}>Số tài khoản:</Text>
+                    <Text style={styles.detailLabel}>Số tài khoản</Text>
                     <View style={styles.copyRow}>
-                      <Text style={[styles.detailValueBold, { color: '#2563EB' }]}>
+                      <Text style={[styles.detailValueBold, { color: '#0284C7' }]}>
                         {paymentData.accountNumber}
                       </Text>
                       <Pressable
                         onPress={() => copyToClipboard(paymentData.accountNumber, 'Số tài khoản')}
                         style={styles.copyBtn}
                       >
-                        <Copy size={16} color="#2563EB" weight="bold" />
-                        <Text style={styles.copyBtnText}>Sao chép</Text>
+                        <Copy size={14} color="#0284C7" weight="bold" />
+                        <Text style={styles.copyBtnText}>Chép</Text>
                       </Pressable>
                     </View>
                   </View>
-
                   <View style={styles.dividerThin} />
 
-                  {/* Amount */}
                   <View style={styles.transferDetailRow}>
-                    <Text style={styles.detailLabel}>Số tiền:</Text>
+                    <Text style={styles.detailLabel}>Số tiền</Text>
                     <View style={styles.copyRow}>
-                      <Text style={[styles.detailValueBold, { color: '#008055' }]}>
+                      <Text style={[styles.detailValueBold, { color: '#047857' }]}>
                         {paymentData.amount.toLocaleString('vi-VN')} đ
                       </Text>
                       <Pressable
                         onPress={() => copyToClipboard(String(paymentData.amount), 'Số tiền')}
-                        style={styles.copyBtn}
+                        style={[styles.copyBtn, { backgroundColor: '#ECFDF5' }]}
                       >
-                        <Copy size={16} color="#008055" weight="bold" />
-                        <Text style={[styles.copyBtnText, { color: '#008055' }]}>Sao chép</Text>
+                        <Copy size={14} color="#047857" weight="bold" />
+                        <Text style={[styles.copyBtnText, { color: '#047857' }]}>Chép</Text>
                       </Pressable>
                     </View>
                   </View>
-
                   <View style={styles.dividerThin} />
 
-                  {/* Content / Description */}
                   <View style={styles.transferDetailRow}>
-                    <Text style={styles.detailLabel}>Nội dung:</Text>
+                    <Text style={styles.detailLabel}>Nội dung</Text>
                     <View style={styles.copyRow}>
-                      <Text style={[styles.detailValueBold, { color: '#D97706' }]}>
+                      <Text style={[styles.detailValueBold, { color: '#B45309' }]}>
                         {paymentData.description}
                       </Text>
                       <Pressable
-                        onPress={() => copyToClipboard(paymentData.description, 'Nội dung chuyển khoản')}
-                        style={styles.copyBtn}
+                        onPress={() =>
+                          copyToClipboard(paymentData.description, 'Nội dung chuyển khoản')
+                        }
+                        style={[styles.copyBtn, { backgroundColor: '#FEF3C7' }]}
                       >
-                        <Copy size={16} color="#D97706" weight="bold" />
-                        <Text style={[styles.copyBtnText, { color: '#D97706' }]}>Sao chép</Text>
+                        <Copy size={14} color="#B45309" weight="bold" />
+                        <Text style={[styles.copyBtnText, { color: '#B45309' }]}>Chép</Text>
                       </Pressable>
                     </View>
                   </View>
                 </View>
               )}
 
-              {/* Action Buttons */}
               <View style={styles.paymentActionsContainer}>
-                {/* Nút Mở app Ngân hàng / Ví điện tử */}
                 <Pressable
                   onPress={() => {
                     Haptics.selectionAsync();
@@ -1448,7 +1767,9 @@ export default function DriverWalletScreen() {
                   style={styles.openBankWalletBtn}
                 >
                   <DeviceMobile size={18} color="#FFFFFF" weight="bold" />
-                  <Text style={styles.openBankWalletText}>Mở app Ngân hàng / Ví điện tử</Text>
+                  <Text style={styles.openBankWalletText}>
+                    Mở app Ngân hàng / Ví điện tử
+                  </Text>
                 </Pressable>
 
                 {paymentData?.checkoutUrl && (
@@ -1456,7 +1777,7 @@ export default function DriverWalletScreen() {
                     onPress={handleOpenPayOSBrowser}
                     style={styles.openBrowserBtn}
                   >
-                    <ArrowSquareOut size={18} color="#2563EB" weight="bold" />
+                    <ArrowSquareOut size={18} color="#0284C7" weight="bold" />
                     <Text style={styles.openBrowserText}>Mở trang thanh toán PayOS</Text>
                   </Pressable>
                 )}
@@ -1464,13 +1785,20 @@ export default function DriverWalletScreen() {
                 <Pressable
                   onPress={handleManualCheckPayment}
                   disabled={isCheckingPayment}
-                  style={[styles.confirmPaidBtn, isCheckingPayment && { opacity: 0.6 }]}
+                  style={[styles.primaryCtaWrap, { marginTop: 0 }, isCheckingPayment && { opacity: 0.65 }]}
                 >
-                  {isCheckingPayment ? (
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                  ) : (
-                    <Text style={styles.confirmWithdrawText}>Tôi đã chuyển khoản xong</Text>
-                  )}
+                  <LinearGradient
+                    colors={['#009EFD', '#00C896']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.primaryCtaGradient}
+                  >
+                    {isCheckingPayment ? (
+                      <ActivityIndicator color="#FFFFFF" size="small" />
+                    ) : (
+                      <Text style={styles.primaryCtaText}>Tôi đã chuyển khoản xong</Text>
+                    )}
+                  </LinearGradient>
                 </Pressable>
               </View>
             </ScrollView>
@@ -1478,7 +1806,9 @@ export default function DriverWalletScreen() {
         </View>
       </Modal>
 
-      {/* ─── App Chooser Modal (Ngân hàng / Ví điện tử) ─── */}
+      {/* ══════════════════════════════════════════════════ */}
+      {/* ─── MODAL: CHỌN APP NGÂN HÀNG / VÍ ĐIỆN TỬ ─── */}
+      {/* ══════════════════════════════════════════════════ */}
       <Modal
         visible={showAppChooser}
         transparent
@@ -1486,12 +1816,12 @@ export default function DriverWalletScreen() {
         onRequestClose={() => setShowAppChooser(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, styles.appChooserCard]}>
+          <View style={[styles.modalCard, styles.appChooserCard]}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.modalTitle}>Chọn ứng dụng thanh toán</Text>
-                <Text style={styles.appChooserSub}>
-                  Hệ thống sẽ tự động điền thông tin hoặc copy nội dung
+                <Text style={styles.modalSubtitle}>
+                  Tự động điền thông tin hoặc sao chép nội dung chuyển khoản
                 </Text>
               </View>
               <Pressable
@@ -1499,7 +1829,7 @@ export default function DriverWalletScreen() {
                 hitSlop={8}
                 style={styles.modalCloseBtn}
               >
-                <X size={20} color={Colors.neutral[600]} />
+                <X size={19} color={Colors.neutral[600]} weight="bold" />
               </Pressable>
             </View>
 
@@ -1512,7 +1842,10 @@ export default function DriverWalletScreen() {
                 <Pressable
                   key={app.id}
                   onPress={() => handleOpenBankOrWalletApp(app)}
-                  style={styles.appItemPressable}
+                  style={({ pressed }) => [
+                    styles.appItemPressable,
+                    pressed && { backgroundColor: '#F1F5F9' },
+                  ]}
                 >
                   <View style={styles.appIconContainer}>
                     <Image
@@ -1529,14 +1862,14 @@ export default function DriverWalletScreen() {
                           style={[
                             styles.appBadgePill,
                             app.type === 'bank'
-                              ? { backgroundColor: '#E6F9F2' }
+                              ? { backgroundColor: '#ECFDF5' }
                               : { backgroundColor: '#FDF2F8' },
                           ]}
                         >
                           <Text
                             style={[
                               styles.appBadgeText,
-                              app.type === 'bank' ? { color: '#008055' } : { color: '#A50064' },
+                              app.type === 'bank' ? { color: '#047857' } : { color: '#A50064' },
                             ]}
                           >
                             {app.badge}
@@ -1550,7 +1883,7 @@ export default function DriverWalletScreen() {
                         : 'Mở ví và tự động dán nội dung'}
                     </Text>
                   </View>
-                  <ArrowUpRight size={16} color={Colors.neutral[400]} />
+                  <ArrowUpRight size={16} color={Colors.neutral[400]} weight="bold" />
                 </Pressable>
               ))}
             </ScrollView>
@@ -1564,63 +1897,146 @@ export default function DriverWalletScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F8FAF9',
+    backgroundColor: SCREEN_BG,
   },
   center: {
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
   },
-  headerGradient: {
-    paddingHorizontal: Spacing.xl,
-    paddingBottom: Spacing.base,
+  loadingText: {
+    fontFamily: FontFamily.medium,
+    fontSize: FontSize.bodySm,
+    color: '#64748B',
+  },
+
+  // ── Header Gradient bo góc đồng bộ SmartRide ──
+  heroHeader: {
+    paddingHorizontal: Spacing.base,
+    paddingBottom: 60,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+    overflow: 'hidden',
+    shadowColor: '#0077B6',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    elevation: 6,
+  },
+  headerOrbLarge: {
+    position: 'absolute',
+    width: 190,
+    height: 190,
+    borderRadius: 95,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    top: -66,
+    right: -46,
+  },
+  headerOrbSmall: {
+    position: 'absolute',
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    bottom: -32,
+    left: -22,
   },
   headerContent: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
   },
   headerTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize['2xl'],
-    color: Colors.neutral[900],
+    fontSize: 22,
+    color: '#FFFFFF',
     letterSpacing: -0.3,
   },
   headerSubtitle: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[600],
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: 'rgba(255, 255, 255, 0.9)',
     marginTop: 2,
   },
-  badgeWrapper: {
+  headerRightGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  verifiedGlassPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: Colors.primary[50],
-    paddingHorizontal: Spacing.sm,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: Radius.full,
-    borderWidth: 1,
-    borderColor: Colors.primary[100],
   },
-  badgeText: {
+  verifiedGlassText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.primary[700],
+    fontSize: 11.5,
+    color: '#FFFFFF',
+  },
+  headerCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // ── Nội dung cuộn gối lên Header ──
+  scrollOverlap: {
+    flex: 1,
+    marginTop: -44,
   },
   scrollContent: {
-    paddingHorizontal: Spacing.xl,
-    paddingTop: Spacing.md,
-    gap: Spacing.base,
+    paddingHorizontal: Spacing.base,
+    gap: 14,
   },
-  cardGradient: {
-    borderRadius: Radius.lg, // 16px natural radius
-    padding: Spacing.lg,
-    ...Shadows.md,
+
+  // ── 1. Thẻ SmartRide Partner Pay Card ──
+  partnerCard: {
+    borderRadius: 24,
+    padding: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    shadowColor: '#064E3B',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.24,
+    shadowRadius: 18,
+    elevation: 8,
   },
-  cardTop: {
+  cardOrbTopRight: {
+    position: 'absolute',
+    width: 170,
+    height: 170,
+    borderRadius: 85,
+    backgroundColor: 'rgba(42, 245, 152, 0.14)',
+    top: -64,
+    right: -40,
+  },
+  cardOrbBottomLeft: {
+    position: 'absolute',
+    width: 130,
+    height: 130,
+    borderRadius: 65,
+    backgroundColor: 'rgba(0, 158, 253, 0.14)',
+    bottom: -54,
+    left: -36,
+  },
+  cardTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 16,
   },
   cardBrandRow: {
     flexDirection: 'row',
@@ -1628,687 +2044,1017 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cardChipIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   cardBrandName: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
+    fontSize: 15,
     color: '#FFFFFF',
-    letterSpacing: 0.5,
+    letterSpacing: 0.2,
+  },
+  cardTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
   },
   cardStatusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(0, 179, 125, 0.2)',
-    paddingHorizontal: Spacing.sm,
+    gap: 5,
+    backgroundColor: 'rgba(16, 185, 129, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.3)',
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: Radius.full,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 179, 125, 0.4)',
   },
   statusDotLive: {
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#00B37D',
+    backgroundColor: '#34D399',
   },
   cardStatusText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 10,
-    color: '#00B37D',
+    fontFamily: FontFamily.bold,
+    fontSize: 11,
+    color: '#A7F3D0',
   },
-  cardBalanceContainer: {
-    marginTop: Spacing.lg,
-    marginBottom: Spacing.lg,
+  eyeToggleBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardBalanceBlock: {
+    marginBottom: 14,
   },
   balanceLabel: {
     fontFamily: FontFamily.semiBold,
     fontSize: 11,
-    color: 'rgba(255, 255, 255, 0.6)',
-    letterSpacing: 1,
+    color: 'rgba(226, 232, 240, 0.78)',
+    letterSpacing: 0.8,
   },
   balanceAmount: {
     fontFamily: FontFamily.bold,
-    fontSize: 32,
+    fontSize: 31,
     color: '#FFFFFF',
-    marginTop: 4,
-    letterSpacing: -0.5,
+    letterSpacing: -0.6,
+    marginTop: 3,
   },
-  currencySymbol: {
-    fontSize: 20,
-    color: '#00B37D',
-  },
-  cardFooter: {
+  cardMetricsRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: Spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(255, 255, 255, 0.1)',
+    gap: 10,
+    marginBottom: 12,
   },
-  cardFooterLabel: {
-    fontFamily: FontFamily.medium,
-    fontSize: 9,
-    color: 'rgba(255, 255, 255, 0.5)',
-    letterSpacing: 0.5,
-  },
-  cardFooterValue: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: '#FFFFFF',
-    marginTop: 2,
-  },
-  quickActionsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.card, // 12px vuông vức
-    padding: Spacing.base,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    ...Shadows.subtle,
-  },
-  actionBtn: {
-    alignItems: 'center',
-    gap: 6,
+  cardMetricGlass: {
     flex: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: 14,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    gap: 2,
   },
-  actionIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: Radius.chip, // 8px vuông vức thay vì tròn
+  cardMetricLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: 'rgba(226, 232, 240, 0.8)',
+  },
+  cardMetricValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+    color: '#FFFFFF',
+  },
+  linkedBankStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(0, 0, 0, 0.22)',
+    borderRadius: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  linkedBankStripText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#E2E8F0',
+  },
+
+  // ── 2. 4 Thẻ Thao tác nhanh đa sắc ──
+  quickActionsGrid: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  actionTile: {
+    flex: 1,
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingVertical: 13,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 7,
+    elevation: 2,
+  },
+  actionTilePressed: {
+    opacity: 0.86,
+    transform: [{ scale: 0.96 }],
+  },
+  actionTileEmerald: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  actionTileSky: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  actionTileViolet: {
+    backgroundColor: '#F5F3FF',
+    borderColor: '#DDD6FE',
+  },
+  actionTileAmber: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  actionIconCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  actionBtnLabel: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[800],
+  actionTileLabel: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
   },
+
+  // ── 3. Hai thẻ KPI Dòng tiền đa sắc ──
+  cashflowRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  cashflowCard: {
+    flex: 1,
+    borderRadius: 18,
+    padding: 13,
+    gap: 7,
+    overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.12,
+    shadowRadius: 9,
+    elevation: 3,
+  },
+  cashflowOrb: {
+    position: 'absolute',
+    width: 74,
+    height: 74,
+    borderRadius: 37,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    right: -18,
+    top: -18,
+  },
+  cashflowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  cashflowIconGlass: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cashflowLabel: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: 'rgba(255, 255, 255, 0.92)',
+  },
+  cashflowValue: {
+    fontFamily: FontFamily.bold,
+    fontSize: 16.5,
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
+  },
+
+  // ── 4. Biểu đồ Doanh thu tuần này ──
   chartCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.card, // 12px
-    padding: Spacing.base,
+    borderRadius: 22,
+    padding: 16,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    ...Shadows.subtle,
+    borderColor: '#E5EEF0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    elevation: 2,
   },
   chartHeader: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: Spacing.base,
+    gap: 10,
+    marginBottom: 16,
+  },
+  chartTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  sectionIconTile: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   chartTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.base,
-    color: Colors.neutral[900],
+    fontSize: 15.5,
+    color: '#0F172A',
   },
   chartSubtitle: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#64748B',
     marginTop: 2,
+  },
+  chartSubtitleHighlight: {
+    fontFamily: FontFamily.bold,
+    color: '#047857',
+  },
+  growthPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  growthPillText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#047857',
   },
   barsContainer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-between',
-    height: 130,
-    paddingTop: 16,
-    paddingHorizontal: 4,
+    height: 164,
+    paddingTop: 32,
   },
   barCol: {
-    alignItems: 'center',
-    gap: 8,
     flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 8,
   },
   barWrapper: {
-    height: 110,
-    justifyContent: 'flex-end',
-    width: 24,
     alignItems: 'center',
+    justifyContent: 'flex-end',
+    width: '100%',
     position: 'relative',
   },
-  barTooltip: {
+  barTooltipWrap: {
     position: 'absolute',
-    top: -18,
-    backgroundColor: '#0F172A',
-    borderRadius: 4,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
+    bottom: '100%',
+    marginBottom: 5,
+    alignItems: 'center',
     zIndex: 10,
   },
+  barTooltip: {
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 7,
+    paddingVertical: 3.5,
+    borderRadius: 7,
+    minWidth: 44,
+    alignItems: 'center',
+  },
   barTooltipText: {
-    color: '#FFFFFF',
-    fontSize: 9,
     fontFamily: FontFamily.bold,
+    fontSize: 10.5,
+    color: '#FFFFFF',
+  },
+  barTooltipArrow: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 4,
+    borderRightWidth: 4,
+    borderTopWidth: 4,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderTopColor: '#0F172A',
   },
   barFill: {
-    width: 14,
-    borderRadius: 4, // Vuông vức, không bo tròn tút đỉnh
+    width: 22,
+    borderRadius: 10,
   },
-  barFillActive: {
-    backgroundColor: BRAND_COLOR,
+  barFillSelectedShadow: {
+    shadowColor: '#009EFD',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.28,
+    shadowRadius: 6,
+    elevation: 3,
   },
-  barFillSelected: {
-    backgroundColor: '#059669',
+  barFillPeakIdle: {
+    backgroundColor: '#A7F3D0',
   },
   barFillInactive: {
     backgroundColor: '#E2E8F0',
   },
+  barDayPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: Radius.full,
+  },
+  barDayPillActive: {
+    backgroundColor: '#ECFDF5',
+  },
   barLabel: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: Colors.neutral[500],
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
+    color: '#64748B',
   },
   barLabelActive: {
     fontFamily: FontFamily.bold,
-    color: BRAND_COLOR,
+    color: '#047857',
   },
+
+  // ── 5. Quy định ký quỹ đối tác ──
   policyCard: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: Spacing.md,
-    backgroundColor: '#F0FDF4',
-    borderRadius: Radius.card, // 12px
-    padding: Spacing.md,
+    alignItems: 'center',
+    gap: 11,
+    backgroundColor: '#F0FDFA',
     borderWidth: 1,
-    borderColor: '#B3EDDA',
+    borderColor: '#99F6E4',
+    borderRadius: 18,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+  },
+  policyIconTile: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: '#0D9488',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   policyTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.primary[900],
-    marginBottom: 2,
+    fontSize: 13,
+    color: '#115E59',
   },
   policyText: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.primary[800],
-    lineHeight: 16,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#0F766E',
+    lineHeight: 17,
   },
+
+  // ── 6. Lịch sử biến động số dư ──
   historyCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    padding: Spacing.base,
+    borderRadius: 22,
+    padding: 15,
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    ...Shadows.sm,
+    borderColor: '#E5EEF0',
+    gap: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
+    elevation: 2,
   },
   historyHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: Spacing.md,
+  },
+  historyTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
   },
   historyTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.base,
-    color: Colors.neutral[900],
+    fontSize: 15.5,
+    color: '#0F172A',
   },
-  historySub: {
+  historyCountText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: '#64748B',
+  },
+  filterPillsRow: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 12,
+    padding: 3,
+    gap: 4,
+  },
+  filterPill: {
+    flex: 1,
+    paddingVertical: 6.5,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  filterPillActive: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 1,
+  },
+  filterPillText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: '#64748B',
+  },
+  filterPillTextActive: {
+    fontFamily: FontFamily.bold,
+    color: '#047857',
+  },
+  txEmptyBox: {
+    alignItems: 'center',
+    paddingVertical: 24,
+    gap: 8,
+  },
+  txEmptyText: {
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
+    fontSize: 12.5,
+    color: '#64748B',
   },
   transactionsList: {
-    gap: Spacing.sm,
+    gap: 2,
   },
   txRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
-    paddingVertical: 6,
+    gap: 11,
+    paddingVertical: 10,
   },
   txIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   txInfo: {
     flex: 1,
+    gap: 4,
   },
   txTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[900],
+    fontSize: 13.5,
+    color: '#0F172A',
+  },
+  txMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  txTypePill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  txTypeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
   },
   txTime: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: 2,
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#64748B',
+    flexShrink: 1,
   },
   txAmount: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-  },
-  txAmountPositive: {
-    color: BRAND_COLOR,
-  },
-  txAmountNegative: {
-    color: Colors.neutral[800],
+    fontSize: 14,
+    flexShrink: 0,
   },
   txDivider: {
     height: 1,
-    backgroundColor: Colors.neutral[100],
-    marginVertical: 4,
+    backgroundColor: '#F1F5F9',
   },
+
+  // ══════════════════════════════════════════════════
+  // ── MODALS ──
+  // ══════════════════════════════════════════════════
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.52)',
     justifyContent: 'center',
-    padding: Spacing.xl,
+    paddingHorizontal: Spacing.base,
   },
   modalCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    padding: Spacing.lg,
-    ...Shadows.lg,
+    borderRadius: 24,
+    padding: 18,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 10,
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: Spacing.md,
+    marginBottom: 14,
+    gap: 8,
   },
   modalTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.lg,
-    color: Colors.neutral[900],
+    fontSize: 17.5,
+    color: '#0F172A',
+  },
+  modalSubtitle: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 2,
   },
   modalCloseBtn: {
-    padding: 4,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   bankPreviewBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
-    backgroundColor: Colors.neutral[50],
-    padding: Spacing.md,
-    borderRadius: Radius.md,
+    gap: 10,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 11,
+  },
+  bankLogoBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 3,
+  },
+  bankLogoImg: {
+    width: 30,
+    height: 30,
+    resizeMode: 'contain',
   },
   bankName: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontSize: 13.5,
+    color: '#0F172A',
   },
   bankNumber: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-    marginTop: 2,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  changeBankPill: {
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.full,
+  },
+  changeBankText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12,
+    color: '#047857',
   },
   inputLabel: {
     fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
+    fontSize: 12.5,
+    color: '#334155',
+    marginBottom: 6,
   },
-  withdrawInputWrapper: {
+  amountInputWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Colors.neutral[50],
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    borderRadius: Radius.md,
-    paddingHorizontal: Spacing.md,
     height: 48,
-    marginTop: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 14,
   },
-  withdrawInput: {
+  amountInput: {
     flex: 1,
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.lg,
-    color: Colors.neutral[900],
+    fontSize: 16,
+    color: '#0F172A',
   },
-  withdrawCurrency: {
+  amountCurrency: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[600],
+    fontSize: 15,
+    color: '#64748B',
+    marginLeft: 6,
   },
-  quickWithdrawRow: {
+  quickAmountRow: {
     flexDirection: 'row',
-    gap: Spacing.sm,
-    marginTop: Spacing.sm,
+    gap: 6,
+    marginTop: 10,
   },
-  quickWithdrawChip: {
+  quickAmountChip: {
     flex: 1,
     paddingVertical: 8,
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    backgroundColor: Colors.neutral[100],
-  },
-  quickWithdrawText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
-  },
-  confirmWithdrawBtn: {
-    backgroundColor: BRAND_COLOR,
-    height: 48,
-    borderRadius: Radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: Spacing.lg,
-  },
-  confirmWithdrawText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: '#FFFFFF',
-  },
-  modalContent: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: Radius.lg,
-    padding: Spacing.lg,
-    ...Shadows.lg,
-  },
-  topUpBannerBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    backgroundColor: '#EFF6FF',
-    padding: Spacing.md,
-    borderRadius: Radius.md,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
     borderWidth: 1,
-    borderColor: '#BFDBFE',
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
   },
-  topUpBannerTitle: {
+  quickAmountChipActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#10B981',
+  },
+  quickAmountText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: '#1E40AF',
+    fontSize: 11.5,
+    color: '#475569',
   },
-  topUpBannerSub: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: '#3B82F6',
-    marginTop: 2,
-    lineHeight: 16,
+  quickAmountTextActive: {
+    color: '#047857',
   },
   quickTopUpChipActive: {
-    backgroundColor: Colors.primary[100],
-    borderWidth: 1,
-    borderColor: BRAND_COLOR,
+    backgroundColor: '#E0F2FE',
+    borderColor: '#0284C7',
   },
   quickTopUpTextActive: {
-    color: BRAND_COLOR,
+    color: '#0369A1',
   },
   topUpMinHelp: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: Spacing.xs,
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 8,
   },
-  confirmTopUpBtn: {
-    backgroundColor: '#2563EB',
+  primaryCtaWrap: {
+    marginTop: 16,
+    borderRadius: 14,
+    overflow: 'hidden',
+  },
+  primaryCtaGradient: {
     height: 48,
-    borderRadius: Radius.md,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: Spacing.lg,
+  },
+  primaryCtaText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14.5,
+    color: '#FFFFFF',
   },
   btnRowCenter: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
+    gap: 7,
+  },
+
+  // Bank Selector
+  bankSelectorChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 11,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1.5,
+    borderColor: '#E2E8F0',
+    gap: 6,
+  },
+  bankSelectorChipActive: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#10B981',
+  },
+  bankChipLogoWrap: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 0.5,
+    borderColor: '#E2E8F0',
+    padding: 2,
+  },
+  bankChipLogoImg: {
+    width: 20,
+    height: 20,
+    resizeMode: 'contain',
+  },
+  bankChipText: {
+    fontSize: 12,
+    fontFamily: FontFamily.bold,
+    color: '#334155',
+  },
+  bankChipTextActive: {
+    color: '#047857',
+  },
+  selectedBankBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 14,
+    padding: 10,
+    marginTop: 2,
+    marginBottom: 4,
+    gap: 10,
+  },
+  selectedBankName: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#065F46',
+  },
+  selectedBankMeta: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#047857',
+    marginTop: 1,
+  },
+
+  // Top-up & PayOS VietQR Modal
+  topUpBannerBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 14,
+    padding: 12,
+  },
+  topUpBannerIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: '#0284C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topUpBannerTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#0C4A6E',
+  },
+  topUpBannerSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#0369A1',
+    marginTop: 2,
+    lineHeight: 16,
   },
   paymentModalCard: {
     maxHeight: '90%',
-    paddingBottom: Spacing.md,
   },
   payHeaderTitleBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.sm,
+    gap: 10,
   },
   vietqrIconBadge: {
     width: 36,
     height: 36,
-    borderRadius: Radius.sm,
-    backgroundColor: '#EFF6FF',
+    borderRadius: 11,
+    backgroundColor: '#E0F2FE',
     alignItems: 'center',
     justifyContent: 'center',
   },
   payOrderCodeText: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
-    marginTop: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    color: '#64748B',
   },
   qrCodeContainer: {
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: Spacing.md,
-    borderRadius: Radius.md,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    marginTop: Spacing.xs,
+    borderColor: '#E2E8F0',
+    borderRadius: 18,
+    padding: 14,
+    gap: 10,
+    marginBottom: 12,
   },
   qrImage: {
-    width: 220,
-    height: 220,
-    borderRadius: Radius.sm,
+    width: 210,
+    height: 210,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
   },
   qrScanHint: {
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-    marginTop: Spacing.xs,
+    fontSize: 12,
+    color: '#475569',
     textAlign: 'center',
+  },
+  saveQrActionBtn: {
+    backgroundColor: '#E0F2FE',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: Radius.full,
+  },
+  saveQrActionText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#0369A1',
   },
   pollingNoticeBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.sm,
-    backgroundColor: '#EFF6FF',
-    padding: Spacing.sm,
-    borderRadius: Radius.sm,
-    marginTop: Spacing.sm,
+    gap: 10,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 13,
+    padding: 11,
+    marginBottom: 12,
   },
   pollingNoticeText: {
     flex: 1,
     fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: '#1E40AF',
-    lineHeight: 15,
+    fontSize: 12,
+    color: '#0369A1',
+    lineHeight: 17,
   },
   transferDetailsBox: {
-    backgroundColor: Colors.neutral[50],
-    borderRadius: Radius.md,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    padding: Spacing.md,
-    marginTop: Spacing.sm,
+    borderColor: '#E2E8F0',
+    borderRadius: 16,
+    padding: 12,
+    marginBottom: 14,
+    gap: 8,
   },
   transferDetailRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 4,
+    gap: 8,
   },
   detailLabel: {
     fontFamily: FontFamily.medium,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
+    fontSize: 12,
+    color: '#64748B',
   },
   detailValueBold: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontSize: 13,
+    color: '#0F172A',
+  },
+  dividerThin: {
+    height: 1,
+    backgroundColor: '#E2E8F0',
   },
   copyRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 1,
   },
   copyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#E0F2FE',
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: Radius.xs,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderRadius: 8,
   },
   copyBtnText: {
     fontFamily: FontFamily.bold,
     fontSize: 11,
-    color: '#2563EB',
-  },
-  dividerThin: {
-    height: 1,
-    backgroundColor: Colors.neutral[200],
-    marginVertical: 6,
+    color: '#0284C7',
   },
   paymentActionsContainer: {
-    marginTop: Spacing.md,
-    gap: Spacing.sm,
-  },
-  openBrowserBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: '#EFF6FF',
-    borderWidth: 1,
-    borderColor: '#93C5FD',
-    height: 44,
-    borderRadius: Radius.md,
-  },
-  openBrowserText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: '#2563EB',
-  },
-  confirmPaidBtn: {
-    backgroundColor: BRAND_COLOR,
-    height: 46,
-    borderRadius: Radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
+    gap: 9,
+    paddingBottom: 6,
   },
   openBankWalletBtn: {
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: '#0F172A',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: '#008055',
-    height: 46,
-    borderRadius: Radius.md,
-    ...Shadows.sm,
   },
   openBankWalletText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
+    fontSize: 14,
     color: '#FFFFFF',
   },
+  openBrowserBtn: {
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  openBrowserText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+    color: '#0284C7',
+  },
+
+  // App Chooser Modal
   appChooserCard: {
     maxHeight: '85%',
-    paddingBottom: Spacing.md,
-  },
-  appChooserSub: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[500],
-    marginTop: 2,
   },
   appGridContainer: {
-    gap: Spacing.sm,
-    paddingTop: Spacing.xs,
+    gap: 8,
+    paddingBottom: 8,
   },
   appItemPressable: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
-    padding: Spacing.sm,
-    borderRadius: Radius.md,
-    backgroundColor: Colors.neutral[50],
+    gap: 11,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 10,
   },
   appIconContainer: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
+    width: 40,
+    height: 40,
+    borderRadius: 11,
     overflow: 'hidden',
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Shadows.xs,
+    borderColor: '#E2E8F0',
   },
   appRealIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 10,
-  },
-  saveQrActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#EFF6FF',
-    borderWidth: 1,
-    borderColor: '#93C5FD',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: Radius.md,
-    marginTop: Spacing.sm,
     width: '100%',
-  },
-  saveQrActionText: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: '#2563EB',
-  },
-  appIconBadge: {
-    width: 42,
-    height: 42,
-    borderRadius: Radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  appIconInitial: {
-    fontFamily: FontFamily.bold,
-    fontSize: 13,
-    color: '#FFFFFF',
+    height: '100%',
   },
   appNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   appNameText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.sm,
-    color: Colors.neutral[900],
+    fontSize: 13.5,
+    color: '#0F172A',
   },
   appBadgePill: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: Radius.full,
   },
   appBadgeText: {
-    fontFamily: FontFamily.semiBold,
+    fontFamily: FontFamily.bold,
     fontSize: 10,
   },
   appTypeHint: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#64748B',
     marginTop: 2,
   },
 });
