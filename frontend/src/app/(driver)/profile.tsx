@@ -5,7 +5,6 @@
  * - Header Gradient Cyan -> Emerald bo góc tích hợp Avatar + nút đổi ảnh, tên gọn,
  *   nhãn Đối tác VIP, SĐT & Email xác minh cùng 2 nút tiện ích mờ kính (Sửa & Làm mới)
  * - 3 thẻ KPI Gradient đa sắc nổi gối lên đường cong Header (Đánh giá sao, Lượt đánh giá, Hoàn thành)
- * - Thẻ chuyển nhanh sang Chế độ Hành khách nổi bật (Teal -> Ocean Gradient)
  * - Bộ 2 thẻ màu Cài đặt & Bảo mật song song (Chỉnh sửa hồ sơ & Đổi mật khẩu)
  * - Thẻ Phương tiện đã đăng ký có dải đầu màu theo trạng thái kiểm duyệt, biển số đóng khung & chip thông số
  * - Danh sách Hồ sơ & Giấy tờ lái xe động 100% từ PostgreSQL kèm modal xem ảnh mặt trước/sau
@@ -41,7 +40,6 @@ import {
   ShieldCheck,
   Star,
   FileText,
-  ArrowsLeftRight,
   Headset,
   SignOut,
   CaretRight,
@@ -560,24 +558,6 @@ export default function DriverProfileScreen() {
     );
   };
 
-  const handleSwitchToPassenger = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    Alert.alert(
-      'Chuyển sang chế độ Hành khách',
-      'Bạn có muốn chuyển sang giao diện đặt xe & tìm chuyến cho Hành khách không?',
-      [
-        { text: 'Hủy', style: 'cancel' },
-        {
-          text: 'Chuyển đổi',
-          style: 'default',
-          onPress: () => {
-            router.replace('/(passenger)/(home)' as any);
-          },
-        },
-      ],
-    );
-  };
-
   const handleCallSupport = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     Linking.openURL('tel:19006868').catch(() => {
@@ -857,40 +837,8 @@ export default function DriverProfileScreen() {
           </LinearGradient>
         </Animated.View>
 
-        {/* ─── 2. Nút chuyển nhanh sang Chế độ Hành khách (Gradient Teal -> Ocean) ─── */}
-        <Animated.View entering={FadeInDown.duration(340).delay(50)}>
-          <Pressable
-            onPress={handleSwitchToPassenger}
-            style={({ pressed }) => [
-              styles.switchModeWrap,
-              pressed && { opacity: 0.92, transform: [{ scale: 0.985 }] },
-            ]}
-          >
-            <LinearGradient
-              colors={['#0F766E', '#0D9488', '#0284C7']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.switchModeGradient}
-            >
-              <View style={styles.switchOrb} pointerEvents="none" />
-              <View style={styles.switchIconGlass}>
-                <ArrowsLeftRight size={20} color="#FFFFFF" weight="bold" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.switchModeTitle}>Chế độ Hành khách</Text>
-                <Text style={styles.switchModeSub} numberOfLines={1}>
-                  Chuyển sang giao diện tìm & đặt vé xe SmartRide
-                </Text>
-              </View>
-              <View style={styles.switchArrowGlass}>
-                <CaretRight size={16} color="#FFFFFF" weight="bold" />
-              </View>
-            </LinearGradient>
-          </Pressable>
-        </Animated.View>
-
-        {/* ─── 3. Thao tác nhanh tài khoản (2 thẻ màu riêng biệt song song) ─── */}
-        <Animated.View entering={FadeInDown.duration(360).delay(90)} style={styles.quickActionGrid}>
+        {/* ─── 2. Thao tác nhanh tài khoản (2 thẻ màu riêng biệt song song) ─── */}
+        <Animated.View entering={FadeInDown.duration(360).delay(50)} style={styles.quickActionGrid}>
           <Pressable
             onPress={handleOpenEditProfile}
             style={({ pressed }) => [
@@ -2159,63 +2107,7 @@ const styles = StyleSheet.create({
     color: 'rgba(255, 255, 255, 0.92)',
   },
 
-  // ── 2. Chế độ Hành khách (Gradient Teal -> Ocean) ──
-  switchModeWrap: {
-    borderRadius: 20,
-    overflow: 'hidden',
-    shadowColor: '#0F766E',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
-    elevation: 4,
-  },
-  switchModeGradient: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    overflow: 'hidden',
-  },
-  switchOrb: {
-    position: 'absolute',
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-    right: -24,
-    top: -36,
-  },
-  switchIconGlass: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  switchModeTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: 15,
-    color: '#FFFFFF',
-  },
-  switchModeSub: {
-    fontFamily: FontFamily.medium,
-    fontSize: 12,
-    color: 'rgba(255, 255, 255, 0.9)',
-    marginTop: 2,
-  },
-  switchArrowGlass: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: 'rgba(255, 255, 255, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  // ── 3. Hai thẻ Thao tác nhanh đa sắc ──
+  // ── 2. Hai thẻ Thao tác nhanh đa sắc ──
   quickActionGrid: {
     flexDirection: 'row',
     gap: 10,

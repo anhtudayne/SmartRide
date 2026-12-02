@@ -1145,179 +1145,171 @@ export default function PassengerTripsScreen() {
       )}
 
       {/* ─── Modal xác nhận Huỷ vé kèm chính sách hoàn tiền (Trước 24h: 100%, Trong 24h: 0%) ─── */}
+      {/* ─── Modal Huỷ vé (Bottom Sheet gọn gàng) ─── */}
       <Modal
         visible={Boolean(cancelTarget)}
         transparent
-        animationType="fade"
+        animationType="slide"
         onRequestClose={() => !isCancelling && setCancelTarget(null)}
       >
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
+          style={styles.cancelSheetOverlay}
         >
-          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ alignItems: 'center', width: '100%' }}
-              style={{ width: '100%' }}
-            >
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => !isCancelling && setCancelTarget(null)}
+          />
+
+          <View
+            style={[
+              styles.cancelSheetCard,
+              { paddingBottom: Math.max(insets.bottom, 16) },
+            ]}
+          >
+            <View style={styles.cancelSheetHandle} />
+
+            {/* ── Header gọn 1 dòng ── */}
+            <View style={styles.cancelHeaderRow}>
               <View
                 style={[
-                  styles.modalWarnCircle,
-                  refundPreview?.percent === 0 && {
-                    backgroundColor: '#FEE2E2',
-                  },
+                  styles.cancelHeaderIcon,
+                  refundPreview?.percent === 0
+                    ? { backgroundColor: '#FEE2E2' }
+                    : { backgroundColor: '#D1FAE5' },
                 ]}
               >
-                <WarningCircle
-                  size={40}
-                  color={refundPreview?.percent === 0 ? '#DC2626' : '#D97706'}
-                  weight="fill"
-                />
+                {refundPreview?.percent === 0 ? (
+                  <WarningCircle size={20} color="#DC2626" weight="fill" />
+                ) : (
+                  <CheckCircle size={20} color="#059669" weight="fill" />
+                )}
               </View>
 
-              <Text style={styles.modalTitle}>Xác nhận huỷ đặt chỗ</Text>
-              <Text style={styles.modalSubtitle}>
-                Mã vé: #SR-
-                {cancelTarget ? String(cancelTarget.id).padStart(4, '0') : ''}
-              </Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cancelSheetTitle} numberOfLines={1}>
+                  Huỷ vé #SR-
+                  {cancelTarget ? String(cancelTarget.id).padStart(4, '0') : ''}
+                </Text>
+                {refundPreview && (
+                  <Text style={styles.cancelSheetSub} numberOfLines={1}>
+                    {refundPreview.hoursLeft !== undefined
+                      ? `Còn ${refundPreview.hoursLeft} tiếng trước giờ khởi hành`
+                      : refundPreview.ruleLabel}
+                  </Text>
+                )}
+              </View>
 
+              <Pressable
+                onPress={() => !isCancelling && setCancelTarget(null)}
+                hitSlop={8}
+                style={styles.cancelCloseBtn}
+              >
+                <X size={17} color="#64748B" weight="bold" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+              style={{ width: '100%' }}
+              contentContainerStyle={styles.cancelSheetScroll}
+            >
+              {/* ── Khối tóm tắt hoàn tiền tinh gọn ── */}
               {refundPreview && (
                 <View
                   style={[
-                    styles.refundPolicyBox,
+                    styles.refundCompactCard,
                     refundPreview.percent === 0
-                      ? { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }
-                      : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                      ? styles.refundCompactCardZero
+                      : styles.refundCompactCardFull,
                   ]}
                 >
-                  <View style={styles.refundPolicyHeader}>
-                    {refundPreview.percent > 0 ? (
-                      <CheckCircle size={18} color="#008055" weight="fill" />
-                    ) : (
-                      <WarningCircle size={18} color="#DC2626" weight="fill" />
-                    )}
-                    <Text
+                  <View style={styles.refundCompactTop}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text
+                        style={[
+                          styles.refundCompactTitle,
+                          refundPreview.percent === 0
+                            ? { color: '#991B1B' }
+                            : { color: '#065F46' },
+                        ]}
+                      >
+                        {refundPreview.percent > 0
+                          ? 'Hoàn tiền 100%'
+                          : 'Không áp dụng hoàn tiền'}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.refundCompactHint,
+                          refundPreview.percent === 0
+                            ? { color: '#B91C1C' }
+                            : { color: '#047857' },
+                        ]}
+                      >
+                        {refundPreview.percent > 0
+                          ? 'Huỷ trước giờ khởi hành từ 24 tiếng'
+                          : 'Huỷ trong vòng dưới 24 tiếng trước giờ đi'}
+                      </Text>
+                    </View>
+
+                    <View
                       style={[
-                        styles.refundPolicyTitle,
+                        styles.refundAmountBadge,
                         refundPreview.percent === 0
-                          ? { color: '#991B1B' }
-                          : { color: '#065F46' },
+                          ? { backgroundColor: '#FEE2E2' }
+                          : { backgroundColor: '#D1FAE5' },
                       ]}
                     >
-                      {refundPreview.percent > 0
-                        ? 'Chính sách hoàn tiền (≥ 24 tiếng)'
-                        : 'Không áp dụng hoàn tiền (< 24 tiếng)'}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.refundAmountBadgeText,
+                          refundPreview.percent === 0
+                            ? { color: '#DC2626' }
+                            : { color: '#047857' },
+                        ]}
+                      >
+                        {refundPreview.amount.toLocaleString('vi-VN')} đ
+                      </Text>
+                    </View>
                   </View>
 
                   <View
-                    style={{
-                      backgroundColor:
-                        refundPreview.percent === 0 ? '#FEE2E2' : '#D1FAE5',
-                      padding: 10,
-                      borderRadius: 10,
-                      marginVertical: 6,
-                      gap: 4,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontFamily: FontFamily.bold,
-                        color:
-                          refundPreview.percent === 0 ? '#991B1B' : '#065F46',
-                      }}
-                    >
-                      Quy định hoàn tiền SmartRide:
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 11.5,
-                        color:
-                          refundPreview.percent === 0 ? '#B91C1C' : '#047857',
-                        lineHeight: 16,
-                      }}
-                    >
-                      • Huỷ trước giờ khởi hành{' '}
-                      <Text style={{ fontWeight: 'bold' }}>≥ 24 tiếng</Text>:{' '}
-                      <Text style={{ fontWeight: 'bold', color: '#059669' }}>
-                        Hoàn tiền 100%
-                      </Text>
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 11.5,
-                        color:
-                          refundPreview.percent === 0 ? '#B91C1C' : '#047857',
-                        lineHeight: 16,
-                      }}
-                    >
-                      • Huỷ trong vòng{' '}
-                      <Text style={{ fontWeight: 'bold' }}>&lt; 24 tiếng</Text>:{' '}
-                      <Text style={{ fontWeight: 'bold', color: '#DC2626' }}>
-                        Không hoàn tiền (0%)
-                      </Text>
-                    </Text>
-                  </View>
-
-                  <Text
                     style={[
-                      styles.refundRuleText,
+                      styles.refundPolicyFootnote,
                       refundPreview.percent === 0
-                        ? { color: '#B91C1C', fontWeight: '700' }
-                        : { color: '#047857', fontWeight: '700' },
+                        ? { borderTopColor: '#FECACA' }
+                        : { borderTopColor: '#A7F3D0' },
                     ]}
                   >
-                    {refundPreview.hoursLeft !== undefined
-                      ? `Vé này: Còn ${refundPreview.hoursLeft} tiếng đến giờ khởi hành (${
-                          refundPreview.percent > 0 ? '≥ 24 tiếng' : '< 24 tiếng'
-                        })`
-                      : refundPreview.ruleLabel}
-                  </Text>
-
-                  <View style={styles.refundAmountRow}>
-                    <Text style={styles.refundAmountLabel}>
-                      {refundPreview.percent > 0
-                        ? 'Số tiền được hoàn (100%):'
-                        : 'Số tiền hoàn (0%):'}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.refundAmountValue,
-                        refundPreview.percent === 0 && { color: '#DC2626' },
-                      ]}
-                    >
-                      {refundPreview.amount.toLocaleString('vi-VN')} đ
+                    <Text style={styles.refundPolicyFootnoteText}>
+                      Quy định: <Text style={{ fontFamily: FontFamily.bold, color: '#047857' }}>≥ 24h hoàn 100%</Text>
+                      {'  ·  '}
+                      <Text style={{ fontFamily: FontFamily.bold, color: '#DC2626' }}>&lt; 24h không hoàn</Text>
                     </Text>
                   </View>
-
-                  {refundPreview.percent === 0 && (
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        color: '#991B1B',
-                        marginTop: 4,
-                        lineHeight: 16,
-                      }}
-                    >
-                      Chuyến xe khởi hành trong vòng 24 tiếng. Theo chính sách
-                      của SmartRide, vé huỷ lúc này sẽ không được hoàn lại tiền.
-                    </Text>
-                  )}
                 </View>
               )}
 
+              {/* ── Form tài khoản hoàn tiền (chỉ hiện khi hoàn > 0%) ── */}
               {refundPreview && refundPreview.percent > 0 && (
                 <View style={styles.bankFormWrapper}>
-                  <Text style={styles.bankFormHeading}>
-                    Tài khoản nhận tiền hoàn:
-                  </Text>
+                  <View style={styles.bankHeadingRow}>
+                    <Text style={styles.bankFormHeading}>
+                      Tài khoản nhận tiền hoàn
+                    </Text>
+                    {hasLoadedSavedBank && (
+                      <View style={styles.savedBankPill}>
+                        <CheckCircle size={11} color="#059669" weight="fill" />
+                        <Text style={styles.savedBankPillText}>Đã tự điền</Text>
+                      </View>
+                    )}
+                  </View>
 
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
-                    style={{ marginBottom: 8, maxHeight: 36 }}
+                    style={{ marginBottom: 8, maxHeight: 34 }}
                     contentContainerStyle={{ gap: 6 }}
                   >
                     {POPULAR_BANKS.map((bName) => (
@@ -1347,7 +1339,7 @@ export default function PassengerTripsScreen() {
 
                   <TextInput
                     style={styles.bankInput}
-                    placeholder="Số tài khoản ngân hàng nhận hoàn tiền *"
+                    placeholder="Số tài khoản ngân hàng *"
                     placeholderTextColor="#94A3B8"
                     keyboardType="numeric"
                     value={refundBankAccount}
@@ -1356,7 +1348,7 @@ export default function PassengerTripsScreen() {
 
                   <TextInput
                     style={[styles.bankInput, { marginTop: 6 }]}
-                    placeholder="Tên chủ tài khoản (viết hoa không dấu) *"
+                    placeholder="Tên chủ tài khoản (IN HOA KHÔNG DẤU) *"
                     placeholderTextColor="#94A3B8"
                     autoCapitalize="characters"
                     value={refundAccountHolder}
@@ -1368,81 +1360,28 @@ export default function PassengerTripsScreen() {
                       Haptics.selectionAsync();
                       setSaveBankForNextTime(!saveBankForNextTime);
                     }}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                      marginTop: 10,
-                      paddingVertical: 2,
-                    }}
+                    style={styles.saveBankCheckboxRow}
                   >
                     <View
-                      style={{
-                        width: 18,
-                        height: 18,
-                        borderRadius: 4,
-                        borderWidth: 1.5,
-                        borderColor: saveBankForNextTime
-                          ? BRAND_COLOR
-                          : '#94A3B8',
-                        backgroundColor: saveBankForNextTime
-                          ? BRAND_COLOR
-                          : '#FFFFFF',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
+                      style={[
+                        styles.saveBankCheckbox,
+                        saveBankForNextTime && styles.saveBankCheckboxChecked,
+                      ]}
                     >
                       {saveBankForNextTime && (
-                        <Check size={12} color="#FFFFFF" weight="bold" />
+                        <Check size={11} color="#FFFFFF" weight="bold" />
                       )}
                     </View>
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontFamily: FontFamily.medium,
-                        color: Colors.neutral[700],
-                      }}
-                    >
-                      Lưu thông tin tài khoản này cho lần sau
+                    <Text style={styles.saveBankCheckboxText}>
+                      Lưu tài khoản này cho lần sau
                     </Text>
                   </Pressable>
-
-                  {hasLoadedSavedBank && (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                        marginTop: 6,
-                        backgroundColor: '#ECFDF5',
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: 6,
-                        alignSelf: 'flex-start',
-                      }}
-                    >
-                      <CheckCircle size={12} color="#059669" weight="fill" />
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          color: '#065F46',
-                          fontWeight: '500',
-                        }}
-                      >
-                        Đã tự động điền từ tài khoản đã lưu
-                      </Text>
-                    </View>
-                  )}
-
-                  <Text style={styles.bankFormNote}>
-                    SmartRide sẽ tạo yêu cầu hoàn tiền gửi đến ban quản trị để
-                    giải ngân chuyển khoản về tài khoản trên.
-                  </Text>
                 </View>
               )}
 
+              {/* ── Lý do huỷ chuyến gọn gàng ── */}
               <View style={styles.reasonsWrapper}>
-                <Text style={styles.reasonsHeading}>Lý do huỷ chuyến:</Text>
+                <Text style={styles.reasonsHeading}>Lý do huỷ chuyến</Text>
                 {CANCEL_REASONS.map((reason) => {
                   const selected = selectedReason === reason;
                   return (
@@ -1458,8 +1397,8 @@ export default function PassengerTripsScreen() {
                       ]}
                     >
                       <CheckCircle
-                        size={16}
-                        color={selected ? BRAND_COLOR : Colors.neutral[400]}
+                        size={17}
+                        color={selected ? '#059669' : '#CBD5E1'}
                         weight={selected ? 'fill' : 'regular'}
                       />
                       <Text
@@ -1467,6 +1406,7 @@ export default function PassengerTripsScreen() {
                           styles.reasonOptionText,
                           selected && styles.reasonOptionTextSelected,
                         ]}
+                        numberOfLines={1}
                       >
                         {reason}
                       </Text>
@@ -1474,31 +1414,39 @@ export default function PassengerTripsScreen() {
                   );
                 })}
               </View>
-
-              <View style={styles.modalActionRow}>
-                <Pressable
-                  onPress={() => setCancelTarget(null)}
-                  disabled={isCancelling}
-                  style={styles.modalKeepBtn}
-                >
-                  <Text style={styles.modalKeepBtnText}>Giữ lại vé</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={confirmCancelBooking}
-                  disabled={isCancelling}
-                  style={styles.modalConfirmCancelBtn}
-                >
-                  {isCancelling ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.modalConfirmCancelText}>
-                      Xác nhận huỷ vé
-                    </Text>
-                  )}
-                </Pressable>
-              </View>
             </ScrollView>
+
+            {/* ── Thanh nút hành động cố định dưới đáy ── */}
+            <View style={styles.modalActionRow}>
+              <Pressable
+                onPress={() => setCancelTarget(null)}
+                disabled={isCancelling}
+                style={({ pressed }) => [
+                  styles.modalKeepBtn,
+                  pressed && { opacity: 0.8 },
+                ]}
+              >
+                <Text style={styles.modalKeepBtnText}>Giữ lại vé</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={confirmCancelBooking}
+                disabled={isCancelling}
+                style={({ pressed }) => [
+                  styles.modalConfirmCancelBtn,
+                  isCancelling && { opacity: 0.7 },
+                  pressed && { opacity: 0.9 },
+                ]}
+              >
+                {isCancelling ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalConfirmCancelText}>
+                    Xác nhận huỷ vé
+                  </Text>
+                )}
+              </Pressable>
+            </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -2283,98 +2231,146 @@ const styles = StyleSheet.create({
     color: '#B45309',
   },
 
-  /* ─── Modals (Cancel & Rating) ─── */
-  modalOverlay: {
+  /* ─── Modals (Cancel Bottom Sheet & Rating) ─── */
+  cancelSheetOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: Spacing.lg,
+    justifyContent: 'flex-end',
   },
-  modalCard: {
+  cancelSheetCard: {
     width: '100%',
-    backgroundColor: Colors.neutral[0],
-    borderRadius: 22,
-    padding: Spacing.lg,
-    alignItems: 'center',
+    maxHeight: '82%',
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 10,
     ...Shadows.md,
   },
-  modalWarnCircle: {
-    backgroundColor: '#FEF2F2',
-    padding: 10,
-    borderRadius: 36,
-    marginBottom: 8,
-  },
-  modalTitle: {
-    fontFamily: FontFamily.bold,
-    fontSize: FontSize.h3,
-    color: Colors.neutral[900],
-  },
-  modalSubtitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[500],
-    marginTop: 2,
+  cancelSheetHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    alignSelf: 'center',
     marginBottom: 12,
   },
-  refundPolicyBox: {
-    width: '100%',
-    backgroundColor: '#ECFDF5',
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-    borderRadius: 14,
-    padding: 12,
+  cancelHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
     marginBottom: 14,
-    gap: 4,
   },
-  refundPolicyHeader: {
-    flexDirection: 'row',
+  cancelHeaderIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    flexShrink: 0,
   },
-  refundPolicyTitle: {
+  cancelSheetTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.caption,
-    color: '#065F46',
+    fontSize: 17,
+    color: '#0F172A',
   },
-  refundRuleText: {
-    fontFamily: FontFamily.regular,
+  cancelSheetSub: {
+    fontFamily: FontFamily.medium,
     fontSize: 12,
-    color: '#047857',
+    color: '#64748B',
+    marginTop: 1,
   },
-  refundAmountRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  cancelCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
-    marginTop: 4,
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: '#A7F3D0',
+    justifyContent: 'center',
   },
-  refundAmountLabel: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.bodySm,
-    color: '#065F46',
+  cancelSheetScroll: {
+    gap: 12,
+    paddingBottom: 12,
   },
-  refundAmountValue: {
+  refundCompactCard: {
+    width: '100%',
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    gap: 9,
+  },
+  refundCompactCardZero: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  refundCompactCardFull: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  refundCompactTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  refundCompactTitle: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodyLg,
-    color: '#059669',
+    fontSize: 13.5,
+  },
+  refundCompactHint: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+  },
+  refundAmountBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    flexShrink: 0,
+  },
+  refundAmountBadgeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 15,
+  },
+  refundPolicyFootnote: {
+    paddingTop: 8,
+    borderTopWidth: 1,
+  },
+  refundPolicyFootnoteText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#475569',
   },
   bankFormWrapper: {
     width: '100%',
     backgroundColor: '#F8FAFC',
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     padding: 12,
-    marginBottom: 14,
+  },
+  bankHeadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
   },
   bankFormHeading: {
     fontFamily: FontFamily.bold,
-    fontSize: 12,
-    color: Colors.neutral[800],
-    marginBottom: 8,
+    fontSize: 12.5,
+    color: '#0F172A',
+  },
+  savedBankPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radius.full,
+  },
+  savedBankPillText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10.5,
+    color: '#047857',
   },
   bankChip: {
     paddingHorizontal: 10,
@@ -2385,101 +2381,122 @@ const styles = StyleSheet.create({
     borderColor: '#CBD5E1',
   },
   bankChipSelected: {
-    backgroundColor: '#E6F9F2',
-    borderColor: BRAND_COLOR,
+    backgroundColor: '#ECFDF5',
+    borderColor: '#10B981',
   },
   bankChipText: {
     fontFamily: FontFamily.medium,
-    fontSize: 11,
+    fontSize: 11.5,
     color: '#475569',
   },
   bankChipTextSelected: {
-    fontFamily: FontFamily.semiBold,
-    color: BRAND_COLOR,
+    fontFamily: FontFamily.bold,
+    color: '#047857',
   },
   bankInput: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 8,
+    borderRadius: 10,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 8.5,
     fontSize: 13,
-    fontFamily: FontFamily.regular,
-    color: '#1E293B',
+    fontFamily: FontFamily.medium,
+    color: '#0F172A',
   },
-  bankFormNote: {
-    fontSize: 11,
-    color: '#64748B',
-    marginTop: 8,
-    lineHeight: 15,
+  saveBankCheckboxRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 9,
+  },
+  saveBankCheckbox: {
+    width: 17,
+    height: 17,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: '#94A3B8',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBankCheckboxChecked: {
+    borderColor: '#059669',
+    backgroundColor: '#059669',
+  },
+  saveBankCheckboxText: {
+    fontSize: 12,
+    fontFamily: FontFamily.medium,
+    color: '#334155',
   },
   reasonsWrapper: {
     width: '100%',
     gap: 6,
-    marginBottom: 16,
   },
   reasonsHeading: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.caption,
-    color: Colors.neutral[700],
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#334155',
     marginBottom: 2,
   },
   reasonOption: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 9,
     paddingVertical: 9,
     paddingHorizontal: 12,
-    borderRadius: 10,
-    backgroundColor: Colors.neutral[50],
+    borderRadius: 12,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#E2E8F0',
   },
   reasonOptionSelected: {
-    backgroundColor: '#E6F9F2',
-    borderColor: BRAND_COLOR,
+    backgroundColor: '#ECFDF5',
+    borderColor: '#10B981',
   },
   reasonOptionText: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[700],
+    fontFamily: FontFamily.medium,
+    fontSize: 13,
+    color: '#334155',
     flex: 1,
   },
   reasonOptionTextSelected: {
-    fontFamily: FontFamily.semiBold,
-    color: '#008055',
+    fontFamily: FontFamily.bold,
+    color: '#065F46',
   },
   modalActionRow: {
     flexDirection: 'row',
     width: '100%',
     gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
   modalKeepBtn: {
     flex: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
-    backgroundColor: Colors.neutral[100],
+    height: 46,
+    borderRadius: 13,
+    backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalKeepBtnText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[700],
+    fontSize: 14,
+    color: '#334155',
   },
   modalConfirmCancelBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 12,
+    flex: 1.25,
+    height: 46,
+    borderRadius: 13,
     backgroundColor: '#DC2626',
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalConfirmCancelText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.bodySm,
-    color: Colors.neutral[0],
+    fontSize: 14,
+    color: '#FFFFFF',
   },
   ratingModalOverlay: {
     flex: 1,
