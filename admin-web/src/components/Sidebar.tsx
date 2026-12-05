@@ -1,7 +1,7 @@
 import React from 'react';
-import { FileCheck, Car, Users, LogOut, CreditCard, ArrowUpRight, RotateCcw } from 'lucide-react';
+import { FileCheck, Car, Users, LogOut, CreditCard, ArrowUpRight, RotateCcw, BarChart3 } from 'lucide-react';
 
-export type NavTab = 'verifications' | 'drivers' | 'users' | 'transactions' | 'withdrawals' | 'refunds';
+export type NavTab = 'statistics' | 'verifications' | 'drivers' | 'users' | 'transactions' | 'withdrawals' | 'refunds';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -33,6 +33,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Navigation List */}
       <ul className="nav-menu">
+        <li
+          className={`nav-item ${activeTab === 'statistics' ? 'active' : ''}`}
+          onClick={() => onTabChange('statistics')}
+        >
+          <div className="nav-item-left">
+            <BarChart3 size={16} />
+            <span>Thống kê</span>
+          </div>
+        </li>
+
         <li
           className={`nav-item ${activeTab === 'verifications' ? 'active' : ''}`}
           onClick={() => onTabChange('verifications')}

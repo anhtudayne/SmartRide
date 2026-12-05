@@ -275,9 +275,10 @@ model WithdrawalRequest {
   accountHolder String           @map("account_holder")
   bankBin       String?          @map("bank_bin")
   status        WithdrawalStatus @default(PENDING)
-  adminNote     String?          @map("admin_note")
-  transferRef   String?          @map("transfer_ref")
-  processedAt   DateTime?        @map("processed_at")
+  adminNote      String?          @map("admin_note")
+  transferRef    String?          @map("transfer_ref")
+  bulkExportedAt DateTime?        @map("bulk_exported_at")
+  processedAt    DateTime?        @map("processed_at")
   createdAt     DateTime         @default(now()) @map("created_at")
   updatedAt     DateTime         @updatedAt @map("updated_at")
 
@@ -300,9 +301,10 @@ model RefundRequest {
   bankBin       String?      @map("bank_bin")
   reason        String?
   status        RefundStatus @default(PENDING)
-  adminNote     String?      @map("admin_note")
-  transferRef   String?      @map("transfer_ref")
-  processedAt   DateTime?    @map("processed_at")
+  adminNote      String?      @map("admin_note")
+  transferRef    String?      @map("transfer_ref")
+  bulkExportedAt DateTime?    @map("bulk_exported_at")
+  processedAt    DateTime?    @map("processed_at")
   createdAt     DateTime     @default(now()) @map("created_at")
   updatedAt     DateTime     @updatedAt @map("updated_at")
 
@@ -506,6 +508,9 @@ model Trip {
   completedAt         DateTime?        @map("completed_at")
   status              TripStatus       @default(DRAFT)
   driverNote          String?          @map("driver_note")
+  routeLine           Unsupported("geography(LineString, 4326)")? @map("route_line")
+  pickupZone          Unsupported("geography(Polygon, 4326)")?    @map("pickup_zone")
+  dropoffZone         Unsupported("geography(Polygon, 4326)")?    @map("dropoff_zone")
   createdAt           DateTime         @default(now()) @map("created_at")
   updatedAt           DateTime         @updatedAt @map("updated_at")
 
@@ -516,6 +521,9 @@ model Trip {
   routeStops        RouteStop[]
   locationHistories LocationHistory[]
 
+  @@index([routeLine], map: "trips_route_line_idx", type: Gist)
+  @@index([pickupZone], map: "trips_pickup_zone_idx", type: Gist)
+  @@index([dropoffZone], map: "trips_dropoff_zone_idx", type: Gist)
   @@map("trips")
 }
 

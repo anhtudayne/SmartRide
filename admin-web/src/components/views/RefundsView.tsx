@@ -18,6 +18,7 @@ import {
 import { PageHeader } from '../ui/PageHeader';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/EmptyState';
+import { BulkExportCell, getTodayLocalYmd, isSameLocalYmd } from '../ui/BulkExportCell';
 import { api } from '../../api';
 
 export interface RefundItem {
@@ -38,6 +39,7 @@ export interface RefundItem {
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
   adminNote?: string;
   transferRef?: string;
+  bulkExportedAt?: string | null;
   createdAt: string;
   processedAt?: string;
   tripRoute?: string;
@@ -175,6 +177,12 @@ export const RefundsView: React.FC<RefundsViewProps> = ({
   const [rejectModalItem, setRejectModalItem] = useState<RefundItem | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState('');
   const [isSubmittingReject, setIsSubmittingReject] = useState(false);
+  const [isBulkConfirming, setIsBulkConfirming] = useState(false);
+
+  const todayYmd = getTodayLocalYmd();
+  const todayExportedPendingCount = items.filter(
+    (item) => item.status === 'PENDING' && isSameLocalYmd(item.bulkExportedAt, todayYmd),
+  ).length;
 
   // Copied state
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -244,8 +252,41 @@ export const RefundsView: React.FC<RefundsViewProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      onRefresh();
     } catch (err: any) {
       alert(err.response?.data?.message || 'Có lỗi xảy ra khi xuất file danh sách hoàn tiền');
+    }
+  };
+
+  // Xác nhận đã chuyển khoản hoàn tiền hàng loạt cho tất cả yêu cầu đã xuất file Bulk hôm nay
+  const handleConfirmBulkExported = async () => {
+    if (todayExportedPendingCount === 0) {
+      alert('Không có yêu cầu hoàn tiền chờ duyệt nào đã xuất file Bulk trong ngày hôm nay.');
+      return;
+    }
+    const ok = window.confirm(
+      `Xác nhận đã chuyển khoản hoàn tiền thành công cho ${todayExportedPendingCount} yêu cầu đã xuất file Bulk trong ngày hôm nay (${todayYmd})?`,
+    );
+    if (!ok) return;
+
+    setIsBulkConfirming(true);
+    try {
+      const res = await api.post('/admin/refunds/confirm-bulk-exported', {
+        date: todayYmd,
+      });
+      const data = res.data;
+      let msg = data?.message || 'Đã xử lý xác nhận hàng loạt.';
+      if (data?.failedCount > 0 && Array.isArray(data?.failedItems)) {
+        msg +=
+          '\n\nCác yêu cầu lỗi:\n' +
+          data.failedItems.map((f: any) => `- ${f.requestCode}: ${f.reason}`).join('\n');
+      }
+      alert(msg);
+      onRefresh();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Có lỗi xảy ra khi xác nhận hoàn tiền hàng loạt');
+    } finally {
+      setIsBulkConfirming(false);
     }
   };
 
@@ -333,20 +374,28 @@ export const RefundsView: React.FC<RefundsViewProps> = ({
             >
               Xuất file Bulk Transfer (Excel/CSV)
             </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<CheckCircle2 size={14} />}
+              onClick={handleConfirmBulkExported}
+              disabled={isBulkConfirming || todayExportedPendingCount === 0}
+              style={{
+                backgroundColor: todayExportedPendingCount > 0 ? '#1D4ED8' : undefined,
+                borderColor: todayExportedPendingCount > 0 ? '#1D4ED8' : undefined,
+              }}
+            >
+              {isBulkConfirming
+                ? 'Đang xác nhận...'
+                : `Xác nhận đã chuyển hôm nay (${todayExportedPendingCount})`}
+            </Button>
           </div>
         }
       />
 
-      <div className="view-content">
+      <div className="content-body">
         {/* ── 3 Thẻ KPI Thống kê ── */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
-            gap: '16px',
-            marginBottom: '20px',
-          }}
-        >
+        <div className="stats-grid">
           {/* Card 1: Chờ hoàn tiền */}
           <div
             style={{
@@ -580,20 +629,21 @@ export const RefundsView: React.FC<RefundsViewProps> = ({
                   <th style={{ width: '140px' }}>Số tiền hoàn</th>
                   <th>Lý do huỷ vé</th>
                   <th style={{ width: '130px' }}>Trạng thái</th>
+                  <th style={{ width: '140px' }}>Xuất file Bulk</th>
                   <th style={{ textAlign: 'right', minWidth: '170px' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 {isLoading && items.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-muted)' }}>
                       <RotateCw size={24} className="spin-anim" style={{ margin: '0 auto 8px' }} />
                       <div>Đang tải dữ liệu yêu cầu hoàn tiền...</div>
                     </td>
                   </tr>
                 ) : filteredItems.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ padding: '40px' }}>
+                    <td colSpan={8} style={{ padding: '40px' }}>
                       <EmptyState
                         title="Không có yêu cầu hoàn tiền nào"
                         description={
@@ -792,6 +842,14 @@ export const RefundsView: React.FC<RefundsViewProps> = ({
                             Đã từ chối
                           </span>
                         )}
+                      </td>
+
+                      {/* Xuất file Bulk */}
+                      <td>
+                        <BulkExportCell
+                          bulkExportedAt={item.bulkExportedAt}
+                          formatDateTime={formatDateTime}
+                        />
                       </td>
 
                       {/* Thao tác */}
