@@ -59,6 +59,7 @@ import {
   ArrowUpRight,
   Images,
   ChatText,
+  CaretRight,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import Toast from 'react-native-toast-message';
@@ -73,6 +74,7 @@ import { formatCurrency } from '@/utils/formatters';
 import { getLuggagePolicyMeta } from '@/utils/luggagePolicy';
 import { tripService, TripSearchItem } from '@/services/tripService';
 import { paymentService, type BookingPaymentLinkResponse } from '@/services/paymentService';
+import { DriverPublicProfileModal } from '@/components/trip/DriverPublicProfileModal';
 
 interface PaymentAppOption {
   id: string;
@@ -243,6 +245,7 @@ export default function TripDetailScreen() {
   const [paymentData, setPaymentData] = useState<BookingPaymentLinkResponse | null>(null);
   const [isCheckingPayment, setIsCheckingPayment] = useState<boolean>(false);
   const [isTestPaying, setIsTestPaying] = useState<boolean>(false);
+  const [showDriverProfileModal, setShowDriverProfileModal] = useState<boolean>(false);
   const [isSavingQR, setIsSavingQR] = useState<boolean>(false);
   const [showAppChooser, setShowAppChooser] = useState<boolean>(false);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
@@ -713,7 +716,14 @@ export default function TripDetailScreen() {
 
         {/* ─── 2. Tài xế, Phương tiện, Ảnh xe & Ghi chú ─── */}
         <View style={styles.sectionCard}>
-          <View style={styles.driverProfileRow}>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => {
+              Haptics.selectionAsync();
+              setShowDriverProfileModal(true);
+            }}
+            style={styles.driverProfileRow}
+          >
             <Image
               source={{
                 uri:
@@ -741,7 +751,13 @@ export default function TripDetailScreen() {
                 </Text>
               </View>
             </View>
-          </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+              <Text style={{ fontSize: 12, fontFamily: FontFamily.semiBold, color: BRAND_COLOR }}>
+                Xem hồ sơ
+              </Text>
+              <CaretRight size={15} color={BRAND_COLOR} weight="bold" />
+            </View>
+          </TouchableOpacity>
 
           <View style={styles.vehicleSpecBox}>
             <Car size={19} color={BRAND_COLOR} weight="duotone" />
@@ -1341,6 +1357,23 @@ export default function TripDetailScreen() {
           )}
         </View>
       </Modal>
+
+      <DriverPublicProfileModal
+        visible={showDriverProfileModal}
+        driverId={trip.driver.id}
+        initialDriverName={trip.driver.name}
+        initialAvatarUrl={trip.driver.avatarUrl}
+        initialVerified={trip.driver.verified}
+        tripImages={trip.images || []}
+        driverNote={trip.driverNote}
+        luggageLabel={luggageMeta.label}
+        fallbackVehicle={{
+          model: trip.vehicle.model,
+          licensePlate: trip.vehicle.licensePlate,
+          seatCapacity: trip.vehicle.seatsTotal,
+        }}
+        onClose={() => setShowDriverProfileModal(false)}
+      />
     </View>
   );
 }

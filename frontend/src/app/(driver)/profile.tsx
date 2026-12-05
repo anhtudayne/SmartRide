@@ -800,8 +800,14 @@ export default function DriverProfileScreen() {
           >
             <View style={styles.kpiOrb} pointerEvents="none" />
             <View style={styles.kpiValueRow}>
-              <Star size={15} color="#FFFFFF" weight="fill" />
-              <Text style={styles.kpiValue}>{ratingText}</Text>
+              {stats ? (
+                <>
+                  <Star size={15} color="#FFFFFF" weight="fill" />
+                  <Text style={styles.kpiValue}>{ratingText}</Text>
+                </>
+              ) : (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              )}
             </View>
             <Text style={styles.kpiLabel} numberOfLines={1}>
               Đánh giá sao
@@ -816,7 +822,11 @@ export default function DriverProfileScreen() {
             style={styles.kpiCard}
           >
             <View style={styles.kpiOrb} pointerEvents="none" />
-            <Text style={styles.kpiValue}>{stats?.totalReviews ?? 0}</Text>
+            {stats ? (
+              <Text style={styles.kpiValue}>{stats.totalReviews ?? 0}</Text>
+            ) : (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            )}
             <Text style={styles.kpiLabel} numberOfLines={1}>
               Lượt đánh giá
             </Text>
@@ -830,7 +840,11 @@ export default function DriverProfileScreen() {
             style={styles.kpiCard}
           >
             <View style={styles.kpiOrb} pointerEvents="none" />
-            <Text style={styles.kpiValue}>{stats?.completionRate || 100}%</Text>
+            {stats ? (
+              <Text style={styles.kpiValue}>{stats.completionRate ?? 100}%</Text>
+            ) : (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            )}
             <Text style={styles.kpiLabel} numberOfLines={1}>
               Hoàn thành
             </Text>
