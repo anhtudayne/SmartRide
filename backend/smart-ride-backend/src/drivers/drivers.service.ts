@@ -160,6 +160,154 @@ export class DriversService {
   }
 
   /**
+   * Hồ sơ công khai của tài xế cho hành khách xem trước khi đặt chuyến:
+   * - Thông tin cơ bản, mức độ xác minh, thống kê
+   * - Thông tin xe & bộ sưu tập ảnh xe từ các chuyến đã đăng
+   * - Danh sách đánh giá & bình luận của các hành khách trước đó
+   */
+  async getDriverPublicProfile(driverId: number) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { id: driverId },
+      include: {
+        user: {
+          select: {
+            id: true,
+            fullname: true,
+            avatarUrl: true,
+            createdAt: true,
+          },
+        },
+        statistics: true,
+        vehicles: {
+          where: { isActive: true },
+          orderBy: { isDefault: 'desc' },
+          select: {
+            id: true,
+            brand: true,
+            model: true,
+            color: true,
+            licensePlate: true,
+            seatCapacity: true,
+            manufactureYear: true,
+          },
+        },
+        documents: {
+          include: { verification: true },
+        },
+        trips: {
+          where: {
+            images: { isEmpty: false },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            images: true,
+          },
+        },
+      },
+    });
+
+    if (!driver) {
+      throw new NotFoundException('Không tìm thấy thông tin tài xế');
+    }
+
+    const reviews = await this.prisma.review.findMany({
+      where: {
+        booking: {
+          trip: {
+            driverId: driver.id,
+          },
+        },
+      },
+      include: {
+        booking: {
+          select: {
+            passenger: {
+              select: {
+                fullname: true,
+                avatarUrl: true,
+              },
+            },
+            trip: {
+              select: {
+                originAddress: true,
+                destinationAddress: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    });
+
+    const totalReviews = reviews.length;
+    const ratingDistribution: Record<1 | 2 | 3 | 4 | 5, number> = {
+      5: 0,
+      4: 0,
+      3: 0,
+      2: 0,
+      1: 0,
+    };
+    let ratingSum = 0;
+
+    for (const r of reviews) {
+      ratingSum += r.rating;
+      const star = Math.min(5, Math.max(1, Math.round(r.rating))) as 1 | 2 | 3 | 4 | 5;
+      ratingDistribution[star] += 1;
+    }
+
+    const averageRating =
+      totalReviews > 0 ? Math.round((ratingSum / totalReviews) * 10) / 10 : 5.0;
+
+    const isVerified = driver.documents.some(
+      (d) => d.verification?.status === 'APPROVED',
+    );
+
+    // Gom ảnh xe không trùng lặp từ các chuyến của tài xế
+    const imageSet = new Set<string>();
+    for (const t of driver.trips) {
+      for (const img of t.images || []) {
+        if (img) imageSet.add(img);
+      }
+    }
+
+    return {
+      driver: {
+        id: driver.id,
+        name: driver.user.fullname,
+        avatarUrl: driver.user.avatarUrl,
+        memberSince: driver.user.createdAt,
+        verified: isVerified,
+      },
+      statistics: {
+        rating: averageRating,
+        totalReviews,
+        totalTrips: driver.statistics?.totalTrips ?? 0,
+        totalPassengers: driver.statistics?.totalPassengers ?? 0,
+        totalDistanceKm: Math.round(driver.statistics?.totalDistanceKm ?? 0),
+        completionRate: Math.round(driver.statistics?.completionRate ?? 100),
+      },
+      ratingDistribution,
+      vehicles: driver.vehicles,
+      vehicleImages: Array.from(imageSet).slice(0, 12),
+      reviews: reviews.map((r) => {
+        const shortOrigin = r.booking?.trip?.originAddress?.split(',')[0]?.trim() || '';
+        const shortDest = r.booking?.trip?.destinationAddress?.split(',')[0]?.trim() || '';
+        return {
+          id: r.id,
+          rating: r.rating,
+          comment: r.comment,
+          createdAt: r.createdAt,
+          passengerName: r.booking?.passenger?.fullname || 'Hành khách SmartRide',
+          passengerAvatar: r.booking?.passenger?.avatarUrl || null,
+          route: shortOrigin && shortDest ? `${shortOrigin} ➔ ${shortDest}` : null,
+        };
+      }),
+    };
+  }
+
+  /**
    * Lấy thông tin tài khoản ngân hàng liên kết của tài xế
    */
   async getBankAccount(userId: number) {

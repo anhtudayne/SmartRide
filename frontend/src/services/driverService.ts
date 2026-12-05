@@ -1079,3 +1079,48 @@ export async function checkDriverTopUpStatus(orderCode: number): Promise<TopUpSt
   const res = await api.get(`/drivers/wallet/topup/status/${orderCode}`);
   return res.data?.data ?? res.data;
 }
+
+export interface DriverPublicReviewItem {
+  id: number;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+  passengerName: string;
+  passengerAvatar: string | null;
+  route: string | null;
+}
+
+export interface DriverPublicProfile {
+  driver: {
+    id: number;
+    name: string;
+    avatarUrl: string | null;
+    memberSince: string;
+    verified: boolean;
+  };
+  statistics: {
+    rating: number;
+    totalReviews: number;
+    totalTrips: number;
+    totalPassengers: number;
+    totalDistanceKm: number;
+    completionRate: number;
+  };
+  ratingDistribution: Record<'5' | '4' | '3' | '2' | '1', number>;
+  vehicles: Array<{
+    id: number;
+    brand: string;
+    model: string;
+    color: string;
+    licensePlate: string;
+    seatCapacity: number;
+    manufactureYear: number;
+  }>;
+  vehicleImages: string[];
+  reviews: DriverPublicReviewItem[];
+}
+
+export async function getDriverPublicProfile(driverId: number): Promise<DriverPublicProfile> {
+  const res = await api.get(`/drivers/${driverId}/public-profile`);
+  return res.data?.data ?? res.data;
+}
