@@ -44,9 +44,11 @@ import {
   ArrowRight,
   NavigationArrow,
   Clock,
+  CreditCard,
 } from 'phosphor-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
+import * as WebBrowser from 'expo-web-browser';
 import Toast from 'react-native-toast-message';
 import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
@@ -55,6 +57,7 @@ import { Shadows } from '@/constants/shadows';
 import { formatCurrency } from '@/utils/formatters';
 import { tripService } from '@/services/tripService';
 import { bookingService } from '@/services/bookingService';
+import { paymentService } from '@/services/paymentService';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
 import { trackingSocket } from '@/services/trackingSocket';
 import { useAuthStore } from '@/stores/useAuthStore';
@@ -208,6 +211,7 @@ export default function PassengerTripsScreen() {
   const [activeTab, setActiveTab] = useState<PassengerBookingTab>('UPCOMING');
   const [bookings, setBookings] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [payingBookingId, setPayingBookingId] = useState<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   // State cho Modal xác nhận Huỷ vé kèm chính sách hoàn tiền
@@ -737,6 +741,10 @@ export default function PassengerTripsScreen() {
                 b.status === 'COMPLETED' ||
                 b.status === 'DROPPED_OFF' ||
                 b.trip?.status === 'COMPLETED';
+              const isPaid =
+                b.payment?.status === 'COMPLETED' ||
+                (b.status !== 'PENDING' && !isCancelled);
+              const isPendingPayment = !isCancelled && !isCompleted && !isPaid;
               const isPickedUp =
                 !isCancelled &&
                 !isCompleted &&
@@ -747,6 +755,7 @@ export default function PassengerTripsScreen() {
               const isLiveTrackingActive =
                 !isCancelled &&
                 !isCompleted &&
+                !isPendingPayment &&
                 (b.trip?.status === 'IN_PROGRESS' || isPickedUp);
 
               // Thời gian đón & giờ cam kết đến đích
@@ -782,6 +791,8 @@ export default function PassengerTripsScreen() {
               // Phối màu phần đầu tấm vé theo trạng thái
               const ticketHeaderColors: [string, string] = isCancelled
                 ? ['#991B1B', '#DC2626']
+                : isPendingPayment
+                ? ['#B45309', '#F59E0B']
                 : isCompleted
                 ? ['#334155', '#475569']
                 : isPickedUp
@@ -796,6 +807,8 @@ export default function PassengerTripsScreen() {
                 ? 'Vắng mặt'
                 : isCancelled
                 ? 'Đã huỷ'
+                : isPendingPayment
+                ? 'Chờ thanh toán'
                 : isCompleted
                 ? 'Hoàn thành'
                 : isPickedUp
@@ -1013,15 +1026,43 @@ export default function PassengerTripsScreen() {
                             {b.passengerCount || 1} ghế
                           </Text>
                           {!isCancelled && (
-                            <View style={styles.paidChip}>
-                              <CheckCircle
-                                size={11}
-                                color="#059669"
-                                weight="fill"
-                              />
-                              <Text style={styles.paidChipText}>
-                                Đã thanh toán
-                              </Text>
+                            <View
+                              style={[
+                                styles.paidChip,
+                                isPendingPayment && {
+                                  backgroundColor: '#FEF3C7',
+                                  borderColor: '#FDE68A',
+                                },
+                              ]}
+                            >
+                              {isPendingPayment ? (
+                                <>
+                                  <Clock
+                                    size={11}
+                                    color="#B45309"
+                                    weight="fill"
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.paidChipText,
+                                      { color: '#B45309' },
+                                    ]}
+                                  >
+                                    Chưa thanh toán
+                                  </Text>
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle
+                                    size={11}
+                                    color="#059669"
+                                    weight="fill"
+                                  />
+                                  <Text style={styles.paidChipText}>
+                                    Đã thanh toán
+                                  </Text>
+                                </>
+                              )}
                             </View>
                           )}
                         </View>
@@ -1034,10 +1075,80 @@ export default function PassengerTripsScreen() {
                       {/* Nút thao tác dưới cuống vé */}
                       {!isCancelled && !isCompleted && (
                         <View style={styles.stubActionsRow}>
-                          <Pressable
-                            onPress={() => openTrackingScreen(b)}
-                            style={{ flex: 1 }}
-                          >
+                          {isPendingPayment ? (
+                            <Pressable
+                              disabled={payingBookingId === b.id}
+                              onPress={async () => {
+                                Haptics.selectionAsync();
+                                setPayingBookingId(b.id);
+                                try {
+                                  const payRes =
+                                    await paymentService.createBookingPaymentLink(
+                                      b.id,
+                                    );
+                                  if (payRes?.checkoutUrl) {
+                                    await WebBrowser.openBrowserAsync(
+                                      payRes.checkoutUrl,
+                                    );
+                                    if (payRes.orderCode) {
+                                      await paymentService
+                                        .checkBookingPaymentStatus(
+                                          payRes.orderCode,
+                                        )
+                                        .catch(() => null);
+                                    }
+                                    loadBookings(false);
+                                  }
+                                } catch (err: any) {
+                                  Toast.show({
+                                    type: 'error',
+                                    text1: 'Không thể mở cổng thanh toán',
+                                    text2:
+                                      err?.response?.data?.message ||
+                                      err?.message ||
+                                      'Vui lòng thử lại',
+                                  });
+                                } finally {
+                                  setPayingBookingId(null);
+                                }
+                              }}
+                              style={{ flex: 1 }}
+                            >
+                              <LinearGradient
+                                colors={['#D97706', '#F59E0B']}
+                                start={{ x: 0, y: 0 }}
+                                end={{ x: 1, y: 0 }}
+                                style={styles.trackBtnPrimary}
+                              >
+                                {payingBookingId === b.id ? (
+                                  <ActivityIndicator
+                                    size="small"
+                                    color="#FFFFFF"
+                                  />
+                                ) : (
+                                  <>
+                                    <CreditCard
+                                      size={15}
+                                      color="#FFFFFF"
+                                      weight="fill"
+                                    />
+                                    <Text style={styles.trackBtnPrimaryText}>
+                                      Thanh toán ngay
+                                    </Text>
+                                    <ArrowRight
+                                      size={15}
+                                      color="#FFFFFF"
+                                      weight="bold"
+                                    />
+                                  </>
+                                )}
+                              </LinearGradient>
+                            </Pressable>
+                          ) : (
+                            <Pressable
+                              onPress={() => openTrackingScreen(b)}
+                              style={{ flex: 1 }}
+                            >
                             {isLiveTrackingActive ? (
                               <LinearGradient
                                 colors={
@@ -1083,6 +1194,7 @@ export default function PassengerTripsScreen() {
                               </View>
                             )}
                           </Pressable>
+                          )}
 
                           {!isLiveTrackingActive && (
                             <Pressable

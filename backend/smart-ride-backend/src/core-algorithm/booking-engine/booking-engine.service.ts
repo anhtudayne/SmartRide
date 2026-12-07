@@ -443,7 +443,7 @@ export class BookingEngineService implements OnModuleDestroy {
             pickupWindowStart: newBookingEta.pickupWindowStart,
             pickupWindowEnd: newBookingEta.pickupWindowEnd,
             promisedPickupTime: null,
-            status: BookingStatus.CONFIRMED,
+            status: BookingStatus.PENDING,
             bookedAt: new Date(),
           },
           include: {
@@ -524,28 +524,7 @@ export class BookingEngineService implements OnModuleDestroy {
           },
         });
 
-        // Tạo thông báo xác nhận đặt vé cho hành khách mới và tài xế (Không spam khách cũ)
-        if (trip.driver?.userId) {
-          await tx.notification.createMany({
-            data: [
-              {
-                userId: passengerId,
-                notificationType: NotificationType.BOOKING_CONFIRMED,
-                title: 'Đặt chỗ thành công!',
-                body: `Tài xế ${trip.driver.user?.fullname || 'SmartRide'} (${trip.vehicle?.brand || ''} ${trip.vehicle?.model || ''} • ${trip.vehicle?.licensePlate || ''}) sẽ đón bạn tại ${pickupAddress}. Giờ đón chính xác sẽ được chốt 2 giờ trước khi khởi hành.`,
-                referenceId: createdBooking.id,
-              },
-              {
-                userId: trip.driver.userId,
-                notificationType: NotificationType.BOOKING_CONFIRMED,
-                title: 'Có hành khách mới ghép chuyến!',
-                body: `${createdBooking.passenger?.fullname || 'Hành khách'} vừa đặt ${seats} ghế từ ${pickupAddress} đến ${dropoffAddress}. Lộ trình 3 pha đã được tự động tối ưu.`,
-                referenceId: createdBooking.id,
-              },
-            ],
-          });
-        }
-
+        // Thông báo đặt vé thành công sẽ được gửi sau khi hành khách hoàn tất thanh toán (PayOS)
         return {
           createdBooking,
           savedRouteStops,
