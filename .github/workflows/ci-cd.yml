@@ -115,13 +115,13 @@ jobs:
         run: npm audit --omit=dev --audit-level=critical || true
 
       - name: Trivy Filesystem Vulnerability Scan
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: fs
-          scan-ref: backend/smart-ride-backend
-          severity: CRITICAL,HIGH
-          exit-code: '0'
-          ignore-unfixed: true
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/backend/smart-ride-backend:/src" \
+            aquasec/trivy:latest fs /src \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 0
 
   # ── Chặng 5: Đóng gói Docker & Push lên GHCR ──
   docker-publish:
@@ -163,12 +163,15 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Trivy Docker Image Scan
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: ${{ steps.meta.outputs.image }}:${{ github.sha }}
-          severity: CRITICAL,HIGH
-          exit-code: '0'
-          ignore-unfixed: true
+        run: |
+          docker run --rm \
+            -e TRIVY_USERNAME="${{ github.actor }}" \
+            -e TRIVY_PASSWORD="${{ secrets.GITHUB_TOKEN }}" \
+            aquasec/trivy:latest image \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 0 \
+            "${{ steps.meta.outputs.image }}:${{ github.sha }}"
 
   # ── Chặng 6: Triển khai tự động lên Render + Health Check + Alert ──
   deploy-render:
