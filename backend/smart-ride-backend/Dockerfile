@@ -1,5 +1,7 @@
 FROM node:24-alpine AS builder
 
+RUN apk add --no-cache openssl
+
 WORKDIR /app
 
 COPY package*.json ./
