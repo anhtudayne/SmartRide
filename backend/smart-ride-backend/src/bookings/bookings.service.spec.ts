@@ -9,40 +9,48 @@ describe('BookingsService — Refund Policy', () => {
   describe('calculateRefund', () => {
     const totalPrice = 500000;
 
-    it('should return 100% refund when >2h before departure', () => {
-      const departureTime = new Date(Date.now() + 3 * 60 * 60 * 1000); // 3h from now
+    it('should return 100% refund when >= 24h before targetArrivalTime / departure and not frozen', () => {
+      const targetArrival = new Date(Date.now() + 30 * 60 * 60 * 1000); // 30h from now
+      const departureTime = new Date(targetArrival.getTime() - 2 * 60 * 60 * 1000);
       const result = service.calculateRefund(
         totalPrice,
         departureTime,
-        TripStatus.PUBLISHED,
+        TripStatus.OPEN_FOR_BOOKING,
+        false,
+        targetArrival,
       );
 
       expect(result.percent).toBe(100);
       expect(result.amount).toBe(500000);
     });
 
-    it('should return 50% refund when within 2h of departure', () => {
-      const departureTime = new Date(Date.now() + 1 * 60 * 60 * 1000); // 1h from now
+    it('should return 0% refund when within < 24h of targetArrivalTime', () => {
+      const targetArrival = new Date(Date.now() + 20 * 60 * 60 * 1000); // 20h from now
+      const departureTime = new Date(targetArrival.getTime() - 2 * 60 * 60 * 1000);
       const result = service.calculateRefund(
         totalPrice,
         departureTime,
-        TripStatus.PUBLISHED,
+        TripStatus.PARTIALLY_BOOKED,
+        false,
+        targetArrival,
       );
 
-      expect(result.percent).toBe(50);
-      expect(result.amount).toBe(250000);
+      expect(result.percent).toBe(0);
+      expect(result.amount).toBe(0);
     });
 
-    it('should return 50% refund at exactly 1 minute before departure', () => {
-      const departureTime = new Date(Date.now() + 1 * 60 * 1000); // 1 minute from now
+    it('should return 0% refund when trip is already frozen even if > 24h away', () => {
+      const targetArrival = new Date(Date.now() + 30 * 60 * 60 * 1000);
       const result = service.calculateRefund(
         totalPrice,
-        departureTime,
-        TripStatus.PUBLISHED,
+        targetArrival,
+        TripStatus.PARTIALLY_BOOKED,
+        true,
+        targetArrival,
       );
 
-      expect(result.percent).toBe(50);
-      expect(result.amount).toBe(250000);
+      expect(result.percent).toBe(0);
+      expect(result.amount).toBe(0);
     });
 
     it('should return 0% refund after departure time has passed', () => {
@@ -58,7 +66,7 @@ describe('BookingsService — Refund Policy', () => {
     });
 
     it('should return 0% refund when trip is IN_PROGRESS (regardless of time)', () => {
-      const departureTime = new Date(Date.now() + 5 * 60 * 60 * 1000); // 5h from now
+      const departureTime = new Date(Date.now() + 30 * 60 * 60 * 1000);
       const result = service.calculateRefund(
         totalPrice,
         departureTime,
@@ -67,19 +75,6 @@ describe('BookingsService — Refund Policy', () => {
 
       expect(result.percent).toBe(0);
       expect(result.amount).toBe(0);
-    });
-
-    it('should correctly calculate 50% for odd amounts (round)', () => {
-      const oddPrice = 333333;
-      const departureTime = new Date(Date.now() + 1.5 * 60 * 60 * 1000); // 1.5h
-      const result = service.calculateRefund(
-        oddPrice,
-        departureTime,
-        TripStatus.PUBLISHED,
-      );
-
-      expect(result.percent).toBe(50);
-      expect(result.amount).toBe(Math.round(oddPrice * 0.5));
     });
   });
 

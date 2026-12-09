@@ -54,7 +54,7 @@ export class MatrixFilterService {
       const entryPoint: LatLng =
         trip.entryPointLat && trip.entryPointLng
           ? { lat: trip.entryPointLat, lng: trip.entryPointLng }
-          : destination;
+          : origin;
 
       const pCoord: LatLng = { lat: dto.pickup.lat, lng: dto.pickup.lng };
       const dCoord: LatLng = { lat: dto.dropoff.lat, lng: dto.dropoff.lng };
@@ -109,8 +109,13 @@ export class MatrixFilterService {
           tauDropoffToDestSec = dDetour.tauStopToDestSec;
           dropoffDetourSec = dDetour.detourSec;
 
-          // H8: Kiểm tra Detour hướng tuyến vùng đích
+          // H8: Kiểm tra Isochrone vùng đích: tau(D, B) <= T_B
           const maxDropoffLimitSec = (trip.dropoffTimeLimitMin || 15) * 60;
+          if (tauDropoffToDestSec > maxDropoffLimitSec) {
+            continue; // Điểm trả vượt quá bán kính thời gian vùng đích -> Loại
+          }
+
+          // H8: Kiểm tra Detour hướng tuyến vùng đích: Detour <= Delta_B
           const maxDetourBSec = maxDropoffLimitSec * deltaBFactor;
           if (dropoffDetourSec > maxDetourBSec) {
             continue; // Điểm trả đi vòng quá xa -> Loại

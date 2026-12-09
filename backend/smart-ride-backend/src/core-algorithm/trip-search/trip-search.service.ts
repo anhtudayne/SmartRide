@@ -1,10 +1,14 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { SqlFilterService } from './sql-filter.service.js';
 import { PostgisFilterService } from './postgis-filter.service.js';
 import { MatrixFilterService } from './matrix-filter.service.js';
 import { WhatifFilterService, WhatifPassedTrip } from './whatif-filter.service.js';
 import { MatchingScoreService } from '../optimization/matching-score.service.js';
+import {
+  EnRouteMeetingPoint,
+  EnRouteMeetingPointService,
+} from '../geo/en-route-meeting-point.service.js';
 import {
   SearchTripDto,
   TripSearchResponseDto,
@@ -22,6 +26,8 @@ export class TripSearchService {
     private readonly matrixFilter: MatrixFilterService,
     private readonly whatifFilter: WhatifFilterService,
     private readonly matchingScoreService: MatchingScoreService,
+    @Optional()
+    private readonly enRouteMeetingPoint?: EnRouteMeetingPointService,
   ) {}
 
   /**
@@ -73,85 +79,153 @@ export class TripSearchService {
       tripMap.set(String(t.matrixTrip.trip.id), t);
     }
 
-    const items: TripSearchItemDto[] = rankedCandidates.map((ranked) => {
-      const whatifData = tripMap.get(ranked.tripId)!;
-      const trip = whatifData.matrixTrip.trip;
-      const driverUser = trip.driver?.user;
-      const vehicle = trip.vehicle;
-
-      const pricePerSeat = Number(trip.pricePerSeat) || 100000;
-      const totalPrice = pricePerSeat * dto.seats;
-
-      const targetArrival =
-        (trip as any).targetArrivalTime ||
-        (trip as any).estimatedArrival ||
-        whatifData.etaDropoff;
-      const targetArrivalTimeStr =
-        targetArrival instanceof Date
-          ? targetArrival.toISOString()
-          : new Date(targetArrival).toISOString();
-
-      return {
-        tripId: trip.id,
-        targetArrivalTime: targetArrivalTimeStr,
-        finalDestinationAddress: trip.destinationAddress || undefined,
-        driver: {
-          id: trip.driverId,
-          name: driverUser?.fullname || (driverUser as any)?.fullName || 'Tài xế SmartRide',
-          avatarUrl: driverUser?.avatarUrl || null,
-          rating:
-            (trip.driver as any)?.statistics?.totalReviews > 0
-              ? (trip.driver as any)?.statistics?.rating || 4.5
-              : 5.0,
-          totalTrips: (trip.driver as any)?.statistics?.totalTrips ?? 0,
-          verified: !!(driverUser?.isVerified ?? (trip.driver as any)?.verifiedAt),
-        },
-        vehicle: {
-          id: vehicle?.id || 0,
-          model: vehicle ? `${vehicle.brand} ${vehicle.model}` : 'Toyota Vios',
-          licensePlate: vehicle?.licensePlate || '92A-123.45',
-          seatsTotal: vehicle?.seatCapacity || (vehicle as any)?.seatCount || 4,
-          availableSeats: trip.availableSeats,
-        },
-        pickup: {
-          address: dto.pickup.address || 'Điểm đón',
-          lat: dto.pickup.lat,
-          lng: dto.pickup.lng,
-          eta: whatifData.etaPickup.toISOString(),
-          etaRange: [
-            whatifData.etaPickupRange[0].toISOString(),
-            whatifData.etaPickupRange[1].toISOString(),
-          ],
-          mode: whatifData.matrixTrip.isDoorToDoorPickup
-            ? 'DOOR_TO_DOOR'
-            : 'EN_ROUTE',
-        },
-        dropoff: {
-          address: dto.dropoff.address || 'Điểm đến',
-          lat: dto.dropoff.lat,
-          lng: dto.dropoff.lng,
-          eta: whatifData.etaDropoff.toISOString(),
-          mode: whatifData.matrixTrip.isDoorToDoorDropoff
-            ? 'DOOR_TO_DOOR'
-            : 'EN_ROUTE',
-        },
-        inVehicleMin: whatifData.inVehicleMin,
-        pricePerSeat,
-        totalPrice,
-        matchScore: ranked.totalScore,
-        badges: ranked.badges,
-        acceptanceMode: 'AUTO_ACCEPT',
-        etaQuality: trip.isFrozen ? 'COMMITTED' : 'ESTIMATED',
-        luggagePolicy: trip.luggagePolicy,
-        driverNote: trip.driverNote || null,
-        images: Array.isArray((trip as any).images) ? (trip as any).images : [],
-      };
-    });
-
-    // Phân trang kết quả
-    const total = items.length;
+    // Phân trang trước rồi mới phân giải Trạm Xăng dọc tuyến cho đúng các chuyến trả về (tiết kiệm quota VietMap API)
+    const total = rankedCandidates.length;
     const startIndex = (page - 1) * limit;
-    const paginatedItems = items.slice(startIndex, startIndex + limit);
+    const pagedRanked = rankedCandidates.slice(startIndex, startIndex + limit);
+
+    const paginatedItems: TripSearchItemDto[] = await Promise.all(
+      pagedRanked.map(async (ranked) => {
+        const whatifData = tripMap.get(ranked.tripId)!;
+        const matrixTrip = whatifData.matrixTrip;
+        const trip = matrixTrip.trip;
+        const driverUser = trip.driver?.user;
+        const vehicle = trip.vehicle;
+
+        const pricePerSeat = Number(trip.pricePerSeat) || 100000;
+        const totalPrice = pricePerSeat * dto.seats;
+
+        const targetArrival =
+          (trip as any).targetArrivalTime ||
+          (trip as any).estimatedArrival ||
+          whatifData.etaDropoff;
+        const targetArrivalTimeStr =
+          targetArrival instanceof Date
+            ? targetArrival.toISOString()
+            : new Date(targetArrival).toISOString();
+
+        const isEnRoutePickup = !matrixTrip.isDoorToDoorPickup;
+        const isEnRouteDropoff = !matrixTrip.isDoorToDoorDropoff;
+
+        let pickupMeetingPoint: EnRouteMeetingPoint | undefined;
+        let dropoffMeetingPoint: EnRouteMeetingPoint | undefined;
+
+        if (this.enRouteMeetingPoint && (isEnRoutePickup || isEnRouteDropoff)) {
+          const resolvedPair = await this.enRouteMeetingPoint
+            .resolveMeetingPointPair({
+              pickupInput:
+                isEnRoutePickup && matrixTrip.closestPickupOnRoute
+                  ? {
+                      tripId: trip.id,
+                      passengerPoint: { lat: dto.pickup.lat, lng: dto.pickup.lng },
+                      closestOnRoute: matrixTrip.closestPickupOnRoute,
+                      routeFraction: matrixTrip.pickupFraction,
+                      fallbackWalkDistanceMeters: matrixTrip.pickupWalkDistanceMeters,
+                      role: 'PICKUP',
+                    }
+                  : undefined,
+              dropoffInput:
+                isEnRouteDropoff && matrixTrip.closestDropoffOnRoute
+                  ? {
+                      tripId: trip.id,
+                      passengerPoint: { lat: dto.dropoff.lat, lng: dto.dropoff.lng },
+                      closestOnRoute: matrixTrip.closestDropoffOnRoute,
+                      routeFraction: matrixTrip.dropoffFraction,
+                      fallbackWalkDistanceMeters: matrixTrip.dropoffWalkDistanceMeters,
+                      role: 'DROPOFF',
+                    }
+                  : undefined,
+              fallbackPickupFraction: matrixTrip.pickupFraction,
+              fallbackDropoffFraction: matrixTrip.dropoffFraction,
+            })
+            .catch(() => ({ pickup: undefined, dropoff: undefined }));
+
+          pickupMeetingPoint = resolvedPair.pickup;
+          dropoffMeetingPoint = resolvedPair.dropoff;
+        }
+
+        const pickupWalkM =
+          pickupMeetingPoint?.walkDistanceMeters ??
+          (isEnRoutePickup ? matrixTrip.pickupWalkDistanceMeters : undefined);
+        const dropoffWalkM =
+          dropoffMeetingPoint?.walkDistanceMeters ??
+          (isEnRouteDropoff ? matrixTrip.dropoffWalkDistanceMeters : undefined);
+
+        return {
+          tripId: trip.id,
+          targetArrivalTime: targetArrivalTimeStr,
+          finalDestinationAddress: trip.destinationAddress || undefined,
+          driver: {
+            id: trip.driverId,
+            name: driverUser?.fullname || (driverUser as any)?.fullName || 'Tài xế SmartRide',
+            avatarUrl: driverUser?.avatarUrl || null,
+            rating:
+              (trip.driver as any)?.statistics?.totalReviews > 0
+                ? (trip.driver as any)?.statistics?.rating || 4.5
+                : 5.0,
+            totalTrips: (trip.driver as any)?.statistics?.totalTrips ?? 0,
+            verified: !!(driverUser?.isVerified ?? (trip.driver as any)?.verifiedAt),
+          },
+          vehicle: {
+            id: vehicle?.id || 0,
+            model: vehicle ? `${vehicle.brand} ${vehicle.model}` : 'Toyota Vios',
+            licensePlate: vehicle?.licensePlate || '92A-123.45',
+            seatsTotal: vehicle?.seatCapacity || (vehicle as any)?.seatCount || 4,
+            availableSeats: trip.availableSeats,
+          },
+          pickup: {
+            address: dto.pickup.address || 'Điểm đón',
+            lat: dto.pickup.lat,
+            lng: dto.pickup.lng,
+            eta: whatifData.etaPickup.toISOString(),
+            etaRange: [
+              whatifData.etaPickupRange[0].toISOString(),
+              whatifData.etaPickupRange[1].toISOString(),
+            ],
+            mode: matrixTrip.isDoorToDoorPickup ? 'DOOR_TO_DOOR' : 'EN_ROUTE',
+            walkDistanceMeters: pickupWalkM,
+            meetingPoint: pickupMeetingPoint
+              ? {
+                  name: pickupMeetingPoint.name,
+                  address: pickupMeetingPoint.address,
+                  lat: pickupMeetingPoint.lat,
+                  lng: pickupMeetingPoint.lng,
+                  type: pickupMeetingPoint.meetingPointType,
+                  walkDistanceMeters: pickupMeetingPoint.walkDistanceMeters,
+                }
+              : undefined,
+          },
+          dropoff: {
+            address: dto.dropoff.address || 'Điểm đến',
+            lat: dto.dropoff.lat,
+            lng: dto.dropoff.lng,
+            eta: whatifData.etaDropoff.toISOString(),
+            mode: matrixTrip.isDoorToDoorDropoff ? 'DOOR_TO_DOOR' : 'EN_ROUTE',
+            walkDistanceMeters: dropoffWalkM,
+            meetingPoint: dropoffMeetingPoint
+              ? {
+                  name: dropoffMeetingPoint.name,
+                  address: dropoffMeetingPoint.address,
+                  lat: dropoffMeetingPoint.lat,
+                  lng: dropoffMeetingPoint.lng,
+                  type: dropoffMeetingPoint.meetingPointType,
+                  walkDistanceMeters: dropoffMeetingPoint.walkDistanceMeters,
+                }
+              : undefined,
+          },
+          inVehicleMin: whatifData.inVehicleMin,
+          pricePerSeat,
+          totalPrice,
+          matchScore: ranked.totalScore,
+          badges: ranked.badges,
+          acceptanceMode: 'AUTO_ACCEPT',
+          etaQuality: trip.isFrozen ? 'COMMITTED' : 'ESTIMATED',
+          luggagePolicy: trip.luggagePolicy,
+          driverNote: trip.driverNote || null,
+          images: Array.isArray((trip as any).images) ? (trip as any).images : [],
+        };
+      }),
+    );
 
     const elapsedMs = Date.now() - startTime;
     this.logger.log(`Hoàn thành tìm chuyến trong ${elapsedMs}ms, trả về ${paginatedItems.length}/${total} chuyến`);

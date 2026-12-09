@@ -20,6 +20,7 @@ export interface DriverLocationEventPayload {
   speed?: number;
   heading?: number;
   timestamp?: string;
+  isSimulated?: boolean;
 }
 
 export interface PersonalizedEtaEventPayload {
@@ -83,6 +84,14 @@ export interface TripFrozenEventPayload {
   timestamp: string;
 }
 
+export interface TripDelayedEventPayload {
+  tripId: number;
+  delayMinutes: number;
+  reason: string;
+  reportedAt: string;
+  timestamp: string;
+}
+
 class TrackingSocketManager {
   private socket: Socket | null = null;
   private currentToken: string | null = null;
@@ -90,7 +99,7 @@ class TrackingSocketManager {
   private connectionListeners = new Set<(connected: boolean) => void>();
   private activeSubscriptions = new Map<
     number,
-    { tripId: number; bookingId?: number }
+    { tripId: number; bookingId?: number; refCount: number }
   >();
 
   public connect(): Socket | null {
@@ -117,8 +126,11 @@ class TrackingSocketManager {
       this.currentToken = token;
       this.socket = io(`${wsBase}/tracking`, {
         transports: ['websocket', 'polling'],
-        auth: {
-          token,
+        // Dynamic auth callback: luôn lấy JWT mới nhất từ store mỗi lần reconnect (tránh stale token khi chuyến dài 3-5h)
+        auth: (cb) => {
+          const freshToken = useAuthStore.getState().accessToken || this.currentToken;
+          this.currentToken = freshToken;
+          cb({ token: freshToken });
         },
         reconnection: true,
         reconnectionAttempts: Infinity,
@@ -130,7 +142,10 @@ class TrackingSocketManager {
         this.notifyConnectionChange(true);
         // Tự động đăng ký lại toàn bộ phòng đang theo dõi khi Socket.IO kết nối lại
         for (const sub of this.activeSubscriptions.values()) {
-          this.socket?.emit('trip:subscribe', sub);
+          this.socket?.emit('trip:subscribe', {
+            tripId: sub.tripId,
+            ...(sub.bookingId !== undefined ? { bookingId: sub.bookingId } : {}),
+          });
         }
       });
 
@@ -160,14 +175,23 @@ class TrackingSocketManager {
 
   public subscribeTrip(tripId: number | string, bookingId?: number | string) {
     const numericTripId = Number(tripId);
+    const numericBookingId =
+      bookingId !== undefined && bookingId !== null ? Number(bookingId) : undefined;
+
+    const existing = this.activeSubscriptions.get(numericTripId);
+    const nextRefCount = (existing?.refCount ?? 0) + 1;
+    const finalBookingId = numericBookingId ?? existing?.bookingId;
+
+    this.activeSubscriptions.set(numericTripId, {
+      tripId: numericTripId,
+      bookingId: finalBookingId,
+      refCount: nextRefCount,
+    });
+
     const payload: { tripId: number; bookingId?: number } = {
       tripId: numericTripId,
+      ...(finalBookingId !== undefined ? { bookingId: finalBookingId } : {}),
     };
-    if (bookingId !== undefined && bookingId !== null) {
-      payload.bookingId = Number(bookingId);
-    }
-
-    this.activeSubscriptions.set(numericTripId, payload);
 
     const s = this.connect();
     if (!s) return;
@@ -179,6 +203,15 @@ class TrackingSocketManager {
 
   public unsubscribeTrip(tripId: number | string) {
     const numericTripId = Number(tripId);
+    const existing = this.activeSubscriptions.get(numericTripId);
+    if (existing && existing.refCount > 1) {
+      this.activeSubscriptions.set(numericTripId, {
+        ...existing,
+        refCount: existing.refCount - 1,
+      });
+      return;
+    }
+
     this.activeSubscriptions.delete(numericTripId);
     if (!this.socket) return;
     this.socket.emit('trip:unsubscribe', { tripId: numericTripId });

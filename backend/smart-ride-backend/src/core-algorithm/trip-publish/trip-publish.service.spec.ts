@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TripPublishService } from './trip-publish.service.js';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 
 describe('TripPublishService', () => {
   let service: TripPublishService;
@@ -26,6 +26,13 @@ describe('TripPublishService', () => {
       vehicle: {
         findFirst: vi.fn(),
       },
+      verificationRecord: {
+        findMany: vi.fn().mockResolvedValue([{ status: 'APPROVED' }]),
+      },
+      driverWallet: {
+        findUnique: vi.fn().mockResolvedValue({ balance: 500000, minimumBalance: 100000 }),
+      },
+      $transaction: vi.fn((callback: (tx: any) => Promise<any>) => callback(mockPrisma)),
     };
 
     mockPostgis = {
@@ -81,12 +88,7 @@ describe('TripPublishService', () => {
     };
 
     mockSysConfig = {
-      getNumber: vi.fn().mockImplementation((key: string) => {
-        if (key === 'DELTA_A_FACTOR') return Promise.resolve(1.0);
-        if (key === 'H_A_MIN') return Promise.resolve(45);
-        if (key === 'H_A_FACTOR') return Promise.resolve(3);
-        return Promise.resolve(1);
-      }),
+      getNumber: vi.fn().mockResolvedValue(1),
     };
 
     service = new TripPublishService(
@@ -169,6 +171,14 @@ describe('TripPublishService', () => {
       optimizationMode: 'BALANCED',
     };
 
+    const approvedVehicle = {
+      id: 10,
+      driverId: 1,
+      isActive: true,
+      seatCapacity: 7,
+      verification: { status: 'APPROVED' },
+    };
+
     it('should throw BadRequestException if distance < 20km', async () => {
       mockPostgis.calcDistanceMeters.mockResolvedValue(15000); // 15km < 20km
 
@@ -185,6 +195,23 @@ describe('TripPublishService', () => {
       await expect(service.createTrip(1, pastDto)).rejects.toThrow(BadRequestException);
     });
 
+    it('should throw ForbiddenException if driver profile is not APPROVED', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.verificationRecord.findMany.mockResolvedValue([{ status: 'PENDING' }]);
+
+      await expect(service.createTrip(1, validDto)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should throw BadRequestException if wallet balance is below minimumBalance', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.driverWallet.findUnique.mockResolvedValue({
+        balance: 50000,
+        minimumBalance: 100000,
+      });
+
+      await expect(service.createTrip(1, validDto)).rejects.toThrow(BadRequestException);
+    });
+
     it('should throw NotFoundException if vehicle does not belong to driver', async () => {
       mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
       mockPrisma.vehicle.findFirst.mockResolvedValue(null);
@@ -192,17 +219,39 @@ describe('TripPublishService', () => {
       await expect(service.createTrip(1, validDto)).rejects.toThrow(NotFoundException);
     });
 
-    it('should throw BadRequestException if driver has conflicting trip', async () => {
+    it('should throw ForbiddenException if vehicle is still PENDING approval', async () => {
       mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
-      mockPrisma.vehicle.findFirst.mockResolvedValue({ id: 10, driverId: 1, isActive: true });
+      mockPrisma.vehicle.findFirst.mockResolvedValue({
+        ...approvedVehicle,
+        verification: { status: 'PENDING' },
+      });
+
+      await expect(service.createTrip(1, validDto)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should throw BadRequestException if seatsOffered exceeds vehicle passenger capacity (seatCapacity - 1)', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.vehicle.findFirst.mockResolvedValue({
+        ...approvedVehicle,
+        seatCapacity: 4, // max 3 passenger seats
+      });
+
+      await expect(service.createTrip(1, { ...validDto, seatsOffered: 4 })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('should throw BadRequestException if driver has conflicting trip interval', async () => {
+      mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
+      mockPrisma.vehicle.findFirst.mockResolvedValue(approvedVehicle);
       mockPrisma.trip.findFirst.mockResolvedValue({ id: 99 }); // Conflicting trip exists
 
       await expect(service.createTrip(1, validDto)).rejects.toThrow(BadRequestException);
     });
 
-    it('should successfully create trip, route stops, and save PostGIS geometries', async () => {
+    it('should successfully create trip atomically inside $transaction, route stops, and save PostGIS geometries', async () => {
       mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
-      mockPrisma.vehicle.findFirst.mockResolvedValue({ id: 10, driverId: 1, isActive: true });
+      mockPrisma.vehicle.findFirst.mockResolvedValue(approvedVehicle);
       mockPrisma.trip.findFirst.mockResolvedValue(null);
       mockPrisma.trip.create.mockResolvedValue({ id: 123 });
 
@@ -214,8 +263,14 @@ describe('TripPublishService', () => {
       expect(response.entryPoint).toEqual({ lat: 15.95, lng: 108.25 });
       expect(response.highwaySegmentPolyline).toBe('mock_highway_segment_polyline');
 
-      // Verifications
-      expect(mockPrisma.trip.create).toHaveBeenCalled();
+      // Verify atomic transaction + writes
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.trip.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          bookingCutoffMin: 1440,
+          freezeBeforeMin: 1440,
+        }),
+      });
       expect(mockPrisma.routeDetail.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           highwaySegmentPolyline: expect.any(String),
@@ -228,6 +283,7 @@ describe('TripPublishService', () => {
           pickupZoneGeoJson: expect.any(String),
           dropoffZoneGeoJson: expect.any(String),
         }),
+        mockPrisma,
       );
       expect(mockPrisma.routeStop.createMany).toHaveBeenCalledWith({
         data: expect.arrayContaining([
@@ -237,9 +293,9 @@ describe('TripPublishService', () => {
       });
     });
 
-    it('should compute initial departure and save targetArrivalTime when targetArrivalTime is provided (R1)', async () => {
+    it('should always compute authoritative departureTime on server from targetArrivalTime - routeDurationSec (R1)', async () => {
       mockPostgis.calcDistanceMeters.mockResolvedValue(130000);
-      mockPrisma.vehicle.findFirst.mockResolvedValue({ id: 10, driverId: 1, isActive: true });
+      mockPrisma.vehicle.findFirst.mockResolvedValue(approvedVehicle);
       mockPrisma.trip.findFirst.mockResolvedValue(null);
       mockPrisma.trip.create.mockImplementation(({ data }: any) => Promise.resolve({ id: 456, ...data }));
 
@@ -248,9 +304,12 @@ describe('TripPublishService', () => {
       const targetArrivalIso = new Date(targetArrivalMs).toISOString();
       const expectedDepIso = new Date(targetArrivalMs - 7200 * 1000).toISOString();
 
+      // Even if client sends a mismatched departureTime, server MUST compute targetArrival - routeDurationSec
+      const mismatchedClientDepIso = new Date(targetArrivalMs + 3600 * 1000).toISOString();
+
       const targetDto = {
         ...validDto,
-        departureTime: undefined,
+        departureTime: mismatchedClientDepIso,
         targetArrivalTime: targetArrivalIso,
         routeDurationSec: 7200,
       };
@@ -261,7 +320,7 @@ describe('TripPublishService', () => {
       expect(res.targetArrivalTime).toBe(targetArrivalIso);
       expect(res.departureTime).toBe(expectedDepIso);
 
-      // Verify Prisma create called with targetArrivalTime
+      // Verify Prisma create called with authoritative server-computed departureTime
       expect(mockPrisma.trip.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           targetArrivalTime: new Date(targetArrivalIso),

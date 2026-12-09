@@ -19,6 +19,8 @@ import { CreateTripDto } from './dto/create-trip.dto.js';
 import { UpdateTripDto } from './dto/update-trip.dto.js';
 import { StartTripDto } from './dto/start-trip.dto.js';
 import { UpdateStopStatusDto } from './dto/update-stop-status.dto.js';
+import { ReportDelayDto } from './dto/report-delay.dto.js';
+import { ReportSosDto } from './dto/report-sos.dto.js';
 import { CurrentUser, Roles } from '../common/decorators/index.js';
 import { Role } from '@prisma/client';
 
@@ -28,9 +30,11 @@ import { Role } from '@prisma/client';
 export class TripsController {
   constructor(private readonly tripsService: TripsService) {}
 
-  @Post()
+  @Post('legacy')
   @Roles(Role.DRIVER)
-  @ApiOperation({ summary: 'UC-11: Đăng chuyến mới' })
+  @ApiOperation({
+    summary: 'UC-11 (Legacy): Đăng chuyến cơ bản — luồng chính sử dụng POST /api/v1/trips của TripPublishController',
+  })
   @ApiResponse({
     status: 201,
     description: 'Chuyến đã được đăng',
@@ -130,6 +134,34 @@ export class TripsController {
     return this.tripsService.resetTestTrip(id, driverId);
   }
 
+  @Post(':id/report-delay')
+  @Roles(Role.DRIVER)
+  @ApiOperation({
+    summary: 'Artifact 4 & 5: Tài xế gửi cảnh báo trễ giờ thật tới toàn bộ hành khách trên chuyến',
+  })
+  @ApiResponse({ status: 200, description: 'Đã gửi thông báo trễ giờ tới hành khách' })
+  reportDelay(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+    @Body() dto: ReportDelayDto,
+  ) {
+    return this.tripsService.reportTripDelay(id, driverId, dto);
+  }
+
+  @Post(':id/sos')
+  @Roles(Role.DRIVER)
+  @ApiOperation({
+    summary: 'Artifact 4: Tài xế gửi tín hiệu khẩn cấp SOS kèm toạ độ GPS về trung tâm điều hành',
+  })
+  @ApiResponse({ status: 200, description: 'Đã ghi nhận tín hiệu khẩn cấp SOS' })
+  reportSos(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+    @Body() dto: ReportSosDto,
+  ) {
+    return this.tripsService.reportTripSos(id, driverId, dto);
+  }
+
   @Patch(':tripId/stops/:stopId/status')
   @Roles(Role.DRIVER, Role.ADMIN)
   @ApiOperation({
@@ -167,7 +199,7 @@ export class TripsController {
   @Get(':id/tracking-overview')
   @ApiOperation({
     summary:
-      'Sprint 6 (Section D.4): Tải trạng thái tracking tức thì (Tự động lọc bảo mật riêng tư theo Role PASSENGER / DRIVER)',
+      'Sprint 6 (Section D.4): Tải trạng thái tracking tức thì (Tự động lọc bảo mật riêng tư theo Role PASSENGER / DRIVER, hỗ trợ lat/lng trực tiếp để vẽ tuyến theo vị trí xe)',
   })
   @ApiResponse({
     status: 200,
@@ -179,16 +211,28 @@ export class TripsController {
     @CurrentUser('role') role: string,
     @CurrentUser('driverId') driverId?: number,
     @Query('bookingId') bookingId?: string,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
   ) {
     const parsedBookingId =
       bookingId && !Number.isNaN(Number(bookingId))
         ? Number(bookingId)
+        : undefined;
+    const parsedLat =
+      lat !== undefined && lat !== '' && !Number.isNaN(Number(lat))
+        ? Number(lat)
+        : undefined;
+    const parsedLng =
+      lng !== undefined && lng !== '' && !Number.isNaN(Number(lng))
+        ? Number(lng)
         : undefined;
     return this.tripsService.getTrackingOverview(id, {
       userId,
       role,
       driverId,
       bookingId: parsedBookingId,
+      liveLat: parsedLat,
+      liveLng: parsedLng,
     });
   }
 

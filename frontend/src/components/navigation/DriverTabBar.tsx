@@ -63,6 +63,7 @@ export default function DriverTabBar({ state, descriptors, navigation }: DriverT
   if (
     currentRouteName === 'publish' ||
     currentRouteName === 'active-trip' ||
+    currentRouteName === 'active-trip-simulator' ||
     (currentRouteName && !VISIBLE_TABS.includes(currentRouteName))
   ) {
     return null;

@@ -3,6 +3,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
@@ -46,14 +47,25 @@ export class BookingsService {
   }
 
   /**
-   * UC-03: Xác nhận điểm đón
+   * UC-03: Cập nhật ghi chú địa chỉ điểm đón (chặn đổi tọa độ > 50m làm sai lệch lộ trình 3 pha, chặn sau Freeze / IN_PROGRESS)
    */
   async updatePickupPoint(
     bookingId: number,
     passengerId: number,
     dto: UpdatePickupPointDto,
   ) {
-    const booking = await this.findOneWithOwnership(bookingId, passengerId);
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: { trip: true },
+    });
+
+    if (!booking) {
+      throw new NotFoundException('Booking không tồn tại');
+    }
+
+    if (booking.passengerId !== passengerId) {
+      throw new ForbiddenException('Bạn không phải chủ booking');
+    }
 
     if (
       booking.status !== BookingStatus.PENDING &&
@@ -64,13 +76,55 @@ export class BookingsService {
       );
     }
 
-    return this.prisma.booking.update({
-      where: { id: bookingId },
-      data: {
-        pickupAddress: dto.pickupAddress,
-        pickupLat: dto.pickupLat,
-        pickupLng: dto.pickupLng,
-      },
+    if (
+      booking.trip?.isFrozen ||
+      booking.trip?.status === TripStatus.IN_PROGRESS ||
+      booking.trip?.status === TripStatus.COMPLETED
+    ) {
+      throw new ConflictException(
+        'Chuyến xe đã chốt lịch trình (Freeze T-24h) hoặc đang di chuyển, không thể thay đổi điểm đón',
+      );
+    }
+
+    // Chặn dời tọa độ quá 50m trực tiếp mà không qua tái tối ưu Held-Karp + kiểm tra ràng buộc C1-C7
+    const shiftMeters = this.haversineMeters(
+      booking.pickupLat,
+      booking.pickupLng,
+      dto.pickupLat,
+      dto.pickupLng,
+    );
+    if (shiftMeters > 50) {
+      throw new BadRequestException(
+        'Không thể dời tọa độ điểm đón quá 50m sau khi đã tối ưu lộ trình. Vui lòng huỷ vé và đặt lại với điểm đón mới.',
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.booking.update({
+        where: { id: bookingId },
+        data: {
+          pickupAddress: dto.pickupAddress,
+          pickupLat: dto.pickupLat,
+          pickupLng: dto.pickupLng,
+        },
+      });
+
+      // Đồng bộ nhãn địa chỉ & tọa độ tinh chỉnh sang bảng route_stops tương ứng
+      if (tx.routeStop && typeof tx.routeStop.updateMany === 'function') {
+        await tx.routeStop.updateMany({
+          where: {
+            bookingId,
+            stopType: 'PICKUP',
+          },
+          data: {
+            address: dto.pickupAddress,
+            latitude: dto.pickupLat,
+            longitude: dto.pickupLng,
+          },
+        });
+      }
+
+      return updated;
     });
   }
 
@@ -236,33 +290,54 @@ export class BookingsService {
   }
 
   /**
-   * Business rule: Hoàn tiền khi huỷ
-   * >2h trước khởi hành = 100%
-   * Trong vòng 2h = 50%
-   * Sau khi tài xế bắt đầu = 0%
+   * Business rule: Hoàn tiền khi huỷ (đồng bộ 100% với BookingEngineService & mốc Freeze T-24h)
+   * - Trước mốc chốt lịch (targetArrivalTime - 24h hoặc departureTime - 24h) & chưa Freeze: hoàn 100%
+   * - Trong vòng < 24h / đã Freeze / chuyến đang chạy: không hoàn tiền (0%)
    */
   calculateRefund(
     totalPrice: number,
     departureTime: Date,
     tripStatus: TripStatus,
+    isFrozen = false,
+    targetArrivalTime?: Date | null,
   ): { percent: number; amount: number } {
-    // Sau khi tài xế đã bắt đầu chuyến
-    if (tripStatus === TripStatus.IN_PROGRESS) {
+    if (
+      tripStatus === TripStatus.IN_PROGRESS ||
+      tripStatus === TripStatus.COMPLETED ||
+      isFrozen
+    ) {
       return { percent: 0, amount: 0 };
     }
 
     const now = new Date();
-    const hoursBeforeDeparture =
-      (departureTime.getTime() - now.getTime()) / (1000 * 60 * 60);
+    const anchorDate = targetArrivalTime
+      ? new Date(targetArrivalTime)
+      : new Date(departureTime);
+    const hoursBeforeAnchor =
+      (anchorDate.getTime() - now.getTime()) / (1000 * 60 * 60);
 
-    if (hoursBeforeDeparture > 2) {
-      return { percent: 100, amount: totalPrice };
+    if (hoursBeforeAnchor < 24) {
+      return { percent: 0, amount: 0 };
     }
 
-    if (hoursBeforeDeparture > 0) {
-      return { percent: 50, amount: Math.round(totalPrice * 0.5) };
-    }
+    return { percent: 100, amount: totalPrice };
+  }
 
-    return { percent: 0, amount: 0 };
+  private haversineMeters(
+    lat1: number,
+    lng1: number,
+    lat2: number,
+    lng2: number,
+  ): number {
+    const R = 6371000;
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLng = ((lng2 - lng1) * Math.PI) / 180;
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos((lat1 * Math.PI) / 180) *
+        Math.cos((lat2 * Math.PI) / 180) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 }

@@ -99,7 +99,7 @@ export default function SimulatorScreen() {
           style={styles.openDriverMapBtn}
           onPress={() =>
             router.push({
-              pathname: '/(driver)/active-trip',
+              pathname: '/(driver)/active-trip-simulator' as any,
               params: { tripId: String(selectedTripId) },
             })
           }

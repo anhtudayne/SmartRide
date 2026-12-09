@@ -55,6 +55,10 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { formatCurrency } from '@/utils/formatters';
+import {
+  parseEnRouteAddress,
+  formatHoldRemainingLabel,
+} from '@/utils/enRouteHelper';
 import { tripService } from '@/services/tripService';
 import { bookingService } from '@/services/bookingService';
 import { paymentService } from '@/services/paymentService';
@@ -164,6 +168,8 @@ function computeExpectedRefund(
   totalPrice: number,
   departureIso?: string,
   tripStatus?: string,
+  targetArrivalIso?: string | null,
+  isFrozen?: boolean,
 ) {
   if (tripStatus === 'IN_PROGRESS' || tripStatus === 'COMPLETED') {
     return {
@@ -174,24 +180,34 @@ function computeExpectedRefund(
       hoursLeft: 0,
     };
   }
-  if (!departureIso) {
+  if (isFrozen) {
+    return {
+      percent: 0,
+      amount: 0,
+      ruleLabel: 'Chuyến xe đã chốt lịch trình (Không hoàn tiền - 0%)',
+      isEligible: false,
+      hoursLeft: 0,
+    };
+  }
+  const anchorIso = targetArrivalIso || departureIso;
+  if (!anchorIso) {
     return {
       percent: 100,
       amount: totalPrice,
-      ruleLabel: 'Huỷ trước giờ khởi hành ≥ 24 tiếng (Hoàn tiền 100%)',
+      ruleLabel: 'Huỷ trước mốc chốt lịch 24 giờ (Hoàn tiền 100%)',
       isEligible: true,
       hoursLeft: 99,
     };
   }
   const hoursLeft =
-    (new Date(departureIso).getTime() - Date.now()) / (1000 * 60 * 60);
+    (new Date(anchorIso).getTime() - Date.now()) / (1000 * 60 * 60);
   const roundedHours = Math.max(0, Math.round(hoursLeft * 10) / 10);
   if (hoursLeft < 24) {
     return {
       percent: 0,
       amount: 0,
       ruleLabel:
-        'Huỷ trong vòng < 24 tiếng trước khởi hành (Không hoàn tiền - 0%)',
+        'Huỷ trong vòng < 24 tiếng trước giờ đến cam kết (Không hoàn tiền - 0%)',
       isEligible: false,
       hoursLeft: roundedHours,
     };
@@ -199,7 +215,7 @@ function computeExpectedRefund(
   return {
     percent: 100,
     amount: totalPrice,
-    ruleLabel: 'Huỷ trước giờ khởi hành ≥ 24 tiếng (Hoàn tiền 100%)',
+    ruleLabel: 'Huỷ trước mốc chốt lịch 24 giờ (Hoàn tiền 100%)',
     isEligible: true,
     hoursLeft: roundedHours,
   };
@@ -211,7 +227,6 @@ export default function PassengerTripsScreen() {
   const [activeTab, setActiveTab] = useState<PassengerBookingTab>('UPCOMING');
   const [bookings, setBookings] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [payingBookingId, setPayingBookingId] = useState<number | null>(null);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   // State cho Modal xác nhận Huỷ vé kèm chính sách hoàn tiền
@@ -221,6 +236,7 @@ export default function PassengerTripsScreen() {
     CANCEL_REASONS[0],
   );
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
+  const [payingBookingId, setPayingBookingId] = useState<number | null>(null);
   const [refundBankName, setRefundBankName] = useState<string>('Vietcombank');
   const [refundBankAccount, setRefundBankAccount] = useState<string>('');
   const [refundAccountHolder, setRefundAccountHolder] = useState<string>('');
@@ -413,9 +429,12 @@ export default function PassengerTripsScreen() {
       Number(cancelTarget.totalPrice || 0),
       cancelTarget.trip?.departureTime,
       cancelTarget.trip?.status,
+      cancelTarget.trip?.targetArrivalTime,
+      cancelTarget.trip?.isFrozen,
     );
 
-    if (currentRefundPreview.percent > 0) {
+    const hasCompletedPayment = cancelTarget.payment?.status === 'COMPLETED';
+    if (currentRefundPreview.percent > 0 && hasCompletedPayment) {
       if (!refundBankAccount.trim()) {
         Toast.show({
           type: 'error',
@@ -593,8 +612,48 @@ export default function PassengerTripsScreen() {
         Number(cancelTarget.totalPrice || 0),
         cancelTarget.trip?.departureTime,
         cancelTarget.trip?.status,
+        cancelTarget.trip?.targetArrivalTime,
+        cancelTarget.trip?.isFrozen,
       )
     : null;
+
+  const handleResumePendingPayment = async (b: any) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    setPayingBookingId(b.id);
+    try {
+      const payRes = await paymentService.createBookingPaymentLink(b.id);
+      if (payRes?.checkoutUrl) {
+        await WebBrowser.openBrowserAsync(payRes.checkoutUrl);
+      }
+      if (payRes?.orderCode) {
+        const statusRes = await paymentService.checkBookingPaymentStatus(
+          payRes.orderCode,
+        );
+        if (statusRes?.status === 'PAID') {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          Toast.show({
+            type: 'success',
+            text1: 'Thanh toán thành công! 🎉',
+            text2: `Vé #SR-${String(b.id).padStart(4, '0')} đã được xác nhận.`,
+          });
+        }
+      }
+      await loadBookings(true);
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        'Không thể mở trang thanh toán VietQR';
+      Toast.show({
+        type: 'error',
+        text1: 'Không thể thanh toán',
+        text2: typeof msg === 'string' ? msg : 'Vui lòng thử lại sau',
+      });
+      await loadBookings(true);
+    } finally {
+      setPayingBookingId(null);
+    }
+  };
 
   const openTrackingScreen = (b: any) => {
     Haptics.selectionAsync();
@@ -741,10 +800,11 @@ export default function PassengerTripsScreen() {
                 b.status === 'COMPLETED' ||
                 b.status === 'DROPPED_OFF' ||
                 b.trip?.status === 'COMPLETED';
-              const isPaid =
-                b.payment?.status === 'COMPLETED' ||
-                (b.status !== 'PENDING' && !isCancelled);
-              const isPendingPayment = !isCancelled && !isCompleted && !isPaid;
+              const isPendingPayment =
+                !isCancelled &&
+                !isCompleted &&
+                b.status === 'PENDING' &&
+                b.payment?.status !== 'COMPLETED';
               const isPickedUp =
                 !isCancelled &&
                 !isCompleted &&
@@ -792,7 +852,7 @@ export default function PassengerTripsScreen() {
               const ticketHeaderColors: [string, string] = isCancelled
                 ? ['#991B1B', '#DC2626']
                 : isPendingPayment
-                ? ['#B45309', '#F59E0B']
+                ? ['#D97706', '#F59E0B']
                 : isCompleted
                 ? ['#334155', '#475569']
                 : isPickedUp
@@ -933,33 +993,77 @@ export default function PassengerTripsScreen() {
                         </View>
                       )}
 
-                      {/* Lộ trình điểm đón -> điểm trả tinh gọn */}
-                      <View style={styles.routeBlock}>
-                        <View style={styles.routeRow}>
-                          <View style={styles.routeRail}>
-                            <View style={styles.dotPickup} />
-                            <View style={styles.routeConnector} />
-                          </View>
-                          <View style={styles.routeTextCol}>
-                            <Text style={styles.routeCaption}>ĐIỂM ĐÓN</Text>
-                            <Text style={styles.routeAddr} numberOfLines={2}>
-                              {b.pickupAddress || b.trip?.originAddress}
-                            </Text>
-                          </View>
-                        </View>
+                      {/* Lộ trình điểm đón -> điểm trả tinh gọn (đồng bộ Đón/Trả dọc tuyến & Trạm Xăng) */}
+                      {(() => {
+                        const pickupParsed = parseEnRouteAddress(
+                          b.pickupAddress || b.trip?.originAddress,
+                          { mode: b.pickupMode, forDriver: false },
+                        );
+                        const dropoffParsed = parseEnRouteAddress(
+                          b.dropoffAddress || b.trip?.destinationAddress,
+                          { mode: b.dropoffMode, forDriver: false },
+                        );
+                        return (
+                          <View style={styles.routeBlock}>
+                            <View style={styles.routeRow}>
+                              <View style={styles.routeRail}>
+                                <View style={styles.dotPickup} />
+                                <View style={styles.routeConnector} />
+                              </View>
+                              <View style={styles.routeTextCol}>
+                                <View style={styles.routeCaptionRow}>
+                                  <Text style={styles.routeCaption}>ĐIỂM ĐÓN</Text>
+                                  {pickupParsed.isEnRoute && (
+                                    <View style={styles.enRouteMiniBadge}>
+                                      <Text style={styles.enRouteMiniBadgeText}>
+                                        {pickupParsed.isGasStation
+                                          ? '⛽ Trạm xăng dọc tuyến'
+                                          : '📍 Đón dọc tuyến'}
+                                      </Text>
+                                    </View>
+                                  )}
+                                </View>
+                                <Text style={styles.routeAddr} numberOfLines={2}>
+                                  {pickupParsed.cleanAddress}
+                                </Text>
+                                {pickupParsed.walkNote && (
+                                  <Text style={styles.routeWalkHint}>
+                                    {pickupParsed.walkNote} ra điểm hẹn
+                                  </Text>
+                                )}
+                              </View>
+                            </View>
 
-                        <View style={styles.routeRow}>
-                          <View style={styles.routeRail}>
-                            <View style={styles.dotDropoff} />
+                            <View style={styles.routeRow}>
+                              <View style={styles.routeRail}>
+                                <View style={styles.dotDropoff} />
+                              </View>
+                              <View style={styles.routeTextCol}>
+                                <View style={styles.routeCaptionRow}>
+                                  <Text style={styles.routeCaption}>ĐIỂM TRẢ</Text>
+                                  {dropoffParsed.isEnRoute && (
+                                    <View style={styles.enRouteMiniBadge}>
+                                      <Text style={styles.enRouteMiniBadgeText}>
+                                        {dropoffParsed.isGasStation
+                                          ? '⛽ Trạm xăng dọc tuyến'
+                                          : '📍 Trả dọc tuyến'}
+                                      </Text>
+                                    </View>
+                                  )}
+                                </View>
+                                <Text style={styles.routeAddr} numberOfLines={2}>
+                                  {dropoffParsed.cleanAddress}
+                                </Text>
+                                {dropoffParsed.walkNote && (
+                                  <Text style={styles.routeWalkHint}>
+                                    {dropoffParsed.walkNote} về điểm đến
+                                  </Text>
+                                )}
+                              </View>
+                            </View>
                           </View>
-                          <View style={styles.routeTextCol}>
-                            <Text style={styles.routeCaption}>ĐIỂM TRẢ</Text>
-                            <Text style={styles.routeAddr} numberOfLines={2}>
-                              {b.dropoffAddress || b.trip?.destinationAddress}
-                            </Text>
-                          </View>
-                        </View>
-                      </View>
+                        );
+                      })()}
 
                       {/* Thông tin Tài xế & Biển số xe (tinh gọn — bỏ nút gọi & nhắn tin) */}
                       <View style={styles.driverStrip}>
@@ -1026,44 +1130,29 @@ export default function PassengerTripsScreen() {
                             {b.passengerCount || 1} ghế
                           </Text>
                           {!isCancelled && (
-                            <View
-                              style={[
-                                styles.paidChip,
-                                isPendingPayment && {
-                                  backgroundColor: '#FEF3C7',
-                                  borderColor: '#FDE68A',
-                                },
-                              ]}
-                            >
-                              {isPendingPayment ? (
-                                <>
-                                  <Clock
-                                    size={11}
-                                    color="#B45309"
-                                    weight="fill"
-                                  />
-                                  <Text
-                                    style={[
-                                      styles.paidChipText,
-                                      { color: '#B45309' },
-                                    ]}
-                                  >
-                                    Chưa thanh toán
-                                  </Text>
-                                </>
-                              ) : (
-                                <>
-                                  <CheckCircle
-                                    size={11}
-                                    color="#059669"
-                                    weight="fill"
-                                  />
-                                  <Text style={styles.paidChipText}>
-                                    Đã thanh toán
-                                  </Text>
-                                </>
-                              )}
-                            </View>
+                            isPendingPayment ? (
+                              <View style={styles.pendingPayChip}>
+                                <Clock
+                                  size={11}
+                                  color="#B45309"
+                                  weight="bold"
+                                />
+                                <Text style={styles.pendingPayChipText}>
+                                  {formatHoldRemainingLabel(b.createdAt, 10)}
+                                </Text>
+                              </View>
+                            ) : (
+                              <View style={styles.paidChip}>
+                                <CheckCircle
+                                  size={11}
+                                  color="#059669"
+                                  weight="fill"
+                                />
+                                <Text style={styles.paidChipText}>
+                                  Đã thanh toán
+                                </Text>
+                              </View>
+                            )
                           )}
                         </View>
 
@@ -1077,41 +1166,8 @@ export default function PassengerTripsScreen() {
                         <View style={styles.stubActionsRow}>
                           {isPendingPayment ? (
                             <Pressable
+                              onPress={() => handleResumePendingPayment(b)}
                               disabled={payingBookingId === b.id}
-                              onPress={async () => {
-                                Haptics.selectionAsync();
-                                setPayingBookingId(b.id);
-                                try {
-                                  const payRes =
-                                    await paymentService.createBookingPaymentLink(
-                                      b.id,
-                                    );
-                                  if (payRes?.checkoutUrl) {
-                                    await WebBrowser.openBrowserAsync(
-                                      payRes.checkoutUrl,
-                                    );
-                                    if (payRes.orderCode) {
-                                      await paymentService
-                                        .checkBookingPaymentStatus(
-                                          payRes.orderCode,
-                                        )
-                                        .catch(() => null);
-                                    }
-                                    loadBookings(false);
-                                  }
-                                } catch (err: any) {
-                                  Toast.show({
-                                    type: 'error',
-                                    text1: 'Không thể mở cổng thanh toán',
-                                    text2:
-                                      err?.response?.data?.message ||
-                                      err?.message ||
-                                      'Vui lòng thử lại',
-                                  });
-                                } finally {
-                                  setPayingBookingId(null);
-                                }
-                              }}
                               style={{ flex: 1 }}
                             >
                               <LinearGradient
@@ -1127,11 +1183,6 @@ export default function PassengerTripsScreen() {
                                   />
                                 ) : (
                                   <>
-                                    <CreditCard
-                                      size={15}
-                                      color="#FFFFFF"
-                                      weight="fill"
-                                    />
                                     <Text style={styles.trackBtnPrimaryText}>
                                       Thanh toán ngay
                                     </Text>
@@ -1149,51 +1200,51 @@ export default function PassengerTripsScreen() {
                               onPress={() => openTrackingScreen(b)}
                               style={{ flex: 1 }}
                             >
-                            {isLiveTrackingActive ? (
-                              <LinearGradient
-                                colors={
-                                  isPickedUp
-                                    ? ['#059669', '#10B981']
-                                    : ['#009EFD', '#00C896']
-                                }
-                                start={{ x: 0, y: 0 }}
-                                end={{ x: 1, y: 0 }}
-                                style={styles.trackBtnPrimary}
-                              >
-                                <NavigationArrow
-                                  size={15}
-                                  color="#FFFFFF"
-                                  weight="fill"
-                                />
-                                <Text style={styles.trackBtnPrimaryText}>
-                                  {isPickedUp
-                                    ? 'Đã lên xe • Xem hành trình'
-                                    : 'Theo dõi xe đang đến đón'}
-                                </Text>
-                                <ArrowRight
-                                  size={15}
-                                  color="#FFFFFF"
-                                  weight="bold"
-                                />
-                              </LinearGradient>
-                            ) : (
-                              <View style={styles.trackBtnSecondary}>
-                                <NavigationArrow
-                                  size={15}
-                                  color="#047857"
-                                  weight="fill"
-                                />
-                                <Text style={styles.trackBtnSecondaryText}>
-                                  Theo dõi chuyến đi
-                                </Text>
-                                <ArrowRight
-                                  size={14}
-                                  color="#047857"
-                                  weight="bold"
-                                />
-                              </View>
-                            )}
-                          </Pressable>
+                              {isLiveTrackingActive ? (
+                                <LinearGradient
+                                  colors={
+                                    isPickedUp
+                                      ? ['#059669', '#10B981']
+                                      : ['#009EFD', '#00C896']
+                                  }
+                                  start={{ x: 0, y: 0 }}
+                                  end={{ x: 1, y: 0 }}
+                                  style={styles.trackBtnPrimary}
+                                >
+                                  <NavigationArrow
+                                    size={15}
+                                    color="#FFFFFF"
+                                    weight="fill"
+                                  />
+                                  <Text style={styles.trackBtnPrimaryText}>
+                                    {isPickedUp
+                                      ? 'Đã lên xe • Xem hành trình'
+                                      : 'Theo dõi xe đang đến đón'}
+                                  </Text>
+                                  <ArrowRight
+                                    size={15}
+                                    color="#FFFFFF"
+                                    weight="bold"
+                                  />
+                                </LinearGradient>
+                              ) : (
+                                <View style={styles.trackBtnSecondary}>
+                                  <NavigationArrow
+                                    size={15}
+                                    color="#047857"
+                                    weight="fill"
+                                  />
+                                  <Text style={styles.trackBtnSecondaryText}>
+                                    Theo dõi chuyến đi
+                                  </Text>
+                                  <ArrowRight
+                                    size={14}
+                                    color="#047857"
+                                    weight="bold"
+                                  />
+                                </View>
+                              )}
+                            </Pressable>
                           )}
 
                           {!isLiveTrackingActive && (
@@ -1306,7 +1357,7 @@ export default function PassengerTripsScreen() {
                 {refundPreview && (
                   <Text style={styles.cancelSheetSub} numberOfLines={1}>
                     {refundPreview.hoursLeft !== undefined
-                      ? `Còn ${refundPreview.hoursLeft} tiếng trước giờ khởi hành`
+                      ? `Còn ${refundPreview.hoursLeft} tiếng trước giờ đến cam kết`
                       : refundPreview.ruleLabel}
                   </Text>
                 )}
@@ -1360,8 +1411,8 @@ export default function PassengerTripsScreen() {
                         ]}
                       >
                         {refundPreview.percent > 0
-                          ? 'Huỷ trước giờ khởi hành từ 24 tiếng'
-                          : 'Huỷ trong vòng dưới 24 tiếng trước giờ đi'}
+                          ? 'Huỷ trước mốc chốt lịch 24 tiếng'
+                          : 'Huỷ trong vòng dưới 24 tiếng trước giờ đến cam kết'}
                       </Text>
                     </View>
 
@@ -1403,8 +1454,10 @@ export default function PassengerTripsScreen() {
                 </View>
               )}
 
-              {/* ── Form tài khoản hoàn tiền (chỉ hiện khi hoàn > 0%) ── */}
-              {refundPreview && refundPreview.percent > 0 && (
+              {/* ── Form tài khoản hoàn tiền (chỉ hiện khi hoàn > 0% và vé đã thanh toán) ── */}
+              {refundPreview &&
+                refundPreview.percent > 0 &&
+                cancelTarget?.payment?.status === 'COMPLETED' && (
                 <View style={styles.bankFormWrapper}>
                   <View style={styles.bankHeadingRow}>
                     <Text style={styles.bankFormHeading}>
@@ -2106,6 +2159,29 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     letterSpacing: 0.4,
   },
+  routeCaptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  enRouteMiniBadge: {
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  enRouteMiniBadgeText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10,
+    color: '#5B21B6',
+  },
+  routeWalkHint: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11,
+    color: '#6D28D9',
+    marginTop: 2,
+  },
   routeAddr: {
     fontFamily: FontFamily.semiBold,
     fontSize: 13.5,
@@ -2248,6 +2324,20 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.semiBold,
     fontSize: 10.5,
     color: '#059669',
+  },
+  pendingPayChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: Radius.full,
+  },
+  pendingPayChipText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 10.5,
+    color: '#B45309',
   },
   stubPrice: {
     fontFamily: FontFamily.bold,

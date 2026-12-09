@@ -523,6 +523,148 @@ export class RealtimeEtaService {
   }
 
   /**
+   * Tính tổng quãng đường bộ ước lượng (mét) dọc theo chuỗi trạm đã chốt từ điểm mốc khởi đầu
+   * tới `targetStopId` (dùng làm mẫu số cố định `dTotal` cho thanh tiến trình 0% -> 100%,
+   * chống lỗi tụt/đứng cứng ở 5% khi server restart hoặc Simulator nhảy thẳng tới ngưỡng 5 phút).
+   * - Giai đoạn 1 (PICKUP): tổng quãng đường dọc `ORIGIN -> ... -> myPickupStop`
+   * - Giai đoạn 2 (DROPOFF): tổng quãng đường dọc `myPickupStop -> ... -> myDropoffStop`
+   */
+  public computePlannedChainDistanceM(params: {
+    allStops: Array<{
+      id: number;
+      stopOrder: number;
+      stopType: StopType | string;
+      bookingId?: number | null;
+      latitude: number;
+      longitude: number;
+    }>;
+    targetStopId: number;
+    targetStopType: StopType | string;
+    bookingId?: number | null;
+    originLat?: number | null;
+    originLng?: number | null;
+  }): number {
+    const {
+      allStops,
+      targetStopId,
+      targetStopType,
+      bookingId,
+      originLat,
+      originLng,
+    } = params;
+
+    const sorted = (allStops || [])
+      .slice()
+      .sort((a, b) => a.stopOrder - b.stopOrder);
+    const targetIdx = sorted.findIndex((s) => s.id === targetStopId);
+    if (targetIdx < 0) return 0;
+
+    let startIdx = 0;
+    if (targetStopType === StopType.DROPOFF && bookingId) {
+      const pickupIdx = sorted.findIndex(
+        (s) => s.bookingId === bookingId && s.stopType === StopType.PICKUP,
+      );
+      if (pickupIdx >= 0 && pickupIdx < targetIdx) {
+        startIdx = pickupIdx;
+      }
+    }
+
+    let totalRoadM = 0;
+
+    // Nếu Giai đoạn 1 và không có trạm ORIGIN ở đầu mảng, dùng toạ độ originLat/originLng của Trip
+    if (
+      startIdx === 0 &&
+      targetStopType === StopType.PICKUP &&
+      sorted[0]?.stopType !== StopType.ORIGIN &&
+      Number.isFinite(originLat) &&
+      Number.isFinite(originLng)
+    ) {
+      totalRoadM += Math.round(
+        this.haversineMeters(
+          Number(originLat),
+          Number(originLng),
+          sorted[0].latitude,
+          sorted[0].longitude,
+        ) * 1.25,
+      );
+    }
+
+    for (let i = startIdx; i < targetIdx; i++) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      if (!a || !b) continue;
+      totalRoadM += Math.round(
+        this.haversineMeters(a.latitude, a.longitude, b.latitude, b.longitude) *
+          1.25,
+      );
+    }
+
+    // Fallback: nếu vẫn = 0 nhưng có originLat/Lng (trường hợp mảng chỉ có 1 trạm)
+    if (
+      totalRoadM <= 0 &&
+      Number.isFinite(originLat) &&
+      Number.isFinite(originLng)
+    ) {
+      const target = sorted[targetIdx];
+      totalRoadM = Math.round(
+        this.haversineMeters(
+          Number(originLat),
+          Number(originLng),
+          target.latitude,
+          target.longitude,
+        ) * 1.25,
+      );
+    }
+
+    return Math.max(0, totalRoadM);
+  }
+
+  /**
+   * Khởi tạo trước mốc khoảng cách chuẩn cho tất cả hành khách khi `startTrip`
+   * để đảm bảo thanh tiến trình đồng bộ 100% ngay từ giây đầu tiên.
+   */
+  public initTripBaselines(params: {
+    tripId: number;
+    originLat: number;
+    originLng: number;
+    routeStops: Array<{
+      id: number;
+      stopOrder: number;
+      stopType: StopType | string;
+      bookingId?: number | null;
+      latitude: number;
+      longitude: number;
+    }>;
+  }) {
+    const { tripId, originLat, originLng, routeStops } = params;
+    for (const stop of routeStops || []) {
+      if (
+        !stop.bookingId ||
+        (stop.stopType !== StopType.PICKUP && stop.stopType !== StopType.DROPOFF)
+      ) {
+        continue;
+      }
+      const plannedM = this.computePlannedChainDistanceM({
+        allStops: routeStops,
+        targetStopId: stop.id,
+        targetStopType: stop.stopType,
+        bookingId: stop.bookingId,
+        originLat,
+        originLng,
+      });
+      if (plannedM > 0) {
+        this.getOrInitPassengerInitialDistanceM(
+          tripId,
+          stop.bookingId,
+          stop.id,
+          plannedM,
+          plannedM,
+        );
+      }
+    }
+  }
+
+  /**
    * Lấy hoặc khởi tạo mốc khoảng cách ban đầu cho hành khách để tính % tiến trình nhất quán
    * giữa kênh WebSocket (`eta:update`) và kênh HTTP (`tracking-overview`).
    */
@@ -658,20 +800,28 @@ export class RealtimeEtaService {
     // Khởi tạo hoặc lấy trạng thái chặng hiện tại
     let legState = this.legStates.get(tripId);
     if (!legState || legState.stopId !== nextStop.id) {
+      const initSpeedMs = Math.max(
+        Number.isFinite(speed) && speed > 0 ? (speed * 1000) / 3600 : 0,
+        RealtimeEtaService.MIN_EFFECTIVE_SPEED_MS,
+      );
+      const initRoadDistM =
+        directDistToNextM <= RealtimeEtaService.GEOFENCE_ENTER_M
+          ? directDistToNextM
+          : Math.round(directDistToNextM * 1.25);
       legState = {
         tripId,
         stopId: nextStop.id,
         stopOrder: nextStop.stopOrder,
         generationId: (legState?.generationId ?? 0) + 1,
-        initialDistanceM: Math.max(directDistToNextM, 100),
+        initialDistanceM: Math.max(initRoadDistM, 100),
         lastApiCallAtMs: 0,
         lastApiLat: lat,
         lastApiLng: lng,
         lastRouteDurationSec: Math.max(
           30,
-          Math.round(directDistToNextM / RealtimeEtaService.MIN_EFFECTIVE_SPEED_MS),
+          Math.round(initRoadDistM / initSpeedMs),
         ),
-        lastRouteDistanceM: directDistToNextM,
+        lastRouteDistanceM: initRoadDistM,
         approachingLatched: nextStop.status === StopStatus.APPROACHING,
         notifiedApproaching: this.notifiedApproachingStops.has(
           `${tripId}:${nextStop.id}`,
@@ -785,13 +935,22 @@ export class RealtimeEtaService {
     }
 
     // Tính toán ETA an toàn số học cho trạm kế tiếp S_next
+    // Thống nhất dùng khoảng cách đường bộ (VietMap Route hoặc Haversine x 1.25 ngoài Geofence)
+    // để khớp 100% giữa kênh WebSocket và kênh HTTP tracking-overview, tránh giật % & km.
     const elapsedForInterpolation =
       calledExternalApi || legState.lastApiCallAtMs === 0
         ? 0
         : Math.max(0, (nowMs - legState.lastApiCallAtMs) / 1000);
 
+    const effectiveNextDistM =
+      directDistToNextM <= RealtimeEtaService.GEOFENCE_ENTER_M
+        ? directDistToNextM
+        : legState.lastApiCallAtMs > 0 && legState.lastRouteDistanceM > 0
+        ? legState.lastRouteDistanceM
+        : Math.round(directDistToNextM * 1.25);
+
     const safeNextEta = this.computeSafeEta({
-      distanceM: directDistToNextM,
+      distanceM: effectiveNextDistM,
       speedKmh: speed,
       lastDurationSec: legState.lastRouteDurationSec,
       elapsedSec: elapsedForInterpolation,
@@ -837,21 +996,25 @@ export class RealtimeEtaService {
       }
     }
 
-    // Gửi thông báo In-App DRIVER_ARRIVING đúng 1 lần khi ETA <= 5 min tới điểm đón
+    // Gửi thông báo In-App DRIVER_ARRIVING đúng 1 lần khi ETA <= 5 min tới điểm đón HOẶC điểm trả
     if (
       approachingEval.shouldTriggerNotification &&
-      nextStop.stopType === StopType.PICKUP &&
+      (nextStop.stopType === StopType.PICKUP ||
+        nextStop.stopType === StopType.DROPOFF) &&
       nextStop.booking?.passengerId
     ) {
       legState.notifiedApproaching = true;
       this.notifiedApproachingStops.add(`${tripId}:${nextStop.id}`);
       if (this.notificationsService) {
         try {
+          const isDropoffAlert = nextStop.stopType === StopType.DROPOFF;
           await this.notificationsService.create(
             nextStop.booking.passengerId,
             NotificationType.DRIVER_ARRIVING,
-            'Tài xế đang đến gần!',
-            `Xe đang đến gần điểm đón của bạn (còn ~${safeNextEta.etaMin} phút). Quý khách vui lòng chuẩn bị sẵn sàng.`,
+            isDropoffAlert ? 'Sắp đến điểm trả!' : 'Tài xế đang đến gần!',
+            isDropoffAlert
+              ? `Xe sắp đến điểm trả của bạn (còn ~${safeNextEta.etaMin} phút). Quý khách vui lòng chuẩn bị hành lý.`
+              : `Xe đang đến gần điểm đón của bạn (còn ~${safeNextEta.etaMin} phút). Quý khách vui lòng chuẩn bị sẵn sàng.`,
             tripId,
           );
         } catch (err: any) {
@@ -862,10 +1025,10 @@ export class RealtimeEtaService {
       }
     }
 
-    // Tính toán Dynamic Cumulative ETA cho tất cả các trạm phía sau
+    // Tính toán Dynamic Cumulative ETA cho tất cả các trạm phía sau (thống nhất nguồn khoảng cách đường bộ)
     const cumulativeMap = this.computeCumulativeDownstreamEtas({
       nextStopEtaSec: safeNextEta.durationSec,
-      nextStopDistanceM: directDistToNextM,
+      nextStopDistanceM: effectiveNextDistM,
       pendingStops: activeRouteStops.map((s) => ({
         id: s.id,
         stopOrder: s.stopOrder,
@@ -885,8 +1048,8 @@ export class RealtimeEtaService {
     const nowIso = new Date(nowMs).toISOString();
 
     for (const booking of trip.bookings) {
-      // Nếu khách chưa lên xe (CONFIRMED) -> theo dõi điểm PICKUP của khách đó
-      // Nếu khách đã lên xe (PICKED_UP / IN_TRANSIT) -> theo dõi điểm DROPOFF của khách đó
+      // Giai đoạn 1 (CONFIRMED): theo dõi điểm PICKUP của khách đó
+      // Giai đoạn 2 (PICKED_UP / IN_TRANSIT): theo dõi điểm DROPOFF của khách đó
       const targetStopType =
         booking.status === BookingStatus.PICKED_UP ||
         booking.status === BookingStatus.IN_TRANSIT
@@ -902,15 +1065,24 @@ export class RealtimeEtaService {
       const stopEtaInfo = cumulativeMap.get(targetStop.id);
       if (!stopEtaInfo) continue;
 
-      const distKey = `${tripId}:booking:${booking.id}:stop:${targetStop.id}`;
-      let initialDistForPassenger = this.passengerInitialDistances.get(distKey);
-      if (
-        !initialDistForPassenger ||
-        stopEtaInfo.distanceM > initialDistForPassenger
-      ) {
-        initialDistForPassenger = Math.max(stopEtaInfo.distanceM, 100);
-        this.passengerInitialDistances.set(distKey, initialDistForPassenger);
-      }
+      // Mốc khoảng cách chuẩn dọc lộ trình đã chốt (ORIGIN -> pickup hoặc pickup -> dropoff)
+      // Khắc phục triệt để lỗi thanh tiến trình kẹt ở 5% khi restart server hoặc nhảy Simulator!
+      const plannedBaselineM = this.computePlannedChainDistanceM({
+        allStops: trip.routeStops || [],
+        targetStopId: targetStop.id,
+        targetStopType,
+        bookingId: booking.id,
+        originLat: trip.originLat,
+        originLng: trip.originLng,
+      });
+
+      const initialDistForPassenger = this.getOrInitPassengerInitialDistanceM(
+        tripId,
+        booking.id,
+        targetStop.id,
+        stopEtaInfo.distanceM,
+        plannedBaselineM,
+      );
 
       const progressPercent = this.computeSafeProgressPercent(
         stopEtaInfo.distanceM,
@@ -933,19 +1105,25 @@ export class RealtimeEtaService {
       } else if (
         targetStop.status === StopStatus.APPROACHING ||
         (stopEtaInfo.isNextStop &&
-          targetStopType === StopType.PICKUP &&
           (stopEtaInfo.etaMin <=
             RealtimeEtaService.APPROACHING_ETA_MIN_THRESHOLD ||
             stopEtaInfo.distanceM <= RealtimeEtaService.GEOFENCE_ENTER_M))
       ) {
         journeyStatus = 'APPROACHING';
-        statusMessage =
-          stopEtaInfo.distanceM <= RealtimeEtaService.GEOFENCE_ENTER_M
-            ? 'Xe đang đến gần (< 200m) - Vui lòng chuẩn bị ra điểm đón!'
-            : `Xe đang đến gần điểm đón (còn ~${stopEtaInfo.etaMin} phút) - Vui lòng chuẩn bị sẵn sàng!`;
+        if (targetStopType === StopType.DROPOFF) {
+          statusMessage =
+            stopEtaInfo.distanceM <= RealtimeEtaService.GEOFENCE_ENTER_M
+              ? 'Xe đang đến gần (< 200m) điểm trả — Vui lòng chuẩn bị hành lý!'
+              : `Sắp đến điểm trả (còn ~${stopEtaInfo.etaMin} phút) — Vui lòng chuẩn bị hành lý!`;
+        } else {
+          statusMessage =
+            stopEtaInfo.distanceM <= RealtimeEtaService.GEOFENCE_ENTER_M
+              ? 'Xe đang đến gần (< 200m) - Vui lòng chuẩn bị ra điểm đón!'
+              : `Xe đang đến gần điểm đón (còn ~${stopEtaInfo.etaMin} phút) - Vui lòng chuẩn bị sẵn sàng!`;
+        }
       } else if (targetStopType === StopType.DROPOFF) {
         journeyStatus = 'IN_TRANSIT';
-        statusMessage = `Đang trên xe về điểm trả • Còn ${stopEtaInfo.etaMin} phút`;
+        statusMessage = `Đang trên xe về điểm trả • Còn ~${stopEtaInfo.etaMin} phút`;
       } else if (!stopEtaInfo.isNextStop) {
         journeyStatus = 'EN_ROUTE';
         statusMessage = `Tài xế đang hoàn tất các điểm đón trước (dự kiến đón bạn sau ${stopEtaInfo.etaMin} phút)`;

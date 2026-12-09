@@ -2,6 +2,7 @@ import {
   Injectable,
   Logger,
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -349,6 +350,12 @@ export class PayosService {
       throw new BadRequestException('Đặt chỗ này không thuộc về tài khoản của bạn');
     }
 
+    if (booking.status === BookingStatus.CANCELLED) {
+      throw new BadRequestException(
+        'Đơn giữ chỗ đã bị huỷ hoặc hết thời hạn thanh toán (10 phút). Vui lòng đặt lại chuyến.',
+      );
+    }
+
     if (booking.payment?.status === PaymentStatus.COMPLETED) {
       throw new BadRequestException('Chuyến đi này đã được thanh toán thành công');
     }
@@ -517,9 +524,40 @@ export class PayosService {
       return { success: true, booking, alreadyProcessed: true };
     }
 
+    // Chặn xác nhận thanh toán lên booking đã bị huỷ / hết hạn giữ chỗ (ghế đã trả về chuyến)
+    if (booking.status === BookingStatus.CANCELLED) {
+      this.logger.warn(
+        `[PAYOS BOOKING EXPIRED] Nhận thanh toán #${orderCode} cho vé #${bookingId} nhưng vé đã ở trạng thái CANCELLED.`,
+      );
+      throw new BadRequestException(
+        'Đơn giữ chỗ đã hết hạn thanh toán hoặc đã bị huỷ. Vui lòng liên hệ hỗ trợ để được hoàn tiền nếu bạn đã chuyển khoản.',
+      );
+    }
+
     // 2. Thực hiện transaction ghi nhận thanh toán & cộng tiền vào ví tài xế
     const result = await this.prisma.$transaction(async (tx) => {
-      // (a) Cập nhật trạng thái Payment
+      // (a) Khóa & cập nhật trạng thái Booking một cách nguyên tử (tránh race-condition với job expire-booking)
+      const confirmedGuard = await tx.booking.updateMany({
+        where: {
+          id: booking.id,
+          status: { not: BookingStatus.CANCELLED },
+        },
+        data: {
+          status: BookingStatus.CONFIRMED,
+          bookedAt: booking.bookedAt || new Date(),
+        },
+      });
+      if (confirmedGuard.count === 0) {
+        throw new BadRequestException(
+          'Đơn giữ chỗ vừa hết hạn thanh toán hoặc đã bị huỷ. Vui lòng liên hệ hỗ trợ để được hoàn tiền nếu bạn đã chuyển khoản.',
+        );
+      }
+
+      const updatedBooking = await tx.booking.findUnique({
+        where: { id: booking.id },
+      });
+
+      // (b) Cập nhật trạng thái Payment
       const updatedPayment = await tx.payment.upsert({
         where: { bookingId: booking.id },
         create: {
@@ -532,15 +570,6 @@ export class PayosService {
           amount: amountPaid,
           status: PaymentStatus.COMPLETED,
           paidAt: new Date(),
-        },
-      });
-
-      // (b) Cập nhật trạng thái Booking
-      const updatedBooking = await tx.booking.update({
-        where: { id: booking.id },
-        data: {
-          status: BookingStatus.CONFIRMED,
-          bookedAt: booking.bookedAt || new Date(),
         },
       });
 
@@ -607,7 +636,20 @@ export class PayosService {
    * Xác nhận thanh toán nhanh phục vụ kiểm thử (không cần chuyển khoản thật)
    * Tái sử dụng 100% luồng ghi nhận DB `handleBookingPaymentSuccess` như chuyển khoản VietQR thật.
    */
-  async simulateTestBookingPayment(orderCode: number, bookingId?: number) {
+  async simulateTestBookingPayment(
+    orderCode: number,
+    bookingId?: number,
+    caller?: { userId?: number; role?: string },
+  ) {
+    const nodeEnv = this.config.get<string>('NODE_ENV', 'development');
+    const allowTestPayment =
+      this.config.get<string>('ALLOW_TEST_PAYMENT', 'false') === 'true';
+    if (nodeEnv === 'production' && !allowTestPayment) {
+      throw new ForbiddenException(
+        'Tính năng xác nhận thanh toán giả lập bị vô hiệu hoá trên môi trường production',
+      );
+    }
+
     let resolvedBookingId = bookingId ?? null;
     let amount = 0;
 
@@ -632,6 +674,15 @@ export class PayosService {
       });
       if (!booking) {
         throw new NotFoundException(`Không tìm thấy đặt vé #${resolvedBookingId}`);
+      }
+      if (
+        caller?.userId &&
+        caller.role !== 'ADMIN' &&
+        booking.passengerId !== caller.userId
+      ) {
+        throw new ForbiddenException(
+          'Bạn không có quyền xác nhận thanh toán cho vé của hành khách khác',
+        );
       }
       if (!amount || amount <= 0) {
         amount = Number(booking.totalPrice || 0);
@@ -734,9 +785,12 @@ export class PayosService {
   }
 
   /**
-   * Lấy thông tin thanh toán của booking theo bookingId
+   * Lấy thông tin thanh toán của booking theo bookingId (bảo vệ quyền truy cập chỉ chủ vé / tài xế chuyến / Admin)
    */
-  async getBookingPaymentInfo(bookingId: number) {
+  async getBookingPaymentInfo(
+    bookingId: number,
+    caller?: { userId?: number; role?: string },
+  ) {
     const payment = await this.prisma.payment.findUnique({
       where: { bookingId },
       include: {
@@ -755,6 +809,7 @@ export class PayosService {
                   include: {
                     user: {
                       select: {
+                        id: true,
                         fullname: true,
                         account: { select: { phone: true } },
                       },
@@ -770,6 +825,18 @@ export class PayosService {
 
     if (!payment) {
       return null;
+    }
+
+    if (caller?.userId && caller.role !== 'ADMIN') {
+      const isPassenger = payment.booking.passengerId === caller.userId;
+      const isTripDriver =
+        (payment.booking as any).trip?.driver?.userId === caller.userId ||
+        (payment.booking as any).trip?.driver?.user?.id === caller.userId;
+      if (!isPassenger && !isTripDriver) {
+        throw new ForbiddenException(
+          'Bạn không có quyền xem thông tin thanh toán của đặt chỗ này',
+        );
+      }
     }
 
     return {

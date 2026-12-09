@@ -25,6 +25,7 @@ import {
   ParseFilePipe,
   MaxFileSizeValidator,
   FileTypeValidator,
+  ForbiddenException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Public } from '../../common/decorators/public.decorator.js';
@@ -35,7 +36,7 @@ import { CloudinaryService } from '../../common/cloudinary/cloudinary.service.js
 import { RouteOptionsRequestDto } from './dto/route-options.dto.js';
 import { CreateTripDto } from './dto/create-trip.dto.js';
 
-@Controller(['v1/trips', 'api/v1/trips'])
+@Controller('v1/trips')
 export class TripPublishController {
   private readonly logger = new Logger(TripPublishController.name);
 
@@ -82,7 +83,7 @@ export class TripPublishController {
   /**
    * POST /api/v1/trips
    *
-   * Tạo chuyến mới (đăng chuyến) — chỉ dành cho tài xế đã xác thực JWT
+   * Tạo chuyến mới (đăng chuyến) — chỉ dành cho tài xế đã xác thực JWT (chỉ lấy driverId từ JWT)
    */
   @Post()
   @Roles(Role.DRIVER)
@@ -90,10 +91,11 @@ export class TripPublishController {
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   async createTrip(
     @Body() dto: CreateTripDto,
-    @CurrentUser('driverId') authDriverId?: number,
-    @Query('driverId') queryDriverId?: string,
+    @CurrentUser('driverId') driverId?: number,
   ) {
-    const driverId = authDriverId || (queryDriverId ? parseInt(queryDriverId, 10) : 0);
+    if (!driverId) {
+      throw new ForbiddenException('Tài khoản chưa có hồ sơ tài xế hợp lệ');
+    }
     this.logger.log(
       `Create trip: driver=${driverId}, vehicle=${dto.vehicleId}, ${dto.originAddress} → ${dto.destinationAddress}`,
     );

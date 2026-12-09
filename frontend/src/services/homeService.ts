@@ -7,6 +7,7 @@
  */
 
 import { api } from './api';
+import { parseEnRouteAddress } from '@/utils/enRouteHelper';
 import type {
   PopularRoute,
   RecentTrip,
@@ -16,11 +17,12 @@ import type {
 
 export function cleanCityLabel(raw?: string): string {
   if (!raw) return 'Chưa rõ';
-  const parts = raw
+  const stripped = parseEnRouteAddress(raw).cleanAddress;
+  const parts = stripped
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  let city = parts[parts.length - 1] || raw.trim();
+  let city = parts[parts.length - 1] || stripped;
 
   const lower = city.toLowerCase();
   if (

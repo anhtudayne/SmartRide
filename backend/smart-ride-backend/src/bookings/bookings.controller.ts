@@ -24,7 +24,7 @@ import { Role } from '@prisma/client';
 
 @ApiTags('Bookings')
 @ApiBearerAuth('access-token')
-@Controller(['bookings', 'v1/bookings'])
+@Controller('bookings')
 export class BookingsController {
   constructor(private readonly bookingsService: BookingsService) {}
 

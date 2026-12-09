@@ -1,8 +1,15 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { MatrixBuilderService } from '../routing/matrix-builder.service.js';
 import { PhaseDecomposerService } from '../optimization/phase-decomposer.service.js';
 import { ConstraintCheckerService } from '../optimization/constraint-checker.service.js';
-import { Stop, StopType, StopPhase } from '../optimization/optimization.types.js';
+import {
+  ALPHA_VALUES,
+  OptimizationMode,
+  Stop,
+  StopType,
+  StopPhase,
+} from '../optimization/optimization.types.js';
+import { SystemConfigService } from '../system-config/system-config.service.js';
 import { SearchTripDto } from './dto/search-trip.dto.js';
 import { MatrixCandidateTrip } from './matrix-filter.service.js';
 import { MatchingCandidateInput } from '../optimization/matching-score.service.js';
@@ -25,6 +32,8 @@ export class WhatifFilterService {
     private readonly matrixBuilder: MatrixBuilderService,
     private readonly phaseDecomposer: PhaseDecomposerService,
     private readonly constraintChecker: ConstraintCheckerService,
+    @Optional()
+    private readonly systemConfig?: SystemConfigService,
   ) {}
 
   /**
@@ -100,69 +109,69 @@ export class WhatifFilterService {
       serviceSec: 0,
     };
 
-    // 2. Chuyển đổi các RouteStop hành khách hiện có của chuyến sang dạng Stop (loại bỏ mốc gốc ORIGIN/DESTINATION)
-    const existingStops: Stop[] = (trip.routeStops || [])
-      .filter(
-        (rs: any) =>
-          rs.stopType !== 'ORIGIN' &&
-          rs.stopType !== 'DESTINATION' &&
-          rs.bookingId !== null &&
-          rs.bookingId !== undefined,
-      )
-      .map((rs: any) => ({
+    const serviceSecDefault = await this.getServiceSecDefault();
+    const { epsilonMinusMin, epsilonPlusMin } = await this.getEpsilonWindow();
+
+    // 2. Chuyển đổi các RouteStop hành khách hiện có sang Stop[] VÀ gắn directDurationSec cho từng booking cũ
+    //    để ConstraintChecker kiểm tra C4 (Detour Fairness) cho TẤT CẢ hành khách (cũ + mới), đồng bộ với BookingEngineService
+    const activeBookings: any[] = Array.isArray(trip.bookings) ? trip.bookings : [];
+    const bookingMap = new Map<number, any>();
+    for (const b of activeBookings) {
+      bookingMap.set(b.id, b);
+    }
+
+    const passengerRouteStops = (trip.routeStops || []).filter(
+      (rs: any) =>
+        rs.stopType !== 'ORIGIN' &&
+        rs.stopType !== 'DESTINATION' &&
+        rs.bookingId !== null &&
+        rs.bookingId !== undefined &&
+        (bookingMap.size === 0 || bookingMap.has(rs.bookingId)),
+    );
+
+    const existingStops: Stop[] = passengerRouteStops.map((rs: any) => {
+      const b = bookingMap.get(rs.bookingId);
+      const isPickup = rs.stopType === 'PICKUP';
+      const seatsCount = Math.abs(rs.passengerCount ?? b?.passengerCount ?? 1);
+      const isEnRoute = rs.phase === 'ROUTE';
+
+      let existingDirectSec: number | undefined;
+      if (isPickup && b && b.pickupLat != null && b.dropoffLat != null) {
+        existingDirectSec = this.estimateDirectDurationSec(
+          { lat: Number(b.pickupLat), lng: Number(b.pickupLng) },
+          { lat: Number(b.dropoffLat), lng: Number(b.dropoffLng) },
+          trip.routeDetail,
+        );
+      }
+
+      return {
         id: `RS_${rs.id}`,
         lat: rs.latitude,
         lng: rs.longitude,
-        type: rs.stopType as StopType,
-        phase: rs.phase as StopPhase,
-        seats:
-          rs.stopType === 'DROPOFF'
-            ? -Math.abs(rs.passengerCount ?? 1)
-            : Math.abs(rs.passengerCount ?? 1),
-        serviceSec: 120, // 2 phút dừng đón/trả
+        type: (isEnRoute ? 'EN_ROUTE' : rs.stopType) as StopType,
+        phase: (rs.phase || (isPickup ? 'PICKUP_ZONE' : 'DROPOFF_ZONE')) as StopPhase,
+        seats: isPickup ? seatsCount : -seatsCount,
+        serviceSec: serviceSecDefault,
         bookingId: rs.bookingId ? `B_${rs.bookingId}` : undefined,
-        routePosition: rs.routePosition || undefined,
-        address: rs.address,
-      }));
+        routePosition: isEnRoute ? rs.routePosition ?? undefined : undefined,
+        directDurationSec: existingDirectSec,
+        address: rs.address || (isPickup ? b?.pickupAddress : b?.dropoffAddress),
+      };
+    });
 
     // 3. Tính thời gian đi thẳng của hành khách mới: R_new^dir (dùng cho ràng buộc C4)
-    const directDistanceM = this.haversineDistance(
+    const directDurationSec = this.estimateDirectDurationSec(
       { lat: dto.pickup.lat, lng: dto.pickup.lng },
       { lat: dto.dropoff.lat, lng: dto.dropoff.lng },
+      trip.routeDetail,
+      item.pickupFraction,
+      item.dropoffFraction,
     );
-    let directDurationSec: number;
-    if (trip.routeDetail?.totalDurationMin && trip.routeDetail.totalDurationMin > 0) {
-      const baselineDurationSec = trip.routeDetail.totalDurationMin * 60;
-      if (
-        item.pickupFraction !== undefined &&
-        item.dropoffFraction !== undefined &&
-        item.dropoffFraction > item.pickupFraction
-      ) {
-        const deltaF = Math.max(0.01, Math.min(1.0, item.dropoffFraction - item.pickupFraction));
-        directDurationSec = Math.max(300, Math.round(deltaF * baselineDurationSec));
-      } else {
-        const totalDistM = (trip.routeDetail.totalDistanceKm || 0) * 1000;
-        if (totalDistM > 0) {
-          const ratio = Math.min(1.0, directDistanceM / totalDistM);
-          directDurationSec = Math.max(300, Math.round(ratio * baselineDurationSec));
-        } else {
-          directDurationSec = Math.max(300, baselineDurationSec);
-        }
-      }
-    } else {
-      // Piecewise fallback: nội đô (<= 15km @ 35 km/h, 9.72 m/s, detour 1.3) vs cao tốc (> 15km @ 80 km/h, 22.22 m/s, detour 1.15)
-      if (directDistanceM <= 15000) {
-        directDurationSec = Math.max(60, Math.round((directDistanceM * 1.3) / 9.72));
-      } else {
-        directDurationSec = Math.max(300, Math.round((directDistanceM * 1.15) / 22.22));
-      }
-    }
 
     // 4. Tạo 2 điểm dừng mới cho khách đang tìm kiếm
     // LƯU Ý QUAN TRỌNG:
     // Đối với khách dọc đường (isEnRoutePickup / isEnRouteDropoff), điểm dừng của xe nằm TRỰC TIẾP
-    // TRÊN LỘ TRÌNH (closestPickupOnRoute / closestDropoffOnRoute). Xe KHÔNG rẽ nhánh vào vị trí của khách.
-    // Khách là người chủ động di chuyển ra điểm đón này trên tuyến!
+    // TRÊN LỘ TRÌNH (closestPickupOnRoute / closestDropoffOnRoute, sau Tầng 4 sẽ được chốt thành Trạm Xăng gần nhất trên tuyến).
     const isEnRoutePickup = item.isEnRoutePickup || !item.isDoorToDoorPickup;
     const isEnRouteDropoff = item.isEnRouteDropoff || !item.isDoorToDoorDropoff;
 
@@ -175,6 +184,11 @@ export class WhatifFilterService {
         ? item.closestPickupOnRoute.lng
         : dto.pickup.lng;
 
+    const formatWalkDistLabel = (meters?: number): string => {
+      const m = Math.max(0, Math.round(meters || 0));
+      return m >= 1000 ? `${(m / 1000).toFixed(1)}km` : `${m}m`;
+    };
+
     const newPickupStop: Stop = {
       id: 'NEW_PICKUP',
       lat: pickupLat,
@@ -182,14 +196,14 @@ export class WhatifFilterService {
       type: isEnRoutePickup ? 'EN_ROUTE' : 'PICKUP',
       phase: isEnRoutePickup ? 'ROUTE' : 'PICKUP_ZONE',
       seats: dto.seats,
-      serviceSec: 120,
+      serviceSec: serviceSecDefault,
       bookingId: 'NEW_BOOKING',
       directDurationSec,
       address: isEnRoutePickup
-        ? `Điểm đón trên tuyến (Khách tự di chuyển ~${item.pickupWalkDistanceMeters || 0}m): ${dto.pickup.address || ''}`
+        ? `Điểm đón trên tuyến (Khách tự di chuyển ~${formatWalkDistLabel(item.pickupWalkDistanceMeters)}): ${dto.pickup.address || ''}`
         : dto.pickup.address,
       routePosition:
-        item.pickupFraction !== undefined && item.pickupFraction !== null
+        isEnRoutePickup && item.pickupFraction !== undefined && item.pickupFraction !== null
           ? item.pickupFraction * 100000
           : undefined,
     };
@@ -210,13 +224,13 @@ export class WhatifFilterService {
       type: isEnRouteDropoff ? 'EN_ROUTE' : 'DROPOFF',
       phase: isEnRouteDropoff ? 'ROUTE' : 'DROPOFF_ZONE',
       seats: -dto.seats,
-      serviceSec: 120,
+      serviceSec: serviceSecDefault,
       bookingId: 'NEW_BOOKING',
       address: isEnRouteDropoff
-        ? `Điểm trả trên tuyến (Khách tự di chuyển ~${item.dropoffWalkDistanceMeters || 0}m): ${dto.dropoff.address || ''}`
+        ? `Điểm trả trên tuyến (Khách tự di chuyển ~${formatWalkDistLabel(item.dropoffWalkDistanceMeters)}): ${dto.dropoff.address || ''}`
         : dto.dropoff.address,
       routePosition:
-        item.dropoffFraction !== undefined && item.dropoffFraction !== null
+        isEnRouteDropoff && item.dropoffFraction !== undefined && item.dropoffFraction !== null
           ? item.dropoffFraction * 100000
           : undefined,
     };
@@ -327,6 +341,10 @@ export class WhatifFilterService {
       }
     };
 
+    // Đọc đúng hệ số alpha theo chế độ tối ưu của chuyến (FAST = 0.2, BALANCED = 0.5, PASSENGER_FIRST = 1.0)
+    const optMode = (trip.optimizationMode as OptimizationMode) || 'BALANCED';
+    const alpha = ALPHA_VALUES[optMode] ?? ALPHA_VALUES.BALANCED;
+
     const routePlan = this.phaseDecomposer.solveAndStitchRoute({
       originStop,
       destinationStop,
@@ -338,7 +356,7 @@ export class WhatifFilterService {
       phase1Matrix: p1MatrixRes.durationsSec,
       phase3Matrix: p3MatrixRes.durationsSec,
       vehicleCapacity,
-      alpha: 0.5,
+      alpha,
       startTimeSec: departureTimeSec,
       getPhysicalLegDurationSec,
     });
@@ -422,10 +440,10 @@ export class WhatifFilterService {
     const etaPickup = new Date(pickupArrivalMs);
     const etaDropoff = new Date(dropoffArrivalMs);
 
-    // Khoảng đón dự kiến trước Freeze: [ETA - 10 phút, ETA + 15 phút]
+    // Khoảng đón dự kiến trước Freeze: [max(T_dep, ETA - epsilonMinus), ETA + epsilonPlus]
     const etaPickupRange: [Date, Date] = [
-      new Date(etaPickup.getTime() - 10 * 60 * 1000),
-      new Date(etaPickup.getTime() + 15 * 60 * 1000),
+      new Date(Math.max(baseDepMs, etaPickup.getTime() - epsilonMinusMin * 60 * 1000)),
+      new Date(etaPickup.getTime() + epsilonPlusMin * 60 * 1000),
     ];
 
     const inVehicleSec = Math.max(
@@ -438,19 +456,41 @@ export class WhatifFilterService {
     const pricePerSeat = Number(trip.pricePerSeat) || 100000;
     const totalPrice = pricePerSeat * dto.seats;
 
+    // Tính đúng thời gian ĐI VÒNG tăng thêm của tài xế (KHÔNG lấy tổng thời gian cả chuyến!)
+    const baselineSec = trip.routeDetail?.totalDurationMin
+      ? trip.routeDetail.totalDurationMin * 60
+      : 0;
+    const actualDriverDetourSec =
+      baselineSec > 0
+        ? Math.max(0, routePlan.totalDriverDurationSec - baselineSec)
+        : Math.max(0, (item.pickupDetourSec || 0) + (item.dropoffDetourSec || 0));
+
+    // Lấy dữ liệu uy tín tài xế thật từ DB (không hardcode 4.8 / 15)
+    const driverStats = trip.driver?.statistics;
+    const realDriverRating =
+      driverStats?.totalReviews > 0
+        ? Number(driverStats?.rating ?? 5.0)
+        : Number(trip.driver?.rating ?? 5.0);
+    const realDriverCompletedTrips = Number(
+      driverStats?.totalTrips ?? trip.driver?.totalTripsCompleted ?? 0,
+    );
+
+    // Giờ xuất phát mong muốn của hành khách (nếu có truyền earliest/latestDeparture)
+    const desiredDepartureTime = this.resolveDesiredDepartureTime(dto, etaPickup);
+
     const candidateInput: MatchingCandidateInput = {
       tripId: String(trip.id),
-      driverDetourSec: routePlan.totalDriverDurationSec,
+      driverDetourSec: actualDriverDetourSec,
       passengerInVehicleSec: inVehicleSec,
       passengerDirectSec: directDurationSec,
       price: totalPrice,
       isDoorToDoorPickup: item.isDoorToDoorPickup,
       isDoorToDoorDropoff: item.isDoorToDoorDropoff,
       isEnRoute: item.isEnRoutePickup || item.isEnRouteDropoff,
-      driverRating: 4.8, // Fallback rating nếu chưa có review
-      driverCompletedTrips: 15,
+      driverRating: realDriverRating,
+      driverCompletedTrips: realDriverCompletedTrips,
       estimatedPickupTime: etaPickup,
-      desiredDepartureTime: backwardDepDate,
+      desiredDepartureTime,
       estimatedArrivalTime: etaDropoff,
       occupiedSeatsAfter: vehicleCapacity - trip.availableSeats + dto.seats,
       vehicleCapacity,
@@ -464,6 +504,89 @@ export class WhatifFilterService {
       etaDropoff,
       inVehicleMin,
     };
+  }
+
+  private estimateDirectDurationSec(
+    from: LatLng,
+    to: LatLng,
+    tripRouteDetail?: { totalDurationMin?: number; totalDistanceKm?: number } | null,
+    pickupFraction?: number,
+    dropoffFraction?: number,
+  ): number {
+    const directDistanceM = this.haversineDistance(from, to);
+    if (directDistanceM < 10) return 0;
+
+    if (tripRouteDetail?.totalDurationMin && tripRouteDetail.totalDurationMin > 0) {
+      const baselineDurationSec = tripRouteDetail.totalDurationMin * 60;
+      if (
+        pickupFraction !== undefined &&
+        dropoffFraction !== undefined &&
+        dropoffFraction > pickupFraction
+      ) {
+        const deltaF = Math.max(0.01, Math.min(1.0, dropoffFraction - pickupFraction));
+        return Math.max(300, Math.round(deltaF * baselineDurationSec));
+      }
+      const totalDistM = (tripRouteDetail.totalDistanceKm || 0) * 1000;
+      if (totalDistM > 0) {
+        const ratio = Math.min(1.0, directDistanceM / totalDistM);
+        return Math.max(300, Math.round(ratio * baselineDurationSec));
+      }
+      return Math.max(300, baselineDurationSec);
+    }
+
+    if (directDistanceM <= 15000) {
+      return Math.max(60, Math.round((directDistanceM * 1.3) / 9.72));
+    }
+    return Math.max(300, Math.round((directDistanceM * 1.15) / 22.22));
+  }
+
+  private resolveDesiredDepartureTime(dto: SearchTripDto, fallbackEtaPickup: Date): Date {
+    const cleanDate = dto.date.split('T')[0];
+    const parseVnHHMM = (hhmm?: string): Date | null => {
+      if (!hhmm) return null;
+      const d = new Date(`${cleanDate}T${hhmm.padStart(5, '0')}:00+07:00`);
+      return isNaN(d.getTime()) ? null : d;
+    };
+
+    const earliest = parseVnHHMM(dto.earliestDeparture);
+    const latest = parseVnHHMM(dto.latestDeparture);
+
+    if (earliest && latest) {
+      return new Date(Math.round((earliest.getTime() + latest.getTime()) / 2));
+    }
+    if (earliest) return earliest;
+    if (latest) return latest;
+    // Nếu khách không chỉ định khung giờ cụ thể -> trung tính (không phạt các điểm đón sau)
+    return fallbackEtaPickup;
+  }
+
+  private async getServiceSecDefault(): Promise<number> {
+    if (!this.systemConfig) return 120;
+    try {
+      const min = await this.systemConfig.getNumber('S_U_DEFAULT');
+      if (min && min >= 1 && min <= 10) {
+        return Math.round(min * 60);
+      }
+    } catch {
+      // ignore
+    }
+    return 120;
+  }
+
+  private async getEpsilonWindow(): Promise<{ epsilonMinusMin: number; epsilonPlusMin: number }> {
+    if (!this.systemConfig) {
+      return { epsilonMinusMin: 10, epsilonPlusMin: 15 };
+    }
+    try {
+      const minus = await this.systemConfig.getNumber('EPSILON_MINUS');
+      const plus = await this.systemConfig.getNumber('EPSILON_PLUS');
+      return {
+        epsilonMinusMin: minus && minus > 0 && minus <= 60 ? minus : 10,
+        epsilonPlusMin: plus && plus > 0 && plus <= 60 ? plus : 15,
+      };
+    } catch {
+      return { epsilonMinusMin: 10, epsilonPlusMin: 15 };
+    }
   }
 
   private haversineDistance(p1: LatLng, p2: LatLng): number {

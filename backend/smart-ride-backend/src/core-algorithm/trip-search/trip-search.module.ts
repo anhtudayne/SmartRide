@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module.js';
 import { PostgisModule } from '../postgis/postgis.module.js';
+import { GeoModule } from '../geo/geo.module.js';
 import { RoutingModule } from '../routing/routing.module.js';
 import { OptimizationModule } from '../optimization/optimization.module.js';
 import { SystemConfigModule } from '../system-config/system-config.module.js';
@@ -16,6 +17,7 @@ import { TripSearchController } from './trip-search.controller.js';
   imports: [
     PrismaModule,
     PostgisModule,
+    GeoModule,
     RoutingModule,
     OptimizationModule,
     SystemConfigModule,

@@ -36,6 +36,24 @@ export interface BookingResultDto {
   dropoffLng: number;
   pickupMode: string;
   dropoffMode: string;
+  pickupMeetingPoint?: {
+    name: string;
+    address: string;
+    lat: number;
+    lng: number;
+    type: 'GAS_STATION' | 'REST_STOP' | 'ROUTE_PROJECTION';
+    walkDistanceMeters: number;
+  };
+  dropoffMeetingPoint?: {
+    name: string;
+    address: string;
+    lat: number;
+    lng: number;
+    type: 'GAS_STATION' | 'REST_STOP' | 'ROUTE_PROJECTION';
+    walkDistanceMeters: number;
+  };
+  holdMinutes?: number;
+  holdExpiresAt?: string | null;
   pricePerSeat: number;
   totalPrice: number;
   estimatedPickupTime: string;

@@ -185,8 +185,13 @@ export class ConstraintCheckerService {
     stops: Stop[],
     violations: ConstraintViolation[],
   ): void {
+    // Chỉ kiểm tra thứ tự tuyến tính cho các điểm dừng dọc tuyến Pha 2 (ROUTE / EN_ROUTE).
+    // Tuyệt đối không gộp mốc ORIGIN (0) / DESTINATION (1) để tránh lệch đơn vị với hệ tọa độ [0..100000].
     const enRouteStops = stops.filter(
-      (s) => s.phase === 'ROUTE' || s.type === 'EN_ROUTE' || s.routePosition !== undefined,
+      (s) =>
+        s.type !== 'ORIGIN' &&
+        s.type !== 'DESTINATION' &&
+        (s.phase === 'ROUTE' || s.type === 'EN_ROUTE'),
     );
 
     for (let i = 1; i < enRouteStops.length; i++) {

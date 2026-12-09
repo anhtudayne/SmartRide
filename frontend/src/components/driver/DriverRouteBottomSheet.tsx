@@ -1,20 +1,16 @@
 /**
- * SmartRide — Driver Route Bottom Sheet & Timeline (Sprint 6 Task 6.10b — Google Maps Draggable Sheet)
+ * SmartRide — Driver Route Bottom Sheet (Artifact 4 UI/UX Refactor)
  *
- * Hỗ trợ kéo lên / kéo xuống mượt mà (PanResponder + Animated) với 3 nấc chiều cao:
- * 1. Nấc 0 — THU GỌN (`COLLAPSED` ~148px, chuẩn Google Maps Navigation ảnh 2):
- *    Mở rộng tối đa không gian bản đồ VietMap cho Tài xế lái xe.
- *    Hiển thị số phút lớn màu cam (VD: "14 phút"), khoảng cách & giờ đến ("8.2 km • 08:15"),
- *    nút tròn mở danh sách trạm và nút đỏ "Thoát".
- * 2. Nấc 1 — VỪA (`MEDIUM` ~410px):
- *    Hiển thị thẻ thao tác `StopActionCard` của điểm dừng kế tiếp (Gọi/Chat, Đã đến trạm,
- *    Xác nhận đã đón/trả, Báo vắng mặt No-Show) + thanh mô phỏng GPS nhanh.
- * 3. Nấc 2 — MỞ RỘNG (`EXPANDED` ~78% màn hình):
- *    Hiển thị toàn bộ danh sách thứ tự đón/trả của tất cả hành khách từ điểm bắt đầu (S)
- *    đến điểm kết thúc (B), kèm các nút SOS, Báo trễ giờ, Kết thúc chuyến.
+ * Giao diện chuyên dụng cho Tài xế chạy thực tế — Tách biệt 100% khỏi công cụ Test Simulator:
+ * - 2 nấc chiều cao tinh gọn (PanResponder + Animated):
+ *   + Nấc 0 (Thu gọn ~114px + safeBottom): Mở rộng >74% không gian bản đồ khi chạy đường dài.
+ *   + Nấc 1 (Tiêu chuẩn): Vừa khít StopActionCard + thanh mở Popup Thứ tự đón/trả + cụm nút SOS / Báo trễ / Kết thúc (không cắt mép).
+ * - Báo chiều cao thực tế qua `onSheetHeightChange` để `DriverMapView` neo động các nút điều khiển ngay trên mép Sheet.
+ * - Tích hợp thanh bấm 1 chạm mở Popup Modal Danh sách thứ tự đón/trả (`onOpenItineraryPopup`).
+ * - Bỏ nút đỏ "Thoát" gây hiểu nhầm (đã đưa nút Quay lại `←` lên góc trái Top HUD).
  */
 
-import React, { useState, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -31,25 +27,22 @@ import {
   CheckCircle,
   ShieldWarning,
   Clock,
-  Play,
-  Pause,
-  Lightning,
-  Prohibit,
-  GitFork,
-  ArrowCounterClockwise,
+  ListNumbers,
+  CaretRight,
+  Phone,
+  ChatCircle,
+  MapPin,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
-import { BRAND_COLOR, Colors } from '@/constants/colors';
-import { FontFamily, FontSize } from '@/constants/typography';
-import { Spacing, Radius } from '@/constants/spacing';
+import { FontFamily } from '@/constants/typography';
 import { Shadows } from '@/constants/shadows';
 import { StopActionCard } from './StopActionCard';
 import type { DriverRouteStop } from '@/services/driverService';
-import type { SimSpeedMultiplier } from '@/hooks/useDriverLocationTracking';
+import { parseEnRouteAddress, sanitizePersonName } from '@/utils/enRouteHelper';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
-type SnapLevel = 0 | 1 | 2; // 0: Google Maps Collapsed, 1: Stop Card Medium, 2: Full Route List Expanded
+type SnapLevel = 0 | 1; // 0: Thu gọn tối đa cho bản đồ, 1: Đầy đủ thẻ tác vụ + thanh đáy
 
 interface DriverRouteBottomSheetProps {
   bottomInset: number;
@@ -60,36 +53,20 @@ interface DriverRouteBottomSheetProps {
   distanceToNextMeters?: number;
   durationToNextSec?: number;
   isSubmitting: boolean;
-  // Simulator controls
-  isSimulatorMode?: boolean;
-  isSimulating: boolean;
-  simSpeed: SimSpeedMultiplier;
-  onToggleSimulation: () => void;
-  onChangeSimSpeed: (speed: SimSpeedMultiplier) => void;
-  onJumpNearStop: () => void;
-  onJumpToStopCoordinate: (stop: DriverRouteStop) => void;
+  /** Yêu cầu từ bên ngoài đóng/mở Sheet theo vòng đời chặng (vd. Simulator tới trạm tự mở Nấc 1, sang chặng mới thu về Nấc 0) */
+  externalSnapRequest?: { level: SnapLevel; seq: number } | null;
+  onSheetHeightChange?: (height: number) => void;
+  onOpenItineraryPopup: () => void;
   // Business actions
   onMarkArrived: (stop: DriverRouteStop) => void;
   onConfirmCompleted: (stop: DriverRouteStop) => void;
   onPromptNoShow: (stop: DriverRouteStop) => void;
   onCallPassenger: (phone?: string, name?: string) => void;
-  onChatPassenger: (name?: string) => void;
+  onChatPassenger: (name?: string, bookingId?: number, phone?: string) => void;
   onOpenExternalMap: (stop: DriverRouteStop) => void;
   onPressSOS: () => void;
   onPressBroadcastDelay: () => void;
   onPressCompleteTrip: () => void;
-  onPressExit?: () => void;
-  onOpenSimulator?: () => void;
-  onResetTripTest?: () => void;
-}
-
-function formatStopTimeShort(isoStr?: string | null): string {
-  if (!isoStr) return '--:--';
-  const d = new Date(isoStr);
-  if (isNaN(d.getTime())) return isoStr;
-  const hh = d.getHours().toString().padStart(2, '0');
-  const mm = d.getMinutes().toString().padStart(2, '0');
-  return `${hh}:${mm}`;
 }
 
 export const DriverRouteBottomSheet = React.memo(
@@ -102,13 +79,9 @@ export const DriverRouteBottomSheet = React.memo(
     distanceToNextMeters = 0,
     durationToNextSec = 0,
     isSubmitting,
-    isSimulatorMode = false,
-    isSimulating,
-    simSpeed,
-    onToggleSimulation,
-    onChangeSimSpeed,
-    onJumpNearStop,
-    onJumpToStopCoordinate,
+    externalSnapRequest,
+    onSheetHeightChange,
+    onOpenItineraryPopup,
     onMarkArrived,
     onConfirmCompleted,
     onPromptNoShow,
@@ -118,72 +91,65 @@ export const DriverRouteBottomSheet = React.memo(
     onPressSOS,
     onPressBroadcastDelay,
     onPressCompleteTrip,
-    onPressExit,
-    onOpenSimulator,
-    onResetTripTest,
   }: DriverRouteBottomSheetProps) {
     const safeBottom = Math.max(bottomInset, 14);
-    const snapHeights = useMemo<[number, number, number]>(
+    // Chuẩn Grab / Be: Mặc định mở ở Nấc 0 siêu gọn (~172px + safeBottom) để bản đồ chiếm ~65% màn hình!
+    // Kéo lên Nấc 1 (~418px + safeBottom, tối đa 52% màn hình) để thao tác Báo đã đến, No-Show, SOS, Báo trễ, Kết thúc.
+    const snapHeights = useMemo<[number, number]>(
       () => [
-        142 + safeBottom, // Nấc 0: Thu gọn chuẩn Google Maps (mở rộng bản đồ tối đa)
-        420 + safeBottom, // Nấc 1: Vừa (Hiển thị thẻ thao tác đón/trả trạm hiện tại)
-        Math.min(Math.round(SCREEN_HEIGHT * 0.78), 680), // Nấc 2: Mở rộng toàn bộ danh sách điểm dừng
+        172 + safeBottom,
+        Math.min(Math.round(SCREEN_HEIGHT * 0.52), 424 + safeBottom),
       ],
       [safeBottom],
     );
 
-    const [snapLevel, setSnapLevel] = useState<SnapLevel>(1);
-    const snapLevelRef = useRef<SnapLevel>(1);
-    const currentHeightRef = useRef<number>(snapHeights[1]);
-    const animatedHeight = useRef(new Animated.Value(snapHeights[1])).current;
+    const [snapLevel, setSnapLevel] = useState<SnapLevel>(0);
+    const snapLevelRef = useRef<SnapLevel>(0);
+    const animatedHeight = useRef(new Animated.Value(snapHeights[0])).current;
+
+    useEffect(() => {
+      onSheetHeightChange?.(snapHeights[snapLevelRef.current]);
+    }, [snapHeights, onSheetHeightChange]);
 
     const snapToLevel = useCallback(
       (level: SnapLevel) => {
         const targetH = snapHeights[level];
         snapLevelRef.current = level;
         setSnapLevel(level);
-        currentHeightRef.current = targetH;
+        onSheetHeightChange?.(targetH);
 
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
         Animated.spring(animatedHeight, {
           toValue: targetH,
           useNativeDriver: false,
-          friction: 8,
-          tension: 68,
+          friction: 9,
+          tension: 72,
         }).start();
       },
-      [animatedHeight, snapHeights],
+      [animatedHeight, snapHeights, onSheetHeightChange],
     );
 
-    // PanResponder cho phép kéo lên / kéo xuống mượt mà giữa 3 nấc
     const panResponder = useRef(
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: (_, gestureState) =>
-          Math.abs(gestureState.dy) > 5,
+          Math.abs(gestureState.dy) > 6,
         onPanResponderMove: (_, gestureState) => {
           const baseH = snapHeights[snapLevelRef.current];
           const nextH = baseH - gestureState.dy;
-          const minH = snapHeights[0] - 25;
-          const maxH = snapHeights[2] + 30;
+          const minH = snapHeights[0] - 20;
+          const maxH = snapHeights[1] + 24;
           if (nextH >= minH && nextH <= maxH) {
             animatedHeight.setValue(nextH);
           }
         },
         onPanResponderRelease: (_, gestureState) => {
           const curLevel = snapLevelRef.current;
-          const dy = gestureState.dy;
-          const vy = gestureState.vy;
-
-          if (dy < -40 || vy < -0.35) {
-            // Kéo lên -> tăng nấc
-            const nextLvl = Math.min(2, curLevel + 1) as SnapLevel;
-            snapToLevel(nextLvl);
-          } else if (dy > 40 || vy > 0.35) {
-            // Kéo xuống -> giảm nấc (thu gọn mở rộng bản đồ)
-            const nextLvl = Math.max(0, curLevel - 1) as SnapLevel;
-            snapToLevel(nextLvl);
+          if (gestureState.dy < -36 || gestureState.vy < -0.35) {
+            snapToLevel(1);
+          } else if (gestureState.dy > 36 || gestureState.vy > 0.35) {
+            snapToLevel(0);
           } else {
             snapToLevel(curLevel);
           }
@@ -191,7 +157,6 @@ export const DriverRouteBottomSheet = React.memo(
       }),
     ).current;
 
-    // Tính số phút và km hiển thị chuẩn Google Maps Navigation (ảnh 2)
     const remainingMinutes = useMemo(() => {
       if (durationToNextSec > 0) {
         return Math.max(1, Math.round(durationToNextSec / 60));
@@ -220,6 +185,71 @@ export const DriverRouteBottomSheet = React.memo(
       [routeStops],
     );
 
+    const allPassengerStopsDone = useMemo(
+      () =>
+        !routeStops.some(
+          (s) =>
+            (s.stopType === 'PICKUP' || s.stopType === 'DROPOFF') &&
+            s.status !== 'COMPLETED' &&
+            s.status !== 'SKIPPED',
+        ),
+      [routeStops],
+    );
+
+    const roleTheme = useMemo(() => {
+      if (!nextStop) {
+        return { bg: '#ECFDF5', text: '#059669', label: 'Hoàn tất' };
+      }
+      const cleanName = sanitizePersonName(nextStop.passengerName, 'Khách');
+      if (nextStop.phase === 'ROUTE') {
+        return {
+          bg: '#F0F9FF',
+          text: '#0284C7',
+          label:
+            nextStop.stopType === 'PICKUP'
+              ? `Đón dọc tuyến: ${cleanName}`
+              : `Trả dọc tuyến: ${cleanName}`,
+        };
+      }
+      if (nextStop.stopType === 'PICKUP') {
+        return { bg: '#ECFDF5', text: '#059669', label: `Đón: ${cleanName}` };
+      }
+      if (nextStop.stopType === 'DROPOFF') {
+        return { bg: '#FFF7ED', text: '#EA580C', label: `Trả: ${cleanName}` };
+      }
+      return { bg: '#EEF2FF', text: '#4F46E5', label: 'Bến đích' };
+    }, [nextStop]);
+
+    const compactParsedAddress = useMemo(() => {
+      if (!nextStop) return null;
+      return parseEnRouteAddress(nextStop.address, {
+        mode: nextStop.phase === 'ROUTE' ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
+        forDriver: true,
+      });
+    }, [nextStop]);
+
+    const compactCleanName = useMemo(
+      () => sanitizePersonName(nextStop?.passengerName, 'Hành khách'),
+      [nextStop?.passengerName],
+    );
+
+    // Tự động mở Nấc 1 khi đã xong hết trạm (hiện nút Kết thúc chuyến) hoặc khi vừa chuyển sang ARRIVED
+    useEffect(() => {
+      if (!nextStop || nextStop.status === 'ARRIVED') {
+        if (snapLevelRef.current !== 1) {
+          snapToLevel(1);
+        }
+      }
+    }, [nextStop?.id, nextStop?.status, snapToLevel]);
+
+    // Phản hồi yêu cầu đóng/mở chủ động (vd. Simulator chạy tới đích chặng -> mở Nấc 1 chọn Đón/Trễ/No-Show; sang chặng mới -> thu Nấc 0)
+    useEffect(() => {
+      if (!externalSnapRequest) return;
+      if (snapLevelRef.current !== externalSnapRequest.level) {
+        snapToLevel(externalSnapRequest.level);
+      }
+    }, [externalSnapRequest, snapToLevel]);
+
     return (
       <Animated.View
         style={[
@@ -230,195 +260,144 @@ export const DriverRouteBottomSheet = React.memo(
           },
         ]}
       >
-        {/* ─── 1. Vùng Handle Kéo Thả & Thanh Tóm Tắt Google Maps Navigation ─── */}
+        {/* ─── 1. Vùng Handle Kéo Thả & Thanh Tóm Tắt Chặng Hiện Tại ─── */}
         <View {...panResponder.panHandlers} style={styles.dragHeaderZone}>
           <View style={styles.dragHandle} />
 
-          {/* Hàng tóm tắt chuẩn Google Maps Navigation (Ảnh đính kèm 2):
-              "44 phút" (màu cam nổi bật) | "20 km • 10:28" | Nút nhánh lộ trình | Nút Thoát */}
-          <View style={styles.googleSummaryBar}>
+          <View style={styles.summaryBar}>
             <Pressable
               onPress={() => snapToLevel(snapLevel === 0 ? 1 : 0)}
-              style={styles.googleMetricsColumn}
+              style={styles.metricsCol}
             >
-              <View style={styles.googleMinutesRow}>
-                <Text style={styles.googleMinutesText}>
+              <View style={styles.minutesRow}>
+                <Text style={styles.minutesText}>
                   {nextStop ? `${remainingMinutes} phút` : 'Hoàn tất'}
                 </Text>
-                {nextStop && (
-                  <View
-                    style={[
-                      styles.stopRoleBadge,
-                      nextStop.stopType === 'PICKUP'
-                        ? styles.stopRolePickup
-                        : nextStop.stopType === 'DROPOFF'
-                        ? styles.stopRoleDropoff
-                        : styles.stopRoleDest,
-                    ]}
+                <View
+                  style={[styles.roleBadge, { backgroundColor: roleTheme.bg }]}
+                >
+                  <Text
+                    style={[styles.roleBadgeText, { color: roleTheme.text }]}
+                    numberOfLines={1}
                   >
-                    <Text
-                      style={[
-                        styles.stopRoleBadgeText,
-                        nextStop.stopType === 'PICKUP'
-                          ? { color: '#047857' }
-                          : nextStop.stopType === 'DROPOFF'
-                          ? { color: '#B91C1C' }
-                          : { color: '#1D4ED8' },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {nextStop.stopType === 'PICKUP'
-                        ? `Đón: ${nextStop.passengerName || 'Khách'}`
-                        : nextStop.stopType === 'DROPOFF'
-                        ? `Trả: ${nextStop.passengerName || 'Khách'}`
-                        : 'Bến đích'}
-                    </Text>
-                  </View>
-                )}
+                    {roleTheme.label}
+                  </Text>
+                </View>
               </View>
 
-              <Text style={styles.googleSubMetricsText} numberOfLines={1}>
+              <Text style={styles.subMetricsText} numberOfLines={1}>
                 {nextStop
-                  ? `${distanceKmLabel} • ${etaLabel} • Đã qua ${completedCount}/${routeStops.length} trạm`
-                  : `Đã hoàn thành toàn bộ ${routeStops.length} trạm dừng`}
+                  ? `${distanceKmLabel} • ETA ${etaLabel} • Đã qua ${completedCount}/${routeStops.length} trạm`
+                  : `Đã hoàn tất toàn bộ ${routeStops.length} điểm dừng`}
               </Text>
             </Pressable>
 
-            {/* Nút tròn mở danh sách toàn bộ lộ trình (giống icon ngã rẽ của Google Maps) */}
+            {/* Nút mở Popup Danh sách thứ tự đón/trả ngay trên thanh đầu Sheet */}
             <Pressable
-              onPress={() => snapToLevel(snapLevel === 2 ? 1 : 2)}
-              style={[
-                styles.routeForkCircleBtn,
-                snapLevel === 2 && styles.routeForkCircleBtnActive,
-              ]}
+              onPress={() => {
+                Haptics.selectionAsync();
+                onOpenItineraryPopup();
+              }}
+              style={styles.itineraryChipBtn}
             >
-              <GitFork
-                size={20}
-                color={snapLevel === 2 ? '#FFFFFF' : '#1E293B'}
-                weight="bold"
-              />
+              <ListNumbers size={16} color="#0084D6" weight="bold" />
+              <Text style={styles.itineraryChipText}>
+                {completedCount}/{routeStops.length}
+              </Text>
             </Pressable>
 
-            {/* Nút đỏ "Thoát" chuẩn Google Maps Navigation */}
+            {/* Nút thu gọn / mở rộng Sheet */}
             <Pressable
-              onPress={onPressExit || onPressCompleteTrip}
-              style={styles.googleExitRedBtn}
+              onPress={() => snapToLevel(snapLevel === 0 ? 1 : 0)}
+              style={styles.toggleChevronBtn}
+              hitSlop={6}
             >
-              <Text style={styles.googleExitRedText}>Thoát</Text>
+              {snapLevel === 1 ? (
+                <CaretDown size={18} color="#475569" weight="bold" />
+              ) : (
+                <CaretUp size={18} color="#475569" weight="bold" />
+              )}
             </Pressable>
           </View>
         </View>
 
-        {/* ─── 2. Phần Nội Dung Khi Sheet Ở Nấc 1 (Vừa) hoặc Nấc 2 (Mở rộng) ─── */}
+        {/* ─── 2a. Thanh thao tác nhanh kiểu Grab / Be khi ở Nấc 0 (Mở rộng tối đa diện tích bản đồ) ─── */}
+        {snapLevel === 0 && (
+          <View style={styles.compactDriveBody}>
+            {nextStop ? (
+              <>
+                <View style={styles.compactAddressRow}>
+                  <MapPin size={14} color={roleTheme.text} weight="fill" />
+                  <Text style={styles.compactAddressText} numberOfLines={1}>
+                    {compactParsedAddress?.cleanAddress || nextStop.address}
+                  </Text>
+                  {nextStop.passengerPhone && nextStop.stopType !== 'DESTINATION' && (
+                    <View style={styles.compactCommBtns}>
+                      <Pressable
+                        onPress={() =>
+                          onCallPassenger(nextStop.passengerPhone, compactCleanName)
+                        }
+                        style={styles.compactMiniBtn}
+                        hitSlop={4}
+                      >
+                        <Phone size={14} color="#059669" weight="bold" />
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          onChatPassenger(
+                            compactCleanName,
+                            nextStop.bookingId ? Number(nextStop.bookingId) : undefined,
+                            nextStop.passengerPhone,
+                          )
+                        }
+                        style={styles.compactMiniBtn}
+                        hitSlop={4}
+                      >
+                        <ChatCircle size={14} color="#0284C7" weight="bold" />
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+
+                <Pressable
+                  disabled={isSubmitting}
+                  onPress={() => onConfirmCompleted(nextStop)}
+                  style={[
+                    styles.compactPrimaryBtn,
+                    isSubmitting && { opacity: 0.7 },
+                  ]}
+                >
+                  <CheckCircle size={17} color="#FFFFFF" weight="bold" />
+                  <Text style={styles.compactPrimaryBtnText}>
+                    {nextStop.stopType === 'PICKUP'
+                      ? 'Xác nhận đã đón khách lên xe'
+                      : nextStop.stopType === 'DROPOFF'
+                      ? 'Xác nhận đã trả khách tới nơi'
+                      : 'Xác nhận đã tới bến đích'}
+                  </Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable
+                onPress={onPressCompleteTrip}
+                disabled={isSubmitting}
+                style={[styles.compactPrimaryBtn, styles.completeTripBtnReady]}
+              >
+                <CheckCircle size={17} color="#FFFFFF" weight="fill" />
+                <Text style={styles.compactPrimaryBtnText}>Kết thúc chuyến</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+
+        {/* ─── 2b. Nội Dung Đầy Đủ Khi Kéo Mở Nấc 1 ─── */}
         {snapLevel >= 1 && (
           <ScrollView
             style={styles.sheetScrollArea}
             contentContainerStyle={styles.sheetScrollContent}
             showsVerticalScrollIndicator={false}
           >
-            {/* Thanh điều khiển mô phỏng GPS vuốt ngang mượt mà */}
-            {nextStop && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={styles.simBarScrollView}
-                contentContainerStyle={styles.simBarScrollContent}
-              >
-                <Pressable
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    onToggleSimulation();
-                  }}
-                  style={[
-                    styles.simPlayBtn,
-                    (isSimulating || isSimulatorMode) && styles.simPlayBtnActive,
-                  ]}
-                >
-                  {isSimulating ? (
-                    <Pause size={13} color="#FFFFFF" weight="fill" />
-                  ) : (
-                    <Play size={13} color="#FFFFFF" weight="fill" />
-                  )}
-                  <Text style={styles.simPlayText}>
-                    {isSimulating
-                      ? 'Tạm dừng'
-                      : isSimulatorMode
-                      ? 'Tiếp tục'
-                      : 'Chạy thử GPS'}
-                  </Text>
-                </Pressable>
-
-                {/* Tốc độ 1x / 2x / 5x */}
-                <View style={styles.speedPillsWrap}>
-                  {([1, 2, 5] as SimSpeedMultiplier[]).map((spd) => (
-                    <Pressable
-                      key={spd}
-                      onPress={() => {
-                        Haptics.selectionAsync();
-                        onChangeSimSpeed(spd);
-                      }}
-                      style={[
-                        styles.speedPill,
-                        simSpeed === spd && styles.speedPillActive,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.speedPillText,
-                          simSpeed === spd && styles.speedPillTextActive,
-                        ]}
-                      >
-                        {spd}x
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-
-                {/* Nút nhảy nhanh vào ngưỡng Còn 5 phút (ETA <= 5m) */}
-                <Pressable
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                    onJumpNearStop();
-                  }}
-                  style={styles.geofenceJumpBtn}
-                >
-                  <Lightning size={13} color="#B45309" weight="fill" />
-                  <Text style={styles.geofenceJumpText}>⚡ Còn 5 phút</Text>
-                </Pressable>
-
-                {onOpenSimulator && (
-                  <Pressable
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      onOpenSimulator();
-                    }}
-                    style={styles.geofenceJumpBtn}
-                  >
-                    <Text style={styles.geofenceJumpText}>🧪 R5</Text>
-                  </Pressable>
-                )}
-
-                {onResetTripTest && (
-                  <Pressable
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-                      onResetTripTest();
-                    }}
-                    style={[
-                      styles.geofenceJumpBtn,
-                      { backgroundColor: '#FEE2E2', borderColor: '#FECACA' },
-                    ]}
-                  >
-                    <ArrowCounterClockwise size={13} color="#DC2626" weight="bold" />
-                    <Text style={[styles.geofenceJumpText, { color: '#DC2626', fontWeight: '700' }]}>
-                      ↺ Đặt lại test
-                    </Text>
-                  </Pressable>
-                )}
-              </ScrollView>
-            )}
-
-            {/* Thẻ điểm dừng kế tiếp (S_next) */}
+            {/* Thẻ thao tác trạm kế tiếp (S_next) */}
             <StopActionCard
               stop={nextStop}
               clusteredCount={clusteredCount}
@@ -432,138 +411,56 @@ export const DriverRouteBottomSheet = React.memo(
               onOpenExternalMap={onOpenExternalMap}
             />
 
-            {/* Nút mở rộng / thu gọn danh sách toàn bộ điểm dừng từ S -> B */}
-            <View style={styles.timelineToggleRow}>
-              <Pressable
-                onPress={() => snapToLevel(snapLevel === 2 ? 1 : 2)}
-                style={styles.timelineToggleBtn}
-              >
-                <Text style={styles.timelineToggleText}>
-                  Danh sách toàn bộ điểm dừng ({routeStops.length} trạm)
-                </Text>
-                {snapLevel === 2 ? (
-                  <CaretDown size={16} color={Colors.neutral[600]} weight="bold" />
-                ) : (
-                  <CaretUp size={16} color={Colors.neutral[600]} weight="bold" />
-                )}
-              </Pressable>
-            </View>
-
-            {/* Danh sách thứ tự đón/trả toàn bộ hành khách từ điểm bắt đầu (S) đến điểm kết thúc (B) */}
-            {snapLevel === 2 && (
-              <View style={styles.expandedTimeline}>
-                {routeStops.map((stop, idx) => {
-                  const isCompleted = stop.status === 'COMPLETED';
-                  const isSkipped = stop.status === 'SKIPPED';
-                  const isCurrentNext = nextStop?.id === stop.id;
-
-                  const titleLabel =
-                    stop.stopType === 'ORIGIN'
-                      ? `Xuất phát (S): ${stop.address}`
-                      : stop.stopType === 'DESTINATION'
-                      ? `Điểm đích (B): ${stop.address}`
-                      : stop.stopType === 'PICKUP'
-                      ? `Đón: ${stop.passengerName || 'Hành khách'} (${stop.passengerCount || 1} ghế)`
-                      : `Trả: ${stop.passengerName || 'Hành khách'} (${stop.passengerCount || 1} ghế)`;
-
-                  return (
-                    <Pressable
-                      key={stop.id}
-                      onPress={() => onJumpToStopCoordinate(stop)}
-                      style={styles.timelineItemRow}
-                    >
-                      <View style={styles.timelineTrack}>
-                        <View
-                          style={[
-                            styles.timelineBullet,
-                            isCompleted && styles.timelineBulletDone,
-                            isSkipped && styles.timelineBulletSkipped,
-                            isCurrentNext && styles.timelineBulletActive,
-                          ]}
-                        >
-                          {isCompleted ? (
-                            <CheckCircle size={12} color="#FFFFFF" weight="bold" />
-                          ) : isSkipped ? (
-                            <Prohibit size={12} color="#FFFFFF" weight="bold" />
-                          ) : (
-                            <Text
-                              style={[
-                                styles.timelineOrderNum,
-                                isCurrentNext && { color: BRAND_COLOR },
-                              ]}
-                            >
-                              {stop.stopOrder}
-                            </Text>
-                          )}
-                        </View>
-                        {idx < routeStops.length - 1 && (
-                          <View
-                            style={[
-                              styles.timelineLine,
-                              isCompleted && styles.timelineLineDone,
-                            ]}
-                          />
-                        )}
-                      </View>
-
-                      <View style={styles.timelineContentBox}>
-                        <View style={styles.timelineTitleRow}>
-                          <Text
-                            style={[
-                              styles.timelineTitle,
-                              isCurrentNext && {
-                                color: BRAND_COLOR,
-                                fontFamily: FontFamily.bold,
-                              },
-                              isSkipped && {
-                                textDecorationLine: 'line-through',
-                                color: Colors.neutral[400],
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {titleLabel}
-                          </Text>
-                          <Text style={styles.timelineTime}>
-                            {isSkipped
-                              ? 'Vắng mặt'
-                              : formatStopTimeShort(
-                                  stop.actualArrival ||
-                                    stop.plannedArrival ||
-                                    stop.estimatedArrival,
-                                )}
-                          </Text>
-                        </View>
-                        <Text style={styles.timelineAddress} numberOfLines={1}>
-                          {stop.address}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
+            {/* Thanh bấm mở Popup xem toàn bộ danh sách thứ tự đón/trả */}
+            <Pressable
+              onPress={() => {
+                Haptics.selectionAsync();
+                onOpenItineraryPopup();
+              }}
+              style={({ pressed }) => [
+                styles.itineraryPopupBar,
+                pressed && { opacity: 0.85 },
+              ]}
+            >
+              <View style={styles.itineraryPopupLeft}>
+                <View style={styles.itineraryPopupIconWrap}>
+                  <ListNumbers size={16} color="#0084D6" weight="bold" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.itineraryPopupTitle}>
+                    Xem danh sách thứ tự đón & trả
+                  </Text>
+                  <Text style={styles.itineraryPopupSub}>
+                    Đã qua {completedCount}/{routeStops.length} điểm dừng theo lộ trình đã chốt
+                  </Text>
+                </View>
               </View>
-            )}
+              <CaretRight size={16} color="#0084D6" weight="bold" />
+            </Pressable>
 
-            {/* Thanh tiện ích dưới cùng: SOS + Báo trễ giờ + Kết thúc chuyến */}
-            <View style={styles.bottomUtilitiesRow}>
+            {/* Thanh tác vụ an toàn & kết thúc chuyến — luôn hiển thị trọn vẹn không bị cắt mép */}
+            <View style={styles.bottomActionsRow}>
               <Pressable onPress={onPressSOS} style={styles.sosBtn}>
-                <ShieldWarning size={18} color={Colors.error.main} weight="fill" />
-                <Text style={styles.sosText}>SOS</Text>
+                <ShieldWarning size={16} color="#DC2626" weight="fill" />
+                <Text style={styles.sosBtnText}>SOS</Text>
               </Pressable>
 
-              <Pressable
-                onPress={onPressBroadcastDelay}
-                style={styles.delayReportBtn}
-              >
-                <Clock size={16} color={Colors.neutral[700]} weight="bold" />
-                <Text style={styles.delayReportText}>Báo trễ giờ</Text>
+              <Pressable onPress={onPressBroadcastDelay} style={styles.delayBtn}>
+                <Clock size={16} color="#B45309" weight="bold" />
+                <Text style={styles.delayBtnText}>Báo trễ</Text>
               </Pressable>
 
               <Pressable
                 onPress={onPressCompleteTrip}
-                style={styles.finishTripBtn}
+                disabled={isSubmitting}
+                style={[
+                  styles.completeTripBtn,
+                  allPassengerStopsDone && styles.completeTripBtnReady,
+                  isSubmitting && { opacity: 0.7 },
+                ]}
               >
-                <Text style={styles.finishTripText}>Kết thúc chuyến</Text>
+                <CheckCircle size={16} color="#FFFFFF" weight="fill" />
+                <Text style={styles.completeTripBtnText}>Kết thúc chuyến</Text>
               </Pressable>
             </View>
           </ScrollView>
@@ -580,323 +477,237 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
-    paddingHorizontal: Spacing.base,
-    ...Shadows.xl,
-    elevation: 22,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0',
+    ...Shadows.lg,
+    elevation: 16,
     zIndex: 35,
-    overflow: 'hidden',
   },
   dragHeaderZone: {
-    paddingTop: 10,
+    paddingTop: 8,
     paddingBottom: 10,
-    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
   dragHandle: {
-    width: 44,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: '#CBD5E1',
     alignSelf: 'center',
-    marginBottom: 10,
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#CBD5E1',
+    marginBottom: 9,
   },
-  googleSummaryBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  googleMetricsColumn: {
-    flex: 1,
-  },
-  googleMinutesRow: {
+  summaryBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  googleMinutesText: {
+  metricsCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  minutesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  minutesText: {
     fontFamily: FontFamily.bold,
-    fontSize: 24,
-    color: '#D97706', // Màu cam hổ phách nổi bật chuẩn Google Maps Navigation (ảnh 2)
+    fontSize: 22,
+    color: '#0084D6',
     letterSpacing: -0.4,
   },
-  stopRoleBadge: {
-    paddingHorizontal: 8,
+  roleBadge: {
+    flexShrink: 1,
+    paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
-    borderWidth: 1,
-    maxWidth: 165,
   },
-  stopRolePickup: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-  },
-  stopRoleDropoff: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-  },
-  stopRoleDest: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#BFDBFE',
-  },
-  stopRoleBadgeText: {
+  roleBadgeText: {
     fontFamily: FontFamily.bold,
-    fontSize: 11,
+    fontSize: 11.5,
   },
-  googleSubMetricsText: {
+  subMetricsText: {
     fontFamily: FontFamily.medium,
-    fontSize: 13,
+    fontSize: 12.5,
     color: '#64748B',
     marginTop: 2,
   },
-  routeForkCircleBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1.5,
-    borderColor: '#CBD5E1',
+  itineraryChipBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-  },
-  routeForkCircleBtnActive: {
-    backgroundColor: '#0D6847',
-    borderColor: '#0D6847',
-  },
-  googleExitRedBtn: {
-    backgroundColor: '#DC2626', // Nút đỏ "Thoát" chuẩn Google Maps Navigation
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    gap: 5,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
     borderRadius: 999,
+  },
+  itineraryChipText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#0084D6',
+  },
+  toggleChevronBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  googleExitRedText: {
+  compactDriveBody: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    gap: 8,
+  },
+  compactAddressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  compactAddressText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#334155',
+  },
+  compactCommBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  compactMiniBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compactPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: '#059669',
+    paddingVertical: 11,
+    borderRadius: 13,
+  },
+  compactPrimaryBtnText: {
     fontFamily: FontFamily.bold,
-    fontSize: 14,
+    fontSize: 13.5,
     color: '#FFFFFF',
   },
   sheetScrollArea: {
     flex: 1,
   },
   sheetScrollContent: {
-    paddingTop: 4,
-    paddingBottom: 12,
-  },
-  simBarScrollView: {
-    marginBottom: 10,
-  },
-  simBarScrollContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 2,
-  },
-  simPlayBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: Colors.neutral[800],
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: Radius.full,
-  },
-  simPlayBtnActive: {
-    backgroundColor: BRAND_COLOR,
-  },
-  simPlayText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: '#FFFFFF',
-  },
-  speedPillsWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#E2E8F0',
-    padding: 2,
-    borderRadius: Radius.full,
-  },
-  speedPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-  },
-  speedPillActive: {
-    backgroundColor: '#FFFFFF',
-    ...Shadows.sm,
-  },
-  speedPillText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: Colors.neutral[600],
-  },
-  speedPillTextActive: {
-    color: Colors.neutral[900],
-  },
-  geofenceJumpBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: '#FEF3C7',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: Radius.full,
-    borderWidth: 1,
-    borderColor: '#FCD34D',
-  },
-  geofenceJumpText: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: '#B45309',
-  },
-  timelineToggleRow: {
-    alignItems: 'center',
-    marginTop: 10,
-    marginBottom: 8,
-  },
-  timelineToggleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 4,
-    paddingHorizontal: 12,
-  },
-  timelineToggleText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[600],
-  },
-  expandedTimeline: {
-    marginBottom: 10,
-    backgroundColor: Colors.neutral[50],
-    borderRadius: Radius.md,
-    padding: Spacing.sm,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-  },
-  timelineItemRow: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 14,
     gap: 10,
   },
-  timelineTrack: {
-    width: 24,
-    alignItems: 'center',
-  },
-  timelineBullet: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 2,
-    borderColor: Colors.neutral[300],
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  timelineBulletDone: {
-    backgroundColor: BRAND_COLOR,
-    borderColor: BRAND_COLOR,
-  },
-  timelineBulletSkipped: {
-    backgroundColor: Colors.neutral[400],
-    borderColor: Colors.neutral[400],
-  },
-  timelineBulletActive: {
-    borderColor: BRAND_COLOR,
-    backgroundColor: '#E6F9F2',
-  },
-  timelineOrderNum: {
-    fontFamily: FontFamily.bold,
-    fontSize: 10,
-    color: Colors.neutral[600],
-  },
-  timelineLine: {
-    flex: 1,
-    width: 2,
-    backgroundColor: Colors.neutral[200],
-    marginVertical: 2,
-  },
-  timelineLineDone: {
-    backgroundColor: BRAND_COLOR,
-  },
-  timelineContentBox: {
-    flex: 1,
-    paddingBottom: 12,
-  },
-  timelineTitleRow: {
+  itineraryPopupBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
   },
-  timelineTitle: {
-    flex: 1,
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[800],
-  },
-  timelineTime: {
-    fontFamily: FontFamily.bold,
-    fontSize: 11,
-    color: Colors.neutral[600],
-  },
-  timelineAddress: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: Colors.neutral[500],
-    marginTop: 2,
-  },
-  bottomUtilitiesRow: {
+  itineraryPopupLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.sm,
-    marginTop: 4,
+    gap: 10,
+    flex: 1,
+  },
+  itineraryPopupIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: '#E0F2FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  itineraryPopupTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#0369A1',
+  },
+  itineraryPopupSub: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#475569',
+    marginTop: 1,
+  },
+  bottomActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingTop: 2,
   },
   sosBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
-    backgroundColor: Colors.error.light,
-    paddingHorizontal: 14,
     paddingVertical: 11,
-    borderRadius: Radius.md,
+    paddingHorizontal: 13,
+    borderRadius: 12,
+    backgroundColor: '#FEF2F2',
     borderWidth: 1,
     borderColor: '#FECACA',
   },
-  sosText: {
+  sosBtnText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
-    color: Colors.error.main,
+    fontSize: 12.5,
+    color: '#DC2626',
   },
-  delayReportBtn: {
+  delayBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: Colors.neutral[100],
-    paddingHorizontal: 14,
+    justifyContent: 'center',
+    gap: 5,
     paddingVertical: 11,
-    borderRadius: Radius.md,
+    paddingHorizontal: 13,
+    borderRadius: 12,
+    backgroundColor: '#FFFBEB',
     borderWidth: 1,
-    borderColor: Colors.neutral[200],
+    borderColor: '#FDE68A',
   },
-  delayReportText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.xs,
-    color: Colors.neutral[700],
+  delayBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#B45309',
   },
-  finishTripBtn: {
+  completeTripBtn: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Colors.neutral[900],
-    paddingVertical: 12,
-    borderRadius: Radius.md,
+    gap: 6,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: '#334155',
   },
-  finishTripText: {
+  completeTripBtnReady: {
+    backgroundColor: '#059669',
+  },
+  completeTripBtnText: {
     fontFamily: FontFamily.bold,
-    fontSize: FontSize.xs,
+    fontSize: 13,
     color: '#FFFFFF',
   },
 });

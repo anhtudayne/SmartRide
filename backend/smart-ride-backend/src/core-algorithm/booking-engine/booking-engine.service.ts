@@ -10,6 +10,8 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
 import {
   BookingStatus,
@@ -37,6 +39,11 @@ import {
   StopType,
 } from '../optimization/optimization.types.js';
 import { SystemConfigService } from '../system-config/system-config.service.js';
+import {
+  EnRouteMeetingPoint,
+  EnRouteMeetingPointService,
+} from '../geo/en-route-meeting-point.service.js';
+import { EN_ROUTE_CORRIDOR_METERS } from '../trip-search/postgis-filter.service.js';
 import { EtaCalculatorService, EtaCalculationResult } from './eta-calculator.service.js';
 import {
   CancelBookingEngineDto,
@@ -49,12 +56,15 @@ import {
 } from './dto/booking-result.dto.js';
 
 interface SpatialPlacementInfo {
+  hasRealPostgisGeometry: boolean;
   isDoorToDoorPickup: boolean;
   isDoorToDoorDropoff: boolean;
   isEnRoutePickup: boolean;
   isEnRouteDropoff: boolean;
   isPickupInOriginZone: boolean;
   isDropoffInOriginZone: boolean;
+  isPickupInDestZone: boolean;
+  isDropoffInDestZone: boolean;
   pickupFraction: number;
   dropoffFraction: number;
   closestPickupOnRoute?: { lat: number; lng: number };
@@ -75,6 +85,7 @@ export class BookingEngineService implements OnModuleDestroy {
   private readonly memoryLocks = new Map<string, { token: string; expiresAt: number }>();
   private readonly LOCK_TTL_SECONDS = 120; // 2 phút theo đặc tả 4.2(b)
   private readonly FIXED_CUTOFF_MINUTES = 24 * 60; // 24 giờ (1440 phút) theo quy tắc R2/R3 mốc T_0 - 24h
+  private readonly DEFAULT_BOOKING_HOLD_MINUTES = 10; // Giữ ghế tạm 10 phút chờ thanh toán PayOS VietQR
 
   constructor(
     private readonly prisma: PrismaService,
@@ -88,6 +99,11 @@ export class BookingEngineService implements OnModuleDestroy {
     private readonly systemConfig?: SystemConfigService,
     @Optional()
     private readonly configService?: ConfigService,
+    @Optional()
+    private readonly enRouteMeetingPoint?: EnRouteMeetingPointService,
+    @Optional()
+    @InjectQueue('expire-booking')
+    private readonly expireBookingQueue?: Queue,
   ) {
     if (this.configService) {
       try {
@@ -191,12 +207,12 @@ export class BookingEngineService implements OnModuleDestroy {
         );
       }
 
-      // Kiểm tra trạng thái Freeze (T-2h)
+      // Kiểm tra trạng thái Freeze (T-24h)
       if (trip.isFrozen) {
         throw new ConflictException({
           code: 'TRIP_FROZEN',
           message:
-            'Chuyến xe đã được khoá lộ trình cam kết (Freeze T-2h), không thể nhận thêm đặt chỗ mới',
+            'Chuyến xe đã được khoá lộ trình cam kết (Freeze T-24h), không thể nhận thêm đặt chỗ mới',
           tripId,
         });
       }
@@ -273,14 +289,25 @@ export class BookingEngineService implements OnModuleDestroy {
         });
       }
 
-      // ── Bước (c): Phân tích không gian PostGIS & Kiểm tra hướng di chuyển (H6, H7, H8, H9) ──
+      // ── Bước (c): Phân tích không gian PostGIS (H6, H9, hành lang 20km) & kiểm tra H7/H8 chống bypass ──
       const spatialInfo = await this.evaluateSpatialPlacement(
         trip,
         { lat: pickupLat, lng: pickupLng },
         { lat: dropoffLat, lng: dropoffLng },
       );
 
-      // ── Bước (d), (e), (f): Phân rã 3 pha, giải Held-Karp, nối đoạn giữa G -> (J) -> H & Kiểm tra C1-C6 ──
+      // Nếu có dữ liệu PostGIS thật, kiểm tra bổ sung Tầng 3 Matrix Detour & Isochrone (H7/H8) cho đầu DOOR_TO_DOOR
+      // ngăn chặn tuyệt đối việc gọi thẳng API POST /v1/bookings để bypass bộ lọc Tầng 3
+      if (spatialInfo.hasRealPostgisGeometry) {
+        await this.enforceMatrixDetourConstraints(
+          trip,
+          spatialInfo,
+          { lat: pickupLat, lng: pickupLng },
+          { lat: dropoffLat, lng: dropoffLng },
+        );
+      }
+
+      // ── Bước (d), (e), (f): Phân rã 3 pha, giải Held-Karp, nối đoạn giữa G -> (J) -> H & Kiểm tra C1-C7 ──
       const vehicleCapacity =
         trip.seatsOffered || trip.vehicle?.seatCapacity || 4;
 
@@ -290,34 +317,114 @@ export class BookingEngineService implements OnModuleDestroy {
         trip.routeDetail,
       );
 
-      const directDurationSec = this.calculateDirectDurationSec(
-        { lat: pickupLat, lng: pickupLng },
-        { lat: dropoffLat, lng: dropoffLng },
-        trip.routeDetail,
-      );
-
       const isEnRoutePickup =
         spatialInfo.isEnRoutePickup || !spatialInfo.isDoorToDoorPickup;
       const isEnRouteDropoff =
         spatialInfo.isEnRouteDropoff || !spatialInfo.isDoorToDoorDropoff;
 
-      const effectivePickupLat =
-        isEnRoutePickup && spatialInfo.closestPickupOnRoute
-          ? spatialInfo.closestPickupOnRoute.lat
-          : pickupLat;
-      const effectivePickupLng =
-        isEnRoutePickup && spatialInfo.closestPickupOnRoute
-          ? spatialInfo.closestPickupOnRoute.lng
-          : pickupLng;
+      // Tự động chốt điểm đón/trả dọc tuyến tại Trạm Xăng gần nhất sát tuyến (qua Redis cache từ bước Search hoặc VietMap POI v4)
+      let pickupMeetingPoint: EnRouteMeetingPoint | undefined;
+      let dropoffMeetingPoint: EnRouteMeetingPoint | undefined;
 
-      const effectiveDropoffLat =
-        isEnRouteDropoff && spatialInfo.closestDropoffOnRoute
-          ? spatialInfo.closestDropoffOnRoute.lat
-          : dropoffLat;
-      const effectiveDropoffLng =
-        isEnRouteDropoff && spatialInfo.closestDropoffOnRoute
-          ? spatialInfo.closestDropoffOnRoute.lng
-          : dropoffLng;
+      if (this.enRouteMeetingPoint && (isEnRoutePickup || isEnRouteDropoff)) {
+        const resolvedPair = await this.enRouteMeetingPoint
+          .resolveMeetingPointPair({
+            pickupInput:
+              isEnRoutePickup && spatialInfo.closestPickupOnRoute
+                ? {
+                    tripId: trip.id,
+                    passengerPoint: { lat: pickupLat, lng: pickupLng },
+                    closestOnRoute: spatialInfo.closestPickupOnRoute,
+                    routeFraction: spatialInfo.pickupFraction,
+                    fallbackWalkDistanceMeters: spatialInfo.pickupWalkDistanceMeters,
+                    role: 'PICKUP',
+                  }
+                : undefined,
+            dropoffInput:
+              isEnRouteDropoff && spatialInfo.closestDropoffOnRoute
+                ? {
+                    tripId: trip.id,
+                    passengerPoint: { lat: dropoffLat, lng: dropoffLng },
+                    closestOnRoute: spatialInfo.closestDropoffOnRoute,
+                    routeFraction: spatialInfo.dropoffFraction,
+                    fallbackWalkDistanceMeters: spatialInfo.dropoffWalkDistanceMeters,
+                    role: 'DROPOFF',
+                  }
+                : undefined,
+            fallbackPickupFraction: spatialInfo.pickupFraction,
+            fallbackDropoffFraction: spatialInfo.dropoffFraction,
+          })
+          .catch(() => ({ pickup: undefined, dropoff: undefined }));
+
+        pickupMeetingPoint = resolvedPair.pickup;
+        dropoffMeetingPoint = resolvedPair.dropoff;
+      }
+
+      const effectivePickupLat = isEnRoutePickup
+        ? pickupMeetingPoint?.lat ?? spatialInfo.closestPickupOnRoute?.lat ?? pickupLat
+        : pickupLat;
+      const effectivePickupLng = isEnRoutePickup
+        ? pickupMeetingPoint?.lng ?? spatialInfo.closestPickupOnRoute?.lng ?? pickupLng
+        : pickupLng;
+      const effectivePickupFraction = isEnRoutePickup
+        ? pickupMeetingPoint?.routeFraction ?? spatialInfo.pickupFraction
+        : spatialInfo.pickupFraction;
+
+      const effectiveDropoffLat = isEnRouteDropoff
+        ? dropoffMeetingPoint?.lat ?? spatialInfo.closestDropoffOnRoute?.lat ?? dropoffLat
+        : dropoffLat;
+      const effectiveDropoffLng = isEnRouteDropoff
+        ? dropoffMeetingPoint?.lng ?? spatialInfo.closestDropoffOnRoute?.lng ?? dropoffLng
+        : dropoffLng;
+      const effectiveDropoffFraction = isEnRouteDropoff
+        ? dropoffMeetingPoint?.routeFraction ?? spatialInfo.dropoffFraction
+        : spatialInfo.dropoffFraction;
+
+      // Kiểm tra trùng lặp lần 2 theo tọa độ sau khi snap Trạm Xăng (chặn double-tap với vé EN_ROUTE)
+      const duplicateSnappedBooking = (trip.bookings || []).find(
+        (b: any) =>
+          b.passengerId === passengerId &&
+          Math.abs(Number(b.pickupLat) - effectivePickupLat) < 0.0001 &&
+          Math.abs(Number(b.pickupLng) - effectivePickupLng) < 0.0001 &&
+          Math.abs(Number(b.dropoffLat) - effectiveDropoffLat) < 0.0001 &&
+          Math.abs(Number(b.dropoffLng) - effectiveDropoffLng) < 0.0001,
+      );
+      if (duplicateSnappedBooking) {
+        throw new ConflictException({
+          code: 'DUPLICATE_BOOKING',
+          message: 'Bạn đã có vé đang giữ chỗ / xác nhận tại cùng điểm đón và điểm trả trên chuyến xe này',
+          tripId,
+        });
+      }
+
+      const formatWalkDistLabel = (meters?: number): string => {
+        const m = Math.max(0, Math.round(meters || 0));
+        return m >= 1000 ? `${(m / 1000).toFixed(1)}km` : `${m}m`;
+      };
+
+      const effectivePickupAddress = isEnRoutePickup
+        ? pickupMeetingPoint && this.enRouteMeetingPoint
+          ? this.enRouteMeetingPoint.formatMeetingPointAddress(
+              pickupMeetingPoint,
+              'PICKUP',
+            )
+          : `Điểm đón trên tuyến (Khách tự di chuyển ~${formatWalkDistLabel(spatialInfo.pickupWalkDistanceMeters)}): ${pickupAddress}`
+        : pickupAddress;
+
+      const effectiveDropoffAddress = isEnRouteDropoff
+        ? dropoffMeetingPoint && this.enRouteMeetingPoint
+          ? this.enRouteMeetingPoint.formatMeetingPointAddress(
+              dropoffMeetingPoint,
+              'DROPOFF',
+            )
+          : `Điểm trả trên tuyến (Khách tự di chuyển ~${formatWalkDistLabel(spatialInfo.dropoffWalkDistanceMeters)}): ${dropoffAddress}`
+        : dropoffAddress;
+
+      const directDurationSec = this.calculateDirectDurationSec(
+        { lat: effectivePickupLat, lng: effectivePickupLng },
+        { lat: effectiveDropoffLat, lng: effectiveDropoffLng },
+        trip.routeDetail,
+      );
 
       const serviceSecDefault = await this.getServiceSecDefault();
 
@@ -331,12 +438,10 @@ export class BookingEngineService implements OnModuleDestroy {
         serviceSec: serviceSecDefault,
         bookingId: 'NEW_BOOKING',
         directDurationSec,
-        address: isEnRoutePickup
-          ? `Điểm đón trên tuyến (Khách tự di chuyển ~${spatialInfo.pickupWalkDistanceMeters || 0}m): ${pickupAddress}`
-          : pickupAddress,
+        address: effectivePickupAddress,
         routePosition:
-          isEnRoutePickup && spatialInfo.pickupFraction !== undefined
-            ? spatialInfo.pickupFraction * 100000
+          isEnRoutePickup && effectivePickupFraction !== undefined
+            ? effectivePickupFraction * 100000
             : undefined,
       };
 
@@ -349,12 +454,10 @@ export class BookingEngineService implements OnModuleDestroy {
         seats: -seats,
         serviceSec: serviceSecDefault,
         bookingId: 'NEW_BOOKING',
-        address: isEnRouteDropoff
-          ? `Điểm trả trên tuyến (Khách tự di chuyển ~${spatialInfo.dropoffWalkDistanceMeters || 0}m): ${dropoffAddress}`
-          : dropoffAddress,
+        address: effectiveDropoffAddress,
         routePosition:
-          isEnRouteDropoff && spatialInfo.dropoffFraction !== undefined
-            ? spatialInfo.dropoffFraction * 100000
+          isEnRouteDropoff && effectiveDropoffFraction !== undefined
+            ? effectiveDropoffFraction * 100000
             : undefined,
       };
 
@@ -395,9 +498,12 @@ export class BookingEngineService implements OnModuleDestroy {
         });
       }
 
-      // ── Bước 4.3: Transaction Commit (Booking CONFIRMED + RouteStop 3 pha + Lan truyền ETA khách cũ) ──
+      // ── Bước 4.3: Transaction Commit (Giữ chỗ PENDING 10p chờ PayOS + RouteStop 3 pha + Lan truyền ETA khách cũ) ──
       const pricePerSeat = Number(trip.pricePerSeat) || 150000;
       const totalPrice = pricePerSeat * seats;
+      const holdMinutes = this.getBookingHoldMinutes();
+      const bookedAt = new Date();
+      const holdExpiresAt = new Date(bookedAt.getTime() + holdMinutes * 60 * 1000);
 
       const commitOutput = await this.prisma.$transaction(async (tx) => {
         // Kiểm tra lại ghế trống trong Transaction để đảm bảo tính nguyên tử tuyệt đối
@@ -416,12 +522,13 @@ export class BookingEngineService implements OnModuleDestroy {
         if (freshTrip.isFrozen) {
           throw new ConflictException({
             code: 'TRIP_FROZEN',
-            message: 'Chuyến xe vừa được khoá lộ trình (Freeze T-2h)',
+            message: 'Chuyến xe vừa được khoá lộ trình (Freeze T-24h)',
             tripId: trip.id,
           });
         }
 
-        // (a) Lưu Booking với status = CONFIRMED (100% AUTO_ACCEPT)
+        // (a) Lưu Booking với status = PENDING (giữ ghế tạm chờ thanh toán PayOS trong BOOKING_HOLD_MINUTES)
+        //     Chỉ chuyển sang CONFIRMED và bắn thông báo cho tài xế khi PayOS xác nhận PAID!
         const createdBooking = await tx.booking.create({
           data: {
             tripId: trip.id,
@@ -434,8 +541,12 @@ export class BookingEngineService implements OnModuleDestroy {
             dropoffAddress: newDropoffStop.address || dropoffAddress,
             dropoffLat: effectiveDropoffLat,
             dropoffLng: effectiveDropoffLng,
-            pickupMode: ServiceMode.DOOR_TO_DOOR,
-            dropoffMode: ServiceMode.DOOR_TO_DOOR,
+            pickupMode: isEnRoutePickup
+              ? ServiceMode.EN_ROUTE
+              : ServiceMode.DOOR_TO_DOOR,
+            dropoffMode: isEnRouteDropoff
+              ? ServiceMode.EN_ROUTE
+              : ServiceMode.DOOR_TO_DOOR,
             pricePerSeat,
             totalPrice,
             estimatedPickupTime: newBookingEta.estimatedPickupTime,
@@ -444,7 +555,7 @@ export class BookingEngineService implements OnModuleDestroy {
             pickupWindowEnd: newBookingEta.pickupWindowEnd,
             promisedPickupTime: null,
             status: BookingStatus.PENDING,
-            bookedAt: new Date(),
+            bookedAt,
           },
           include: {
             trip: {
@@ -524,7 +635,38 @@ export class BookingEngineService implements OnModuleDestroy {
           },
         });
 
-        // Thông báo đặt vé thành công sẽ được gửi sau khi hành khách hoàn tất thanh toán (PayOS)
+        // Cập nhật route_details.encoded_polyline & total_detour_min theo lộ trình tái tối ưu mới
+        if (
+          trip.routeDetail &&
+          tx.routeDetail &&
+          typeof tx.routeDetail.update === 'function'
+        ) {
+          const baseMin = trip.routeDetail.totalDurationMin || 0;
+          const totalMin = Math.round(etaResult.totalTripDurationSec / 60);
+          const detourMin = Math.max(0, totalMin - baseMin);
+          await tx.routeDetail.update({
+            where: { tripId: trip.id },
+            data: {
+              ...(midRoutePolyline ? { encodedPolyline: midRoutePolyline } : {}),
+              totalDetourMin: detourMin,
+            },
+          });
+        }
+
+        // Gửi thông báo giữ chỗ tạm cho hành khách (Tài xế chỉ nhận thông báo sau khi thanh toán PayOS hoàn tất)
+        if (trip.driver?.userId && tx.notification) {
+          await tx.notification.createMany({
+            data: [
+              {
+                userId: passengerId,
+                notificationType: NotificationType.BOOKING_CONFIRMED,
+                title: `Đã giữ ${seats} chỗ tạm thời (${holdMinutes} phút)`,
+                body: `Vé #SR-${String(createdBooking.id).padStart(4, '0')} đang được giữ chỗ trong ${holdMinutes} phút tại ${effectivePickupAddress}. Vui lòng hoàn tất thanh toán VietQR để xác nhận vé. Giờ đón chính xác sẽ được chốt 24 giờ trước giờ đến đích cam kết.`,
+                referenceId: createdBooking.id,
+              },
+            ],
+          });
+        }
         return {
           createdBooking,
           savedRouteStops,
@@ -534,6 +676,9 @@ export class BookingEngineService implements OnModuleDestroy {
 
       const { createdBooking, savedRouteStops, updatedExistingBookingsCount } =
         commitOutput;
+
+      // Lên lịch tự động thu hồi ghế sau BOOKING_HOLD_MINUTES nếu khách không thanh toán PayOS
+      await this.scheduleBookingHoldExpiration(createdBooking.id, holdMinutes);
 
       return {
         id: createdBooking.id,
@@ -554,6 +699,28 @@ export class BookingEngineService implements OnModuleDestroy {
         dropoffLng: createdBooking.dropoffLng,
         pickupMode: isEnRoutePickup ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
         dropoffMode: isEnRouteDropoff ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
+        pickupMeetingPoint: pickupMeetingPoint
+          ? {
+              name: pickupMeetingPoint.name,
+              address: pickupMeetingPoint.address,
+              lat: pickupMeetingPoint.lat,
+              lng: pickupMeetingPoint.lng,
+              type: pickupMeetingPoint.meetingPointType,
+              walkDistanceMeters: pickupMeetingPoint.walkDistanceMeters,
+            }
+          : undefined,
+        dropoffMeetingPoint: dropoffMeetingPoint
+          ? {
+              name: dropoffMeetingPoint.name,
+              address: dropoffMeetingPoint.address,
+              lat: dropoffMeetingPoint.lat,
+              lng: dropoffMeetingPoint.lng,
+              type: dropoffMeetingPoint.meetingPointType,
+              walkDistanceMeters: dropoffMeetingPoint.walkDistanceMeters,
+            }
+          : undefined,
+        holdMinutes,
+        holdExpiresAt: holdExpiresAt.toISOString(),
         pricePerSeat,
         totalPrice,
         estimatedPickupTime: newBookingEta.estimatedPickupTime.toISOString(),
@@ -566,7 +733,7 @@ export class BookingEngineService implements OnModuleDestroy {
         ],
         promisedPickupTime: null,
         inVehicleMin: newBookingEta.inVehicleDurationMin,
-        bookedAt: (createdBooking.bookedAt || new Date()).toISOString(),
+        bookedAt: (createdBooking.bookedAt || bookedAt).toISOString(),
         trip: createdBooking.trip,
         passenger: createdBooking.passenger,
         reoptimization: {
@@ -650,6 +817,11 @@ export class BookingEngineService implements OnModuleDestroy {
       const trip = await this.prisma.trip.findUnique({
         where: { id: tripId },
         include: {
+          driver: {
+            include: {
+              user: { select: { id: true, fullname: true } },
+            },
+          },
           vehicle: true,
           routeDetail: true,
           routeStops: {
@@ -667,12 +839,13 @@ export class BookingEngineService implements OnModuleDestroy {
         throw new NotFoundException('Chuyến đi không tồn tại');
       }
 
-      // (b) Tính toán số tiền hoàn theo chính sách
+      // (b) Tính toán số tiền hoàn theo chính sách (neo đồng bộ mốc T_0 - 24h với Freeze)
       const refundResult = this.calculateRefund(
         Number(booking.totalPrice),
         trip.departureTime,
         trip.status,
         trip.isFrozen,
+        trip.targetArrivalTime,
       );
 
       // Lọc các booking và điểm dừng còn lại sau khi loại trừ bookingId vừa huỷ
@@ -688,6 +861,8 @@ export class BookingEngineService implements OnModuleDestroy {
 
       let reoptimizedStops: Stop[] = [];
       let reoptimizedEta: EtaCalculationResult | null = null;
+      let nextDepartureTime: Date = new Date(trip.departureTime);
+      let updatedPolyline: string | undefined;
 
       if (remainingBookings.length > 0) {
         // (d) & (e): Vẫn còn khách trên xe -> Chạy lại Held-Karp & Routing đoạn giữa G -> (J) -> H
@@ -706,8 +881,65 @@ export class BookingEngineService implements OnModuleDestroy {
 
         reoptimizedStops = reopt.orderedStops;
         reoptimizedEta = reopt.etaResult;
+        updatedPolyline = reopt.midRoutePolyline;
+
+        if (reopt.calculatedDepartureTime) {
+          nextDepartureTime = reopt.calculatedDepartureTime;
+        }
+
+        // Phương án A (đã chốt): Nếu huỷ sau Freeze (chưa IN_PROGRESS), gọi VietMap Route v4 toàn tuyến
+        // để chốt lại polyline & khung giờ đón ±10 phút chuẩn xác trước khi thông báo cho khách còn lại & tài xế
+        if (trip.isFrozen && reoptimizedStops.length >= 2) {
+          try {
+            const fullRouteRes = await this.routeProvider.route(
+              reoptimizedStops.map((s) => ({ lat: s.lat, lng: s.lng })),
+              'car',
+            );
+            if (fullRouteRes?.polyline) {
+              updatedPolyline = fullRouteRes.polyline;
+            }
+            if (
+              fullRouteRes?.legs &&
+              fullRouteRes.legs.length === reoptimizedStops.length - 1
+            ) {
+              const fullLegsSec = fullRouteRes.legs.map((l: any) =>
+                Math.max(60, Math.round(l.durationSec)),
+              );
+              const prelimEta = await this.etaCalculator.propagateEta({
+                orderedStops: reoptimizedStops,
+                departureTime: nextDepartureTime,
+                legDurationsSec: fullLegsSec,
+                isFrozen: true,
+              });
+              if (trip.targetArrivalTime) {
+                const targetSec = Math.floor(
+                  new Date(trip.targetArrivalTime).getTime() / 1000,
+                );
+                const backDep = new Date(
+                  (targetSec - prelimEta.totalTripDurationSec) * 1000,
+                );
+                if (backDep.getTime() > Date.now()) {
+                  nextDepartureTime = backDep;
+                }
+              }
+              reoptimizedEta = await this.etaCalculator.propagateEta({
+                orderedStops: reoptimizedStops,
+                departureTime: nextDepartureTime,
+                legDurationsSec: fullLegsSec,
+                isFrozen: true,
+                epsilonMinusMin: 10,
+                epsilonPlusMin: 10,
+              });
+            }
+          } catch (err: any) {
+            this.logger.warn(
+              `[CancelAfterFreeze] Fallback route recalculation for trip #${tripId}: ${err.message}`,
+            );
+          }
+        }
       } else {
         // Không còn hành khách nào -> Khôi phục 2 điểm dừng gốc S (ORIGIN) và B (DESTINATION)
+        // và khôi phục lại giờ xuất phát gốc T_dep = T_0 - baseDurationSec
         const originStop: Stop = {
           id: `ORIGIN_${trip.id}`,
           lat: trip.originLat,
@@ -733,10 +965,19 @@ export class BookingEngineService implements OnModuleDestroy {
         const baseDurationSec =
           (trip.routeDetail?.totalDurationMin || 120) * 60;
 
+        if (trip.targetArrivalTime) {
+          const restoredDep = new Date(
+            new Date(trip.targetArrivalTime).getTime() - baseDurationSec * 1000,
+          );
+          if (restoredDep.getTime() > Date.now()) {
+            nextDepartureTime = restoredDep;
+          }
+        }
+
         reoptimizedStops = [originStop, destinationStop];
         reoptimizedEta = await this.etaCalculator.propagateEta({
           orderedStops: reoptimizedStops,
-          departureTime: trip.departureTime,
+          departureTime: nextDepartureTime,
           legDurationsSec: [baseDurationSec],
           isFrozen: trip.isFrozen,
         });
@@ -803,7 +1044,7 @@ export class BookingEngineService implements OnModuleDestroy {
           }
         }
 
-        // (g) Hoàn trả ghế trống & Cập nhật trạng thái chuyến
+        // (g) Hoàn trả ghế trống, đồng bộ lại giờ khởi hành mới (Backward Scheduling) & trạng thái chuyến
         const maxSeats =
           trip.seatsOffered || trip.availableSeats + booking.passengerCount;
         const newAvailableSeats = Math.min(
@@ -819,10 +1060,93 @@ export class BookingEngineService implements OnModuleDestroy {
         await tx.trip.update({
           where: { id: tripId },
           data: {
+            departureTime: nextDepartureTime,
+            estimatedArrival: trip.targetArrivalTime ?? trip.estimatedArrival,
             availableSeats: newAvailableSeats,
             status: nextTripStatus,
           },
         });
+
+        // Cập nhật lại route_details (encoded_polyline & total_detour_min) sau khi rút ngắn lộ trình
+        if (
+          trip.routeDetail &&
+          tx.routeDetail &&
+          typeof tx.routeDetail.update === 'function'
+        ) {
+          const baseMin = trip.routeDetail.totalDurationMin || 0;
+          const totalMin = reoptimizedEta
+            ? Math.round(reoptimizedEta.totalTripDurationSec / 60)
+            : baseMin;
+          await tx.routeDetail.update({
+            where: { tripId },
+            data: {
+              ...(updatedPolyline ? { encodedPolyline: updatedPolyline } : {}),
+              totalDetourMin: Math.max(0, totalMin - baseMin),
+            },
+          });
+        }
+
+        // (g2) Phương án A: Nếu chuyến ĐÃ FREEZE (chưa IN_PROGRESS) mà có khách huỷ ->
+        //      Bắt buộc gửi thông báo cập nhật giờ đón mới (±10p) cho tất cả khách còn lại & giờ xuất phát mới cho tài xế!
+        if (
+          trip.isFrozen &&
+          tx.notification &&
+          typeof tx.notification.createMany === 'function'
+        ) {
+          const freezeUpdateNotifs: Array<{
+            userId: number;
+            notificationType: NotificationType;
+            title: string;
+            body: string;
+            referenceId: number;
+          }> = [];
+
+          if (reoptimizedEta && remainingBookings.length > 0) {
+            for (const remBooking of remainingBookings) {
+              const updatedEta =
+                reoptimizedEta.bookingEtas.get(`B_${remBooking.id}`) ||
+                reoptimizedEta.bookingEtas.get(String(remBooking.id));
+              if (!updatedEta) continue;
+
+              const promisedStr = this.formatTimeVN(
+                updatedEta.promisedPickupTime ?? updatedEta.estimatedPickupTime,
+              );
+              const winStartStr = this.formatTimeVN(updatedEta.pickupWindowStart);
+              const winEndStr = this.formatTimeVN(updatedEta.pickupWindowEnd);
+
+              freezeUpdateNotifs.push({
+                userId: remBooking.passengerId,
+                notificationType: NotificationType.TRIP_FROZEN,
+                title: `Cập nhật giờ đón chuyến #SR-${String(tripId).padStart(4, '0')}`,
+                body: `Lộ trình chuyến xe vừa được tối ưu lại do có hành khách huỷ vé. Giờ đón cam kết mới của bạn là ${promisedStr} (khung ${winStartStr} - ${winEndStr}).`,
+                referenceId: tripId,
+              });
+            }
+          }
+
+          const driverUserId = trip.driver?.userId ?? booking.trip?.driver?.userId;
+          if (driverUserId) {
+            const depTimeStr = this.formatTimeVN(nextDepartureTime);
+            const remainingSeatsCount = remainingBookings.reduce(
+              (sum: number, b: any) => sum + Number(b.passengerCount || 1),
+              0,
+            );
+            freezeUpdateNotifs.push({
+              userId: driverUserId,
+              notificationType: NotificationType.TRIP_FROZEN,
+              title: `Cập nhật lịch đón chuyến #SR-${String(tripId).padStart(4, '0')}`,
+              body:
+                remainingBookings.length > 0
+                  ? `Có 1 hành khách vừa huỷ vé sau khi chốt lịch. Lộ trình đã tự động tối ưu lại: Giờ xuất phát mới ${depTimeStr} • còn ${remainingSeatsCount} hành khách cần đón.`
+                  : `Hành khách cuối cùng trên chuyến #SR-${String(tripId).padStart(4, '0')} vừa huỷ vé. Hiện chuyến không còn hành khách nào cần đón.`,
+              referenceId: tripId,
+            });
+          }
+
+          if (freezeUpdateNotifs.length > 0) {
+            await tx.notification.createMany({ data: freezeUpdateNotifs });
+          }
+        }
 
         // (h) Tạo yêu cầu hoàn tiền nếu đủ điều kiện (huỷ trước 24h) và vé đã thanh toán
         let createdRefundRequest: any = null;
@@ -880,6 +1204,286 @@ export class BookingEngineService implements OnModuleDestroy {
           routeStops: this.formatRouteStopsOutput(txResult.savedRouteStops),
         },
       };
+    } finally {
+      await this.releaseTripLock(tripId, lockToken);
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // AUTO-EXPIRE UNPAID PENDING BOOKING HOLD (BOOKING_HOLD_MINUTES = 10p)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /**
+   * Tự động thu hồi ghế & tái tối ưu lộ trình nếu hành khách bấm Đặt Ngay nhưng không thanh toán PayOS
+   * trong thời hạn giữ chỗ tạm (mặc định 10 phút).
+   * Hoàn toàn an toàn trước race-condition thanh toán phút chót (re-check Payment.COMPLETED bên trong Lock).
+   */
+  async expireUnpaidBooking(bookingId: number): Promise<{
+    expired: boolean;
+    bookingId: number;
+    reason?: string;
+  }> {
+    const initial = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: { payment: true, trip: true },
+    });
+
+    if (!initial) {
+      return { expired: false, bookingId, reason: 'NOT_FOUND' };
+    }
+
+    if (
+      initial.status !== BookingStatus.PENDING ||
+      initial.payment?.status === PaymentStatus.COMPLETED
+    ) {
+      return { expired: false, bookingId, reason: 'ALREADY_PAID_OR_PROCESSED' };
+    }
+
+    if (
+      initial.trip.status === TripStatus.IN_PROGRESS ||
+      initial.trip.status === TripStatus.COMPLETED ||
+      initial.trip.status === TripStatus.CANCELLED
+    ) {
+      return { expired: false, bookingId, reason: `TRIP_${initial.trip.status}` };
+    }
+
+    const tripId = initial.tripId;
+    const lockToken = await this.acquireTripLock(tripId, 0);
+
+    try {
+      // Kiểm tra lại lần cuối bên trong Lock phòng khách vừa thanh toán xong ở giây cuối
+      const freshBooking = await this.prisma.booking.findUnique({
+        where: { id: bookingId },
+        include: { payment: true },
+      });
+
+      if (
+        !freshBooking ||
+        freshBooking.status !== BookingStatus.PENDING ||
+        freshBooking.payment?.status === PaymentStatus.COMPLETED
+      ) {
+        return { expired: false, bookingId, reason: 'PAID_BEFORE_EXPIRATION' };
+      }
+
+      const trip = await this.prisma.trip.findUnique({
+        where: { id: tripId },
+        include: {
+          vehicle: true,
+          routeDetail: true,
+          routeStops: { orderBy: { stopOrder: 'asc' } },
+          bookings: {
+            where: {
+              status: { in: [BookingStatus.CONFIRMED, BookingStatus.PENDING] },
+            },
+          },
+        },
+      });
+
+      if (!trip) {
+        return { expired: false, bookingId, reason: 'TRIP_NOT_FOUND' };
+      }
+
+      const remainingBookings = (trip.bookings || []).filter(
+        (b: any) => b.id !== bookingId,
+      );
+      const remainingRouteStops = (trip.routeStops || []).filter(
+        (rs: any) => rs.bookingId !== bookingId,
+      );
+
+      const vehicleCapacity =
+        trip.seatsOffered || trip.vehicle?.seatCapacity || 4;
+
+      let reoptimizedStops: Stop[] = [];
+      let reoptimizedEta: EtaCalculationResult | null = null;
+      let nextDepartureTime: Date = new Date(trip.departureTime);
+      let updatedPolyline: string | undefined;
+
+      if (remainingBookings.length > 0) {
+        const remainingPassengerStops = this.buildExistingPassengerStops(
+          remainingRouteStops,
+          remainingBookings,
+          trip.routeDetail,
+        );
+        const reopt = await this.runDynamicReoptimization(
+          trip,
+          remainingPassengerStops,
+          vehicleCapacity,
+          true,
+        );
+        reoptimizedStops = reopt.orderedStops;
+        reoptimizedEta = reopt.etaResult;
+        updatedPolyline = reopt.midRoutePolyline;
+        if (reopt.calculatedDepartureTime) {
+          nextDepartureTime = reopt.calculatedDepartureTime;
+        }
+      } else {
+        const baseDurationSec =
+          (trip.routeDetail?.totalDurationMin || 120) * 60;
+        if (trip.targetArrivalTime) {
+          const restoredDep = new Date(
+            new Date(trip.targetArrivalTime).getTime() - baseDurationSec * 1000,
+          );
+          if (restoredDep.getTime() > Date.now()) {
+            nextDepartureTime = restoredDep;
+          }
+        }
+        reoptimizedStops = [
+          {
+            id: `ORIGIN_${trip.id}`,
+            lat: trip.originLat,
+            lng: trip.originLng,
+            type: 'ORIGIN',
+            phase: 'PICKUP_ZONE',
+            seats: 0,
+            serviceSec: 0,
+            address: trip.originAddress,
+            routePosition: 0,
+          },
+          {
+            id: `DEST_${trip.id}`,
+            lat: trip.destinationLat,
+            lng: trip.destinationLng,
+            type: 'DESTINATION',
+            phase: 'DROPOFF_ZONE',
+            seats: 0,
+            serviceSec: 0,
+            address: trip.destinationAddress,
+            routePosition: 1,
+          },
+        ];
+        reoptimizedEta = await this.etaCalculator.propagateEta({
+          orderedStops: reoptimizedStops,
+          departureTime: nextDepartureTime,
+          legDurationsSec: [baseDurationSec],
+          isFrozen: trip.isFrozen,
+        });
+      }
+
+      const holdMinutes = this.getBookingHoldMinutes();
+      const expiredAt = new Date();
+
+      const expiredTx = await this.prisma.$transaction(async (tx) => {
+        if (typeof tx.booking.updateMany === 'function') {
+          const guarded = await tx.booking.updateMany({
+            where: {
+              id: bookingId,
+              status: BookingStatus.PENDING,
+              OR: [
+                { payment: null },
+                { payment: { status: { not: PaymentStatus.COMPLETED } } },
+              ],
+            },
+            data: {
+              status: BookingStatus.CANCELLED,
+              cancelledAt: expiredAt,
+              cancellationReason: `Hết thời hạn giữ chỗ thanh toán (${holdMinutes} phút)`,
+            },
+          });
+          if (guarded.count === 0) {
+            return { expired: false };
+          }
+        } else {
+          await tx.booking.update({
+            where: { id: bookingId },
+            data: {
+              status: BookingStatus.CANCELLED,
+              cancelledAt: expiredAt,
+              cancellationReason: `Hết thời hạn giữ chỗ thanh toán (${holdMinutes} phút)`,
+            },
+          });
+        }
+
+        await tx.routeStop.deleteMany({ where: { tripId } });
+        if (reoptimizedStops.length > 0 && reoptimizedEta) {
+          const newStopRows = this.mapOrderedStopsToDbRows(
+            tripId,
+            reoptimizedStops,
+            reoptimizedEta,
+          );
+          await tx.routeStop.createMany({ data: newStopRows });
+        }
+
+        if (reoptimizedEta && remainingBookings.length > 0) {
+          for (const remBooking of remainingBookings) {
+            const updatedEta =
+              reoptimizedEta.bookingEtas.get(`B_${remBooking.id}`) ||
+              reoptimizedEta.bookingEtas.get(String(remBooking.id));
+            if (updatedEta) {
+              await tx.booking.update({
+                where: { id: remBooking.id },
+                data: {
+                  estimatedPickupTime: updatedEta.estimatedPickupTime,
+                  estimatedDropoffTime: updatedEta.estimatedDropoffTime,
+                  pickupWindowStart: updatedEta.pickupWindowStart,
+                  pickupWindowEnd: updatedEta.pickupWindowEnd,
+                },
+              });
+            }
+          }
+        }
+
+        const maxSeats =
+          trip.seatsOffered || trip.availableSeats + freshBooking.passengerCount;
+        const newAvailableSeats = Math.min(
+          maxSeats,
+          trip.availableSeats + freshBooking.passengerCount,
+        );
+        const nextTripStatus =
+          remainingBookings.length > 0
+            ? TripStatus.PARTIALLY_BOOKED
+            : TripStatus.OPEN_FOR_BOOKING;
+
+        await tx.trip.update({
+          where: { id: tripId },
+          data: {
+            departureTime: nextDepartureTime,
+            estimatedArrival: trip.targetArrivalTime ?? trip.estimatedArrival,
+            availableSeats: newAvailableSeats,
+            status: nextTripStatus,
+          },
+        });
+
+        if (
+          trip.routeDetail &&
+          tx.routeDetail &&
+          typeof tx.routeDetail.update === 'function'
+        ) {
+          const baseMin = trip.routeDetail.totalDurationMin || 0;
+          const totalMin = reoptimizedEta
+            ? Math.round(reoptimizedEta.totalTripDurationSec / 60)
+            : baseMin;
+          await tx.routeDetail.update({
+            where: { tripId },
+            data: {
+              ...(updatedPolyline ? { encodedPolyline: updatedPolyline } : {}),
+              totalDetourMin: Math.max(0, totalMin - baseMin),
+            },
+          });
+        }
+
+        if (tx.notification && typeof tx.notification.create === 'function') {
+          await tx.notification.create({
+            data: {
+              userId: freshBooking.passengerId,
+              notificationType: NotificationType.SYSTEM,
+              title: `Đơn giữ chỗ #SR-${String(bookingId).padStart(4, '0')} đã hết hạn`,
+              body: `Bạn chưa hoàn tất thanh toán VietQR trong vòng ${holdMinutes} phút. Ghế đã được tự động trả lại chuyến đi.`,
+              referenceId: bookingId,
+            },
+          });
+        }
+
+        return { expired: true };
+      });
+
+      if (!expiredTx?.expired) {
+        return { expired: false, bookingId, reason: 'PAID_BEFORE_EXPIRATION' };
+      }
+
+      this.logger.log(
+        `[ExpireHold] Đã thu hồi ghế cho Booking #${bookingId} (Trip #${tripId}) do quá hạn ${holdMinutes}p chưa thanh toán.`,
+      );
+      return { expired: true, bookingId };
     } finally {
       await this.releaseTripLock(tripId, lockToken);
     }
@@ -1335,33 +1939,38 @@ export class BookingEngineService implements OnModuleDestroy {
   // ═══════════════════════════════════════════════════════════════════════════
 
   /**
-   * Chính sách hoàn tiền khi huỷ vé:
-   * - Trước giờ khởi hành >= 24h: hoàn tiền 100%
-   * - Trong vòng 24h trước khởi hành (hoặc sau khởi hành/chuyến đang chạy): không hoàn tiền (0%)
+   * Chính sách hoàn tiền khi huỷ vé (đồng bộ mốc Freeze T-24h theo targetArrivalTime):
+   * - Trước mốc chốt lịch (targetArrivalTime - 24h, hoặc departureTime - 24h nếu chuyến cũ không có T_0) & chưa Freeze: hoàn tiền 100%
+   * - Trong vòng 24h trước mốc chốt lịch / đã Freeze / chuyến đang chạy / đã hoàn thành: không hoàn tiền (0%)
    */
   calculateRefund(
     totalPrice: number,
     departureTime: Date,
     tripStatus: TripStatus,
     isFrozen = false,
+    targetArrivalTime?: Date | null,
   ): { percent: number; amount: number } {
     if (
       tripStatus === TripStatus.IN_PROGRESS ||
-      tripStatus === TripStatus.COMPLETED
+      tripStatus === TripStatus.COMPLETED ||
+      isFrozen
     ) {
       return { percent: 0, amount: 0 };
     }
 
     const now = new Date();
-    const hoursBeforeDeparture =
-      (new Date(departureTime).getTime() - now.getTime()) / (1000 * 60 * 60);
+    const anchorDate = targetArrivalTime
+      ? new Date(targetArrivalTime)
+      : new Date(departureTime);
+    const hoursBeforeAnchor =
+      (anchorDate.getTime() - now.getTime()) / (1000 * 60 * 60);
 
-    // Huỷ trong vòng 24 tiếng trước giờ khởi hành -> Không hoàn tiền
-    if (hoursBeforeDeparture < 24) {
+    // Huỷ trong vòng 24 tiếng trước mốc cam kết -> Không hoàn tiền
+    if (hoursBeforeAnchor < 24) {
       return { percent: 0, amount: 0 };
     }
 
-    // Huỷ trước giờ khởi hành >= 24 tiếng -> Hoàn tiền 100%
+    // Huỷ trước >= 24 tiếng -> Hoàn tiền 100%
     return { percent: 100, amount: totalPrice };
   }
 
@@ -1405,26 +2014,48 @@ export class BookingEngineService implements OnModuleDestroy {
     };
   }
 
+  private async getEnRouteCorridorMeters(): Promise<number> {
+    if (!this.systemConfig) {
+      return EN_ROUTE_CORRIDOR_METERS;
+    }
+    try {
+      const configured = await this.systemConfig.getNumber(
+        'EN_ROUTE_CORRIDOR_METERS',
+        EN_ROUTE_CORRIDOR_METERS,
+      );
+      if (Number.isFinite(configured) && configured >= 1000 && configured <= 100000) {
+        return Math.round(configured);
+      }
+    } catch {
+      // fallback default
+    }
+    return EN_ROUTE_CORRIDOR_METERS;
+  }
+
   /**
-   * Đánh giá vị trí không gian của điểm đón/trả mới bằng PostGIS (nếu chuyến có geometry)
-   * Kiểm tra H6 (đúng chiều) và H9 (không cùng vùng nội đô xuất phát)
+   * Đánh giá vị trí không gian của điểm đón/trả mới bằng PostGIS:
+   * - DOOR_TO_DOOR: nằm trong pickup_zone / dropoff_zone
+   * - EN_ROUTE: chỉ tính trên đoạn lộ trình dọc chuyến nằm NGOÀI pickup_zone & dropoff_zone
+   *   (`en_route_geom = route_line \ (pickup_zone ∪ dropoff_zone)`) trong hành lang 20 km;
+   * - Chống bypass Tầng 2, kiểm tra H6 (đúng chiều) và H9 (không cùng nằm trong pickup_zone hoặc cùng nằm trong dropoff_zone).
    */
   private async evaluateSpatialPlacement(
     trip: any,
     pickup: LatLng,
     dropoff: LatLng,
   ): Promise<SpatialPlacementInfo> {
+    const corridorMeters = await this.getEnRouteCorridorMeters();
+    const corridorKmLabel = Number((corridorMeters / 1000).toFixed(1));
     try {
       const rawResult = await this.prisma.$queryRawUnsafe<
         Array<{
           has_route_line: boolean;
           p_zone: boolean;
           p_route: boolean;
-          p_highway: boolean;
           d_zone: boolean;
           d_route: boolean;
-          d_highway: boolean;
           d_in_p_zone: boolean;
+          p_in_d_zone: boolean;
           pos_p: number | null;
           pos_d: number | null;
           p_closest_lat: number | null;
@@ -1436,52 +2067,95 @@ export class BookingEngineService implements OnModuleDestroy {
         }>
       >(
         `
+        WITH base AS (
+          SELECT
+            trips.trip_id,
+            trips.route_line,
+            trips.pickup_zone,
+            trips.dropoff_zone,
+            ST_SetSRID(ST_MakePoint($1, $2), 4326) AS p_geom,
+            ST_SetSRID(ST_MakePoint($3, $4), 4326) AS d_geom,
+            CASE
+              WHEN trips.route_line IS NULL THEN NULL
+              ELSE (
+                SELECT CASE WHEN g IS NOT NULL AND NOT ST_IsEmpty(g) THEN g ELSE NULL END
+                FROM (
+                  SELECT ST_CollectionExtract(
+                    ST_Difference(
+                      ST_Difference(
+                        trips.route_line::geometry,
+                        COALESCE(ST_MakeValid(trips.pickup_zone::geometry), ST_GeomFromText('POLYGON EMPTY', 4326))
+                      ),
+                      COALESCE(ST_MakeValid(trips.dropoff_zone::geometry), ST_GeomFromText('POLYGON EMPTY', 4326))
+                    ),
+                    2
+                  ) AS g
+                ) sub
+              )
+            END AS en_route_geom
+          FROM trips
+          LEFT JOIN route_details ON route_details.trip_id = trips.trip_id
+          WHERE trips.trip_id = $5
+        ),
+        projected AS (
+          SELECT
+            base.*,
+            (route_line IS NOT NULL) AS has_route_line,
+            (pickup_zone IS NOT NULL AND ST_Contains(pickup_zone::geometry, p_geom)) AS p_zone,
+            (en_route_geom IS NOT NULL AND ST_DWithin(en_route_geom::geography, p_geom::geography, $6::double precision)) AS p_route,
+            (dropoff_zone IS NOT NULL AND ST_Contains(dropoff_zone::geometry, d_geom)) AS d_zone,
+            (en_route_geom IS NOT NULL AND ST_DWithin(en_route_geom::geography, d_geom::geography, $6::double precision)) AS d_route,
+            (pickup_zone IS NOT NULL AND ST_Contains(pickup_zone::geometry, d_geom)) AS d_in_p_zone,
+            (dropoff_zone IS NOT NULL AND ST_Contains(dropoff_zone::geometry, p_geom)) AS p_in_d_zone,
+            CASE WHEN en_route_geom IS NOT NULL THEN ST_ClosestPoint(en_route_geom, p_geom) ELSE NULL END AS p_closest,
+            CASE WHEN en_route_geom IS NOT NULL THEN ST_ClosestPoint(en_route_geom, d_geom) ELSE NULL END AS d_closest
+          FROM base
+        )
         SELECT
-          (route_line IS NOT NULL) AS has_route_line,
-          (pickup_zone IS NOT NULL AND ST_Contains(pickup_zone::geometry, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geometry)) AS p_zone,
-          (route_line IS NOT NULL AND ST_DWithin(route_line, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 5000)) AS p_route,
+          has_route_line,
+          p_zone,
+          p_route,
+          d_zone,
+          d_route,
+          d_in_p_zone,
+          p_in_d_zone,
           CASE
-            WHEN highway_segment_polyline IS NOT NULL AND highway_segment_polyline LIKE '{"type"%'
-            THEN ST_DWithin(
-              ST_SetSRID(ST_GeomFromGeoJSON(highway_segment_polyline), 4326)::geography,
-              ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
-              500
-            )
-            ELSE FALSE
-          END AS p_highway,
-          (dropoff_zone IS NOT NULL AND ST_Contains(dropoff_zone::geometry, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geometry)) AS d_zone,
-          (route_line IS NOT NULL AND ST_DWithin(route_line, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, 5000)) AS d_route,
+            WHEN route_line IS NULL THEN NULL
+            ELSE ST_LineLocatePoint(route_line::geometry, CASE WHEN p_zone THEN p_geom ELSE COALESCE(p_closest, p_geom) END)
+          END AS pos_p,
           CASE
-            WHEN highway_segment_polyline IS NOT NULL AND highway_segment_polyline LIKE '{"type"%'
-            THEN ST_DWithin(
-              ST_SetSRID(ST_GeomFromGeoJSON(highway_segment_polyline), 4326)::geography,
-              ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography,
-              500
-            )
-            ELSE FALSE
-          END AS d_highway,
-          (pickup_zone IS NOT NULL AND ST_Contains(pickup_zone::geometry, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geometry)) AS d_in_p_zone,
-          ST_LineLocatePoint(route_line::geometry, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geometry) AS pos_p,
-          ST_LineLocatePoint(route_line::geometry, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geometry) AS pos_d,
-          ST_Y(ST_ClosestPoint(route_line::geometry, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geometry)) AS p_closest_lat,
-          ST_X(ST_ClosestPoint(route_line::geometry, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geometry)) AS p_closest_lng,
-          ST_Distance(route_line, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS p_walk_m,
-          ST_Y(ST_ClosestPoint(route_line::geometry, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geometry)) AS d_closest_lat,
-          ST_X(ST_ClosestPoint(route_line::geometry, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geometry)) AS d_closest_lng,
-          ST_Distance(route_line, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography) AS d_walk_m
-        FROM trips
-        LEFT JOIN route_details ON route_details.trip_id = trips.trip_id
-        WHERE trips.trip_id = $5;
+            WHEN route_line IS NULL THEN NULL
+            ELSE ST_LineLocatePoint(route_line::geometry, CASE WHEN d_zone THEN d_geom ELSE COALESCE(d_closest, d_geom) END)
+          END AS pos_d,
+          ST_Y(p_closest) AS p_closest_lat,
+          ST_X(p_closest) AS p_closest_lng,
+          CASE WHEN en_route_geom IS NOT NULL THEN ST_Distance(en_route_geom::geography, p_geom::geography) ELSE NULL END AS p_walk_m,
+          ST_Y(d_closest) AS d_closest_lat,
+          ST_X(d_closest) AS d_closest_lng,
+          CASE WHEN en_route_geom IS NOT NULL THEN ST_Distance(en_route_geom::geography, d_geom::geography) ELSE NULL END AS d_walk_m
+        FROM projected;
         `,
         pickup.lng,
         pickup.lat,
         dropoff.lng,
         dropoff.lat,
         trip.id,
+        corridorMeters,
       );
 
       if (rawResult && rawResult.length > 0 && rawResult[0].has_route_line) {
         const row = rawResult[0];
+
+        // Chống bypass Tầng 2: Cả điểm đón & điểm trả bắt buộc phải nằm trong vùng đón/trả HOẶC trong hành lang 20km dọc tuyến
+        const hasPickupMatch = Boolean(row.p_zone || row.p_route);
+        const hasDropoffMatch = Boolean(row.d_zone || row.d_route);
+        if (!hasPickupMatch || !hasDropoffMatch) {
+          throw new ConflictException({
+            code: 'TRIP_NOT_FEASIBLE',
+            message: `Điểm đón hoặc điểm trả nằm ngoài phạm vi phục vụ (vùng đón/trả hoặc hành lang ${corridorKmLabel} km dọc tuyến) của chuyến xe.`,
+            tripId: trip.id,
+          });
+        }
 
         // H6: Kiểm tra đúng chiều di chuyển trên tuyến
         if (
@@ -1497,23 +2171,29 @@ export class BookingEngineService implements OnModuleDestroy {
           });
         }
 
-        // H9: Không cùng nằm trong vùng đón xuất phát
-        if (row.p_zone && row.d_in_p_zone) {
+        // H9: Không cùng nằm trong vùng nội đô xuất phát HOẶC cùng nằm trong vùng nội đô đích
+        if (
+          (row.p_zone && row.d_in_p_zone) ||
+          (row.p_in_d_zone && row.d_zone)
+        ) {
           throw new ConflictException({
             code: 'TRIP_NOT_FEASIBLE',
             message:
-              'Điểm đón và điểm trả cùng nằm trong vùng nội đô xuất phát (Vi phạm H9)',
+              'Điểm đón và điểm trả cùng nằm trong cùng một vùng nội đô (Vi phạm H9)',
             tripId: trip.id,
           });
         }
 
         return {
-          isDoorToDoorPickup: !!row.p_zone || (!row.p_highway && !row.p_route),
-          isDoorToDoorDropoff: !!row.d_zone || (!row.d_highway && !row.d_route),
-          isEnRoutePickup: !row.p_zone && (!!row.p_highway || !!row.p_route),
-          isEnRouteDropoff: !row.d_zone && (!!row.d_highway || !!row.d_route),
+          hasRealPostgisGeometry: true,
+          isDoorToDoorPickup: !!row.p_zone,
+          isDoorToDoorDropoff: !!row.d_zone,
+          isEnRoutePickup: !row.p_zone && !!row.p_route,
+          isEnRouteDropoff: !row.d_zone && !!row.d_route,
           isPickupInOriginZone: !!row.p_zone,
           isDropoffInOriginZone: !!row.d_in_p_zone,
+          isPickupInDestZone: !!row.p_in_d_zone,
+          isDropoffInDestZone: !!row.d_zone,
           pickupFraction: row.pos_p ?? 0.1,
           dropoffFraction: row.pos_d ?? 0.9,
           closestPickupOnRoute:
@@ -1541,15 +2221,92 @@ export class BookingEngineService implements OnModuleDestroy {
 
     // Fallback mặc định khi chuyến không có PostGIS geometry (hoặc trong unit test)
     return {
+      hasRealPostgisGeometry: false,
       isDoorToDoorPickup: true,
       isDoorToDoorDropoff: true,
       isEnRoutePickup: false,
       isEnRouteDropoff: false,
       isPickupInOriginZone: true,
       isDropoffInOriginZone: false,
+      isPickupInDestZone: false,
+      isDropoffInDestZone: true,
       pickupFraction: 0.1,
       dropoffFraction: 0.9,
     };
+  }
+
+  /**
+   * Kiểm tra lại Tầng 3 Matrix Detour & Isochrone (H7/H8) ngay lúc Đặt vé để chống gọi API trực tiếp bypass Tầng 3
+   */
+  private async enforceMatrixDetourConstraints(
+    trip: any,
+    spatialInfo: SpatialPlacementInfo,
+    pickup: LatLng,
+    dropoff: LatLng,
+  ): Promise<void> {
+    if (typeof this.matrixBuilder?.getDetourMetrics !== 'function') {
+      return;
+    }
+
+    const deltaAFactor =
+      (await this.getConfigNumberSafe('DELTA_A_FACTOR', 1.0, 0.1, 5.0));
+    const deltaBFactor =
+      (await this.getConfigNumberSafe('DELTA_B_FACTOR', 1.0, 0.1, 5.0));
+
+    const origin: LatLng = { lat: trip.originLat, lng: trip.originLng };
+    const destination: LatLng = { lat: trip.destinationLat, lng: trip.destinationLng };
+    const exitPoint: LatLng =
+      trip.exitPointLat && trip.exitPointLng
+        ? { lat: trip.exitPointLat, lng: trip.exitPointLng }
+        : destination;
+    const entryPoint: LatLng =
+      trip.entryPointLat && trip.entryPointLng
+        ? { lat: trip.entryPointLat, lng: trip.entryPointLng }
+        : origin;
+
+    if (spatialInfo.isDoorToDoorPickup) {
+      const pDetour = await this.matrixBuilder.getDetourMetrics(
+        origin,
+        pickup,
+        exitPoint,
+        'car',
+        trip.departureTime,
+      );
+      const maxPickupLimitSec = (trip.pickupTimeLimitMin || 15) * 60;
+      if (
+        pDetour.tauOriginToStopSec > maxPickupLimitSec ||
+        pDetour.detourSec > maxPickupLimitSec * deltaAFactor
+      ) {
+        throw new ConflictException({
+          code: 'TRIP_NOT_FEASIBLE',
+          message:
+            'Điểm đón vượt quá bán kính thời gian đón hoặc độ lệch hướng tuyến cho phép của tài xế (Vi phạm H7).',
+          tripId: trip.id,
+        });
+      }
+    }
+
+    if (spatialInfo.isDoorToDoorDropoff) {
+      const dDetour = await this.matrixBuilder.getDetourMetrics(
+        entryPoint,
+        dropoff,
+        destination,
+        'car',
+        trip.departureTime,
+      );
+      const maxDropoffLimitSec = (trip.dropoffTimeLimitMin || 15) * 60;
+      if (
+        dDetour.tauStopToDestSec > maxDropoffLimitSec ||
+        dDetour.detourSec > maxDropoffLimitSec * deltaBFactor
+      ) {
+        throw new ConflictException({
+          code: 'TRIP_NOT_FEASIBLE',
+          message:
+            'Điểm trả vượt quá bán kính thời gian trả hoặc độ lệch hướng tuyến cho phép của tài xế (Vi phạm H8).',
+          tripId: trip.id,
+        });
+      }
+    }
   }
 
   /**
@@ -1786,13 +2543,81 @@ export class BookingEngineService implements OnModuleDestroy {
     if (!this.systemConfig) return 120;
     try {
       const min = await this.systemConfig.getNumber('S_U_DEFAULT');
-      if (min && min > 0) {
-        // S_U_DEFAULT trong DB lưu theo phút (ví dụ 2 hoặc 3 phút), hoặc để 120s đồng bộ với WhatIfFilter
-        return 120;
+      if (min && min >= 1 && min <= 10) {
+        return Math.round(min * 60);
       }
     } catch {
       // ignore
     }
     return 120;
+  }
+
+  private async getConfigNumberSafe(
+    key: string,
+    defaultValue: number,
+    min: number,
+    max: number,
+  ): Promise<number> {
+    if (!this.systemConfig) return defaultValue;
+    try {
+      const val = await this.systemConfig.getNumber(key);
+      if (val !== undefined && val !== null && val >= min && val <= max) {
+        return val;
+      }
+    } catch {
+      // ignore
+    }
+    return defaultValue;
+  }
+
+  public getBookingHoldMinutes(): number {
+    const raw = this.configService?.get<number>('BOOKING_HOLD_MINUTES');
+    if (raw && Number.isFinite(Number(raw)) && Number(raw) > 0) {
+      return Number(raw);
+    }
+    return this.DEFAULT_BOOKING_HOLD_MINUTES;
+  }
+
+  private async scheduleBookingHoldExpiration(
+    bookingId: number,
+    holdMinutes: number,
+  ): Promise<void> {
+    if (!this.expireBookingQueue) return;
+    try {
+      await this.expireBookingQueue.add(
+        'expire-booking',
+        { bookingId },
+        {
+          jobId: `expire-booking-${bookingId}`,
+          delay: holdMinutes * 60 * 1000,
+          removeOnComplete: true,
+          attempts: 2,
+        },
+      );
+    } catch (err: any) {
+      this.logger.debug(
+        `[BookingEngine] Không thể đẩy job expire-booking cho #${bookingId} (dự phòng sweep 60s sẽ xử lý): ${err.message}`,
+      );
+    }
+  }
+
+  private formatTimeVN(dateInput?: Date | string | null): string {
+    if (!dateInput) return '--:--';
+    const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+    if (Number.isNaN(d.getTime())) return '--:--';
+    try {
+      const parts = new Intl.DateTimeFormat('vi-VN', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(d);
+      const hh = parts.find((p) => p.type === 'hour')?.value ?? '00';
+      const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+      return `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`;
+    } catch {
+      const vn = new Date(d.getTime() + 7 * 3600 * 1000);
+      return `${String(vn.getUTCHours()).padStart(2, '0')}:${String(vn.getUTCMinutes()).padStart(2, '0')}`;
+    }
   }
 }

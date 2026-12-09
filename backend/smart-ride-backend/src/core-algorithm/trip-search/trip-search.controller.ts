@@ -10,7 +10,7 @@ import {
 import { TripSearchService } from './trip-search.service.js';
 import { SearchTripDto, TripSearchResponseDto } from './dto/search-trip.dto.js';
 
-@Controller(['v1/trips', 'api/v1/trips'])
+@Controller('v1/trips')
 export class TripSearchController {
   constructor(private readonly tripSearchService: TripSearchService) {}
 

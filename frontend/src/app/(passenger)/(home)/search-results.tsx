@@ -60,18 +60,28 @@ import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing } from '@/constants/spacing';
 import { CalendarDatePickerModal } from '@/components/common/CalendarDatePickerModal';
 import { getLuggagePolicyMeta } from '@/utils/luggagePolicy';
+import { sanitizePersonName } from '@/utils/enRouteHelper';
 import {
   tripService,
   TripSearchItem,
   TripBadge,
   SearchTripParams,
 } from '@/services/tripService';
+import { useAuthStore } from '@/stores/useAuthStore';
+
+function formatWalkDist(meters?: number): string {
+  if (!meters || meters <= 0) return '';
+  return meters >= 1000
+    ? `~${(meters / 1000).toFixed(1)} km`
+    : `~${Math.round(meters)}m`;
+}
 
 type SortOption = 'BEST_MATCH' | 'EARLIEST' | 'CHEAPEST';
 
 export default function SearchResultsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { user } = useAuthStore();
   const params = useLocalSearchParams<{
     pickupLat: string;
     pickupLng: string;
@@ -200,6 +210,7 @@ export default function SearchResultsScreen() {
         date: targetDate,
         seats: seatsCount,
         doorToDoorOnly: filterDoorToDoorOnly ? true : undefined,
+        passengerId: user?.id ? Number(user.id) : undefined,
       };
 
       const result = await tripService.searchTrips(searchDto);
@@ -242,9 +253,11 @@ export default function SearchResultsScreen() {
   const filteredAndSortedTrips = useMemo(() => {
     let list = Array.isArray(trips) ? [...trips] : [];
 
-    // Filter door-to-door
+    // Filter door-to-door (đồng bộ Backend: chỉ giữ chuyến Đón & Trả tận nơi cả 2 đầu)
     if (filterDoorToDoorOnly) {
-      list = list.filter((t) => t.pickup.mode === 'DOOR_TO_DOOR' || t.badges.includes('DOOR_TO_DOOR'));
+      list = list.filter(
+        (t) => t.pickup.mode === 'DOOR_TO_DOOR' && t.dropoff.mode === 'DOOR_TO_DOOR',
+      );
     }
 
     // Filter time window theo Target Arrival Time T_0 (Giờ đến đích cam kết)
@@ -372,7 +385,7 @@ export default function SearchResultsScreen() {
         return (
           <View key={badge} style={[styles.badge, styles.badgeEnRoute]}>
             <NavigationArrow size={12} color="#5E35B1" weight="fill" />
-            <Text style={[styles.badgeText, styles.badgeTextEnRoute]}>Đón dọc đường</Text>
+            <Text style={[styles.badgeText, styles.badgeTextEnRoute]}>Đón/trả dọc tuyến</Text>
           </View>
         );
       default:
@@ -645,7 +658,16 @@ export default function SearchResultsScreen() {
               (b) => b === 'BEST_MATCH' || b === 'CHEAPEST' || b === 'EARLIEST',
             );
             const isDoorToDoor =
-              item.pickup.mode === 'DOOR_TO_DOOR' || item.badges?.includes('DOOR_TO_DOOR');
+              item.pickup.mode === 'DOOR_TO_DOOR' &&
+              item.dropoff.mode === 'DOOR_TO_DOOR';
+            const hasEnRoutePickup = item.pickup.mode === 'EN_ROUTE';
+            const hasEnRouteDropoff = item.dropoff.mode === 'EN_ROUTE';
+            const enRouteBadgeLabel =
+              hasEnRoutePickup && hasEnRouteDropoff
+                ? 'Đón & trả dọc tuyến'
+                : hasEnRoutePickup
+                ? 'Đón dọc tuyến'
+                : 'Trả dọc tuyến';
 
             return (
               <TouchableOpacity
@@ -666,7 +688,7 @@ export default function SearchResultsScreen() {
                   <View style={styles.driverInfo}>
                     <View style={styles.driverNameRow}>
                       <Text style={styles.driverName} numberOfLines={1}>
-                        {item.driver.name}
+                        {sanitizePersonName(item.driver.name, 'Tài xế SmartRide')}
                       </Text>
                       {item.driver.verified && (
                         <ShieldCheck size={15} color={BRAND_COLOR} weight="fill" />
@@ -690,15 +712,65 @@ export default function SearchResultsScreen() {
                   {isDoorToDoor ? (
                     <View style={[styles.badge, styles.badgeDoorToDoor]}>
                       <MapPin size={11} color="#00695C" weight="fill" />
-                      <Text style={[styles.badgeText, styles.badgeTextDoorToDoor]}>Đón tận nơi</Text>
+                      <Text style={[styles.badgeText, styles.badgeTextDoorToDoor]}>Đón trả tận nơi</Text>
                     </View>
                   ) : (
                     <View style={[styles.badge, styles.badgeEnRoute]}>
                       <NavigationArrow size={11} color="#5E35B1" weight="fill" />
-                      <Text style={[styles.badgeText, styles.badgeTextEnRoute]}>Đón dọc tuyến</Text>
+                      <Text style={[styles.badgeText, styles.badgeTextEnRoute]}>{enRouteBadgeLabel}</Text>
                     </View>
                   )}
                 </View>
+
+                {/* ── Điểm hẹn Trạm Xăng / Dọc tuyến (hỗ trợ cả đón, trả hoặc cả 2 đầu) ── */}
+                {(hasEnRoutePickup || hasEnRouteDropoff) && (
+                  <View style={styles.enRouteStationBox}>
+                    {hasEnRoutePickup && (
+                      <View style={styles.enRouteStationRow}>
+                        <MapPin size={13} color="#5E35B1" weight="fill" />
+                        <Text style={styles.enRouteStationText} numberOfLines={1}>
+                          <Text style={styles.enRouteStationLabel}>
+                            {item.pickup.meetingPoint?.type === 'GAS_STATION'
+                              ? '⛽ Đón tại: '
+                              : '📍 Đón trên tuyến: '}
+                          </Text>
+                          {item.pickup.meetingPoint?.name || 'Điểm hẹn dọc tuyến'}
+                          {formatWalkDist(
+                            item.pickup.meetingPoint?.walkDistanceMeters ??
+                              item.pickup.walkDistanceMeters,
+                          )
+                            ? ` (tự di chuyển ${formatWalkDist(
+                                item.pickup.meetingPoint?.walkDistanceMeters ??
+                                  item.pickup.walkDistanceMeters,
+                              )})`
+                            : ''}
+                        </Text>
+                      </View>
+                    )}
+                    {hasEnRouteDropoff && (
+                      <View style={styles.enRouteStationRow}>
+                        <MapPin size={13} color="#7C3AED" weight="fill" />
+                        <Text style={styles.enRouteStationText} numberOfLines={1}>
+                          <Text style={styles.enRouteStationLabel}>
+                            {item.dropoff.meetingPoint?.type === 'GAS_STATION'
+                              ? '⛽ Trả tại: '
+                              : '📍 Trả trên tuyến: '}
+                          </Text>
+                          {item.dropoff.meetingPoint?.name || 'Điểm trả dọc tuyến'}
+                          {formatWalkDist(
+                            item.dropoff.meetingPoint?.walkDistanceMeters ??
+                              item.dropoff.walkDistanceMeters,
+                          )
+                            ? ` (tự di chuyển ${formatWalkDist(
+                                item.dropoff.meetingPoint?.walkDistanceMeters ??
+                                  item.dropoff.walkDistanceMeters,
+                              )})`
+                            : ''}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                )}
 
                 {/* ── Row 3: Khối Cam kết giờ đến & Giờ đón dự kiến (giả định xe đủ khách) ── */}
                 <View style={styles.timeSummaryCard}>
@@ -1194,6 +1266,31 @@ const styles = StyleSheet.create({
   badgeText: {
     fontFamily: FontFamily.semiBold,
     fontSize: 11,
+  },
+  enRouteStationBox: {
+    marginTop: 8,
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 4,
+  },
+  enRouteStationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  enRouteStationText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#4C1D95',
+  },
+  enRouteStationLabel: {
+    fontFamily: FontFamily.bold,
+    color: '#5B21B6',
   },
   timeSummaryCard: {
     backgroundColor: '#F4FBF8',

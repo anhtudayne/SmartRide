@@ -9,8 +9,9 @@ import {
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { BookingStatus, TripStatus } from '@prisma/client';
+import { BookingStatus, PaymentStatus, TripStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { BookingEngineService } from '../booking-engine/booking-engine.service.js';
 import { FreezeTripProcessor, FreezeTripResult } from './freeze-trip.processor.js';
 import { RemindPassengerProcessor } from './remind-passenger.processor.js';
 import { RemindDriverProcessor } from './remind-driver.processor.js';
@@ -38,6 +39,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SchedulerService.name);
   private freezeSweepTimer: ReturnType<typeof setInterval> | null = null;
   private readonly freezingTripIds = new Set<number>();
+  private readonly expiringBookingIds = new Set<number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -53,17 +55,22 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @InjectQueue('remind-passenger')
     private readonly remindPassengerQueue?: Queue,
+    @Optional()
+    private readonly bookingEngineService?: BookingEngineService,
   ) {}
 
   onModuleInit() {
     if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
       return;
     }
-    // Quét dự phòng định kỳ mỗi 60s để đảm bảo mọi chuyến đã có khách và tiến vào mốc <= 24h trước targetArrivalTime
-    // đều được chốt lịch (Freeze) cập nhật khung giờ đón cam kết lên vé hành khách ngay cả khi Redis/BullMQ restart.
+    // Quét dự phòng định kỳ mỗi 60s:
+    // 1. Tự động chốt lịch (Freeze) các chuyến có khách vào mốc <= 24h trước targetArrivalTime
+    // 2. Tự động thu hồi ghế cho các booking PENDING quá hạn thanh toán (BOOKING_HOLD_MINUTES = 10p)
     void this.sweepDueTripsForFreeze();
+    void this.sweepExpiredPendingBookings();
     this.freezeSweepTimer = setInterval(() => {
       void this.sweepDueTripsForFreeze();
+      void this.sweepExpiredPendingBookings();
     }, 60_000);
     if (typeof this.freezeSweepTimer.unref === 'function') {
       this.freezeSweepTimer.unref();
@@ -140,6 +147,71 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       return frozenCount;
     } catch (err: any) {
       this.logger.warn(`[Scheduler] Auto-freeze sweep error: ${err?.message}`);
+      return 0;
+    }
+  }
+
+  /**
+   * Quét định kỳ các booking đang giữ chỗ PENDING quá hạn thanh toán (mặc định 10 phút)
+   * và tự động gọi BookingEngineService.expireUnpaidBooking() để trả ghế & tái tối ưu lộ trình.
+   */
+  async sweepExpiredPendingBookings(): Promise<number> {
+    if (
+      !this.bookingEngineService ||
+      typeof this.prisma?.booking?.findMany !== 'function'
+    ) {
+      return 0;
+    }
+
+    try {
+      const holdMinutes = this.bookingEngineService.getBookingHoldMinutes();
+      const cutoffDate = new Date(Date.now() - holdMinutes * 60 * 1000);
+
+      const expiredBookings = await this.prisma.booking.findMany({
+        where: {
+          status: BookingStatus.PENDING,
+          bookedAt: {
+            lte: cutoffDate,
+          },
+          OR: [
+            { payment: null },
+            {
+              payment: {
+                status: { not: PaymentStatus.COMPLETED },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+        take: 30,
+      });
+
+      let expiredCount = 0;
+      for (const b of expiredBookings) {
+        if (this.expiringBookingIds.has(b.id)) continue;
+        this.expiringBookingIds.add(b.id);
+        try {
+          const res = await this.bookingEngineService.expireUnpaidBooking(b.id);
+          if (res?.expired) {
+            expiredCount++;
+          }
+        } catch (err: any) {
+          this.logger.warn(
+            `[Scheduler] Auto-expire hold failed for booking #${b.id}: ${err?.message}`,
+          );
+        } finally {
+          this.expiringBookingIds.delete(b.id);
+        }
+      }
+
+      if (expiredCount > 0) {
+        this.logger.log(
+          `[Scheduler] Đã tự động thu hồi ${expiredCount} đơn giữ chỗ PENDING quá hạn ${holdMinutes} phút.`,
+        );
+      }
+      return expiredCount;
+    } catch (err: any) {
+      this.logger.warn(`[Scheduler] Expired pending booking sweep error: ${err?.message}`);
       return 0;
     }
   }

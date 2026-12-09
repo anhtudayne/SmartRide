@@ -46,7 +46,7 @@ import { HealthController } from './health/health.controller.js';
         VIETMAP_API_KEY: Joi.string().allow('').optional(),
         VIETMAP_TILEMAP_KEY: Joi.string().allow('').optional(),
         OSRM_CAR_URL: Joi.string().default('http://localhost:5000'),
-        MATRIX_PROVIDER: Joi.string().valid('osrm', 'vietmap').default('osrm'),
+        MATRIX_PROVIDER: Joi.string().valid('osrm', 'vietmap').default('vietmap'),
         ROUTE_PROVIDER: Joi.string().valid('vietmap', 'osrm').default('vietmap'),
         GEO_PROVIDER: Joi.string().valid('vietmap').default('vietmap'),
         // Mail SMTP Config

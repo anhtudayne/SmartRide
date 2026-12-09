@@ -21,6 +21,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Linking,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
@@ -46,6 +47,7 @@ import {
   LockKey,
   FlagBanner,
   MapPin,
+  Flask,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
@@ -61,6 +63,7 @@ import {
   type DriverRouteStop,
 } from '@/services/driverService';
 import { QuickChatModal } from '@/components/chat/QuickChatModal';
+import { parseEnRouteAddress } from '@/utils/enRouteHelper';
 
 const SCREEN_BG = '#F3F7F6';
 
@@ -95,38 +98,21 @@ function splitVehicleLabel(label?: string | null): { model: string; plate?: stri
 }
 
 /**
- * Chuẩn hoá địa chỉ điểm dừng dọc tuyến:
- * Tách phần "(Khách tự di chuyển ~4644m)" thành chip gọn "~4.6 km" và giữ lại địa chỉ sạch.
+ * Chuẩn hoá địa chỉ điểm dừng dọc tuyến (dùng chung `parseEnRouteAddress`):
+ * Tách sạch cả định dạng Trạm Xăng mới "(Đón/Trả dọc tuyến • khách tự di chuyển ~1.2km)"
+ * lẫn định dạng cũ "(Khách tự di chuyển ~4644m)" thành chip gọn và giữ lại địa chỉ sạch.
  */
-function parseStopAddress(raw?: string | null): { cleanAddress: string; walkNote?: string } {
-  const text = (raw || '').trim();
-  if (!text) return { cleanAddress: 'Đang cập nhật địa chỉ' };
-
-  let walkNote: string | undefined;
-  const walkMatch = text.match(/Khách tự di chuyển\s*~?\s*(\d+(?:\.\d+)?)\s*(km|m)/i);
-  if (walkMatch) {
-    const val = parseFloat(walkMatch[1]);
-    const unit = walkMatch[2].toLowerCase();
-    if (!Number.isNaN(val)) {
-      if (unit === 'm' && val >= 1000) {
-        const kmStr = (val / 1000).toFixed(1).replace(/\.0$/, '');
-        walkNote = `Khách tự di chuyển ~${kmStr} km`;
-      } else if (unit === 'm') {
-        walkNote = `Khách tự di chuyển ~${Math.round(val)}m`;
-      } else {
-        walkNote = `Khách tự di chuyển ~${val} km`;
-      }
-    }
-  }
-
-  let cleanAddress = text
-    .replace(/^Điểm\s+(?:đón|trả)\s+trên\s+tuyến\s*(?:\([^)]*\))?\s*:\s*/i, '')
-    .replace(/\s*\(\s*Khách tự di chuyển[^)]*\)\s*/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!cleanAddress) cleanAddress = text;
-  return { cleanAddress, walkNote };
+function parseStopAddress(
+  raw?: string | null,
+  mode?: 'DOOR_TO_DOOR' | 'EN_ROUTE',
+): { cleanAddress: string; walkNote?: string; isEnRoute: boolean; isGasStation: boolean } {
+  const parsed = parseEnRouteAddress(raw, { mode, forDriver: true });
+  return {
+    cleanAddress: parsed.cleanAddress,
+    walkNote: parsed.walkNote,
+    isEnRoute: parsed.isEnRoute,
+    isGasStation: parsed.isGasStation,
+  };
 }
 
 function formatStopTime(isoStr?: string | null): string {
@@ -431,7 +417,16 @@ export default function DriverTripDetailScreen() {
           label: 'Trả khách',
         };
 
-    const parsedAddr = parseStopAddress(stop.address);
+    const parsedAddr = parseStopAddress(
+      stop.address,
+      stop.phase === 'ROUTE' ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
+    );
+    const stopRoleLabel =
+      stop.phase === 'ROUTE' && parsedAddr.isGasStation
+        ? isPickup
+          ? '⛽ Đón trạm xăng dọc tuyến'
+          : '⛽ Trả trạm xăng dọc tuyến'
+        : stopTheme.label;
     const cleanPassengerName = sanitizePersonName(
       stop.passengerName,
       `Hành khách #${stop.bookingId || stop.stopOrder}`,
@@ -467,7 +462,7 @@ export default function DriverTripDetailScreen() {
           <View style={styles.stopHeaderLine}>
             <View style={[styles.stopRolePill, { backgroundColor: stopTheme.tagBg }]}>
               <Text style={[styles.stopRoleTag, { color: stopTheme.tagText }]}>
-                {stopTheme.label}
+                {stopRoleLabel}
               </Text>
             </View>
             <View style={styles.stopEtaPill}>
@@ -934,10 +929,11 @@ export default function DriverTripDetailScreen() {
                 const palette =
                   PASSENGER_AVATAR_PALETTES[index % PASSENGER_AVATAR_PALETTES.length];
                 const cleanName = sanitizePersonName(p.name || p.fullname);
-                const pickupParsed = parseStopAddress(p.pickupLocation);
+                const pickupParsed = parseStopAddress(p.pickupLocation, p.pickupMode);
                 const dropoffParsed = p.dropoffLocation
-                  ? parseStopAddress(p.dropoffLocation)
+                  ? parseStopAddress(p.dropoffLocation, p.dropoffMode)
                   : null;
+                const isPendingHold = p.status === 'PENDING';
                 const pickupTimeLabel =
                   p.pickupWindowStart && p.pickupWindowEnd
                     ? `${formatStopTime(p.pickupWindowStart)}–${formatStopTime(p.pickupWindowEnd)}`
@@ -973,6 +969,11 @@ export default function DriverTripDetailScreen() {
                           <View style={styles.seatCountTag}>
                             <Text style={styles.seatCountTagText}>{p.seats} ghế</Text>
                           </View>
+                          {isPendingHold && (
+                            <View style={styles.pendingHoldTag}>
+                              <Text style={styles.pendingHoldTagText}>Chờ TT (10p)</Text>
+                            </View>
+                          )}
                         </View>
                         <Text style={styles.passengerPhoneText}>{p.phone}</Text>
                       </View>
@@ -1005,20 +1006,47 @@ export default function DriverTripDetailScreen() {
 
                     <View style={styles.passengerRouteMini}>
                       <View style={styles.passengerStopRow}>
-                        <View style={[styles.miniDot, { backgroundColor: '#059669' }]} />
-                        <Text style={styles.passengerRouteItem} numberOfLines={2}>
-                          <Text style={styles.passengerRouteTime}>Đón ({pickupTimeLabel}): </Text>
-                          {pickupParsed.cleanAddress}
-                        </Text>
+                        <View
+                          style={[
+                            styles.miniDot,
+                            { backgroundColor: pickupParsed.isEnRoute ? '#0284C7' : '#059669' },
+                          ]}
+                        />
+                        <View style={{ flex: 1, gap: 3 }}>
+                          <Text style={styles.passengerRouteItem} numberOfLines={2}>
+                            <Text style={styles.passengerRouteTime}>
+                              {pickupParsed.isEnRoute
+                                ? pickupParsed.isGasStation
+                                  ? `⛽ Đón dọc tuyến (${pickupTimeLabel}): `
+                                  : `Đón dọc tuyến (${pickupTimeLabel}): `
+                                : `Đón (${pickupTimeLabel}): `}
+                            </Text>
+                            {pickupParsed.cleanAddress}
+                          </Text>
+                          {pickupParsed.walkNote && (
+                            <Text style={styles.passengerWalkNote}>
+                              {pickupParsed.walkNote}
+                            </Text>
+                          )}
+                        </View>
                       </View>
 
                       {dropoffParsed && (
                         <View style={styles.passengerStopRow}>
-                          <View style={[styles.miniDot, { backgroundColor: '#EF4444' }]} />
+                          <View
+                            style={[
+                              styles.miniDot,
+                              { backgroundColor: dropoffParsed.isEnRoute ? '#0284C7' : '#EF4444' },
+                            ]}
+                          />
                           <View style={{ flex: 1, gap: 3 }}>
                             <Text style={styles.passengerRouteItem} numberOfLines={2}>
                               <Text style={styles.passengerRouteTime}>
-                                Trả ({formatStopTime(p.estimatedDropoffTime)}):{' '}
+                                {dropoffParsed.isEnRoute
+                                  ? dropoffParsed.isGasStation
+                                    ? `⛽ Trả dọc tuyến (${formatStopTime(p.estimatedDropoffTime)}): `
+                                    : `Trả dọc tuyến (${formatStopTime(p.estimatedDropoffTime)}): `
+                                  : `Trả (${formatStopTime(p.estimatedDropoffTime)}): `}
                               </Text>
                               {dropoffParsed.cleanAddress}
                             </Text>
@@ -1097,7 +1125,12 @@ export default function DriverTripDetailScreen() {
                       text2: 'Đã thông báo khởi hành đến hành khách.',
                     });
                   } catch (err: any) {
-                    console.warn('startDriverTrip error in trip-detail:', err?.message);
+                    const serverMsg =
+                      err?.response?.data?.message ||
+                      'Chưa đủ điều kiện bắt đầu chuyến (kiểm tra giờ khởi hành hoặc khoảng cách ≤ 5 km tới bến xuất phát).';
+                    Alert.alert('Chưa thể bắt đầu chuyến', String(serverMsg));
+                    setIsStartingTrip(false);
+                    return;
                   } finally {
                     setIsStartingTrip(false);
                   }
@@ -1105,7 +1138,10 @@ export default function DriverTripDetailScreen() {
 
                 router.push({
                   pathname: '/(driver)/active-trip' as any,
-                  params: { tripId: trip.id },
+                  params: {
+                    tripId: trip.id,
+                    alreadyStarted: '1',
+                  },
                 });
               }}
               style={({ pressed }) => [
@@ -1132,6 +1168,25 @@ export default function DriverTripDetailScreen() {
                 </Text>
               </LinearGradient>
             </Pressable>
+
+            {(__DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true') && (
+              <Pressable
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  router.push({
+                    pathname: '/(driver)/active-trip-simulator' as any,
+                    params: { tripId: trip.id },
+                  });
+                }}
+                style={({ pressed }) => [
+                  styles.simLaunchBtn,
+                  pressed && { opacity: 0.85 },
+                ]}
+              >
+                <Flask size={17} color="#92400E" weight="fill" />
+                <Text style={styles.simLaunchBtnText}>Test</Text>
+              </Pressable>
+            )}
           </View>
         </View>
       )}
@@ -1778,6 +1833,19 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: '#0369A1',
   },
+  pendingHoldTag: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: Radius.full,
+  },
+  pendingHoldTagText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10.5,
+    color: '#B45309',
+  },
   stopPassengerBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2025,5 +2093,22 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: 15,
     color: '#FFFFFF',
+  },
+  simLaunchBtn: {
+    height: 48,
+    paddingHorizontal: 12,
+    borderRadius: 15,
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1.5,
+    borderColor: '#F59E0B',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  simLaunchBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 12.5,
+    color: '#92400E',
   },
 });

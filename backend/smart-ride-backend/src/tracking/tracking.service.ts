@@ -47,6 +47,7 @@ export class TrackingService {
 
   /**
    * Cập nhật vị trí tài xế trong bộ nhớ + Redis GEO/Hash + đẩy vào LocationLoggerService (batch buffer)
+   * Nếu `options.isSimulated === true`, vẫn cập nhật RAM/Redis phục vụ Simulator nhưng không ghi bẩn bảng `location_histories`
    */
   async updateDriverLocation(
     tripId: number,
@@ -54,6 +55,7 @@ export class TrackingService {
     lng: number,
     speed?: number,
     heading?: number,
+    options?: { isSimulated?: boolean },
   ): Promise<CachedDriverLocation> {
     const nowIso = new Date().toISOString();
     const locationData: CachedDriverLocation = {
@@ -85,7 +87,12 @@ export class TrackingService {
       }
     }
 
-    // 3. Ghi lịch sử GPS theo lô qua LocationLoggerService (giảm 85-90% I/O DB)
+    // 3. Chỉ ghi lịch sử GPS thực tế vào DB (bỏ qua nếu đang chạy Test Simulator)
+    if (options?.isSimulated) {
+      return locationData;
+    }
+
+    // Ghi lịch sử GPS theo lô qua LocationLoggerService (giảm 85-90% I/O DB)
     if (this.locationLoggerService) {
       await this.locationLoggerService.recordPoint({
         tripId,

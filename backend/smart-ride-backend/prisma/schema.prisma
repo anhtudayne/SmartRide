@@ -131,6 +131,7 @@ enum StopStatus {
 
 enum TransactionType {
   TOP_UP
+  TRIP_PAYOUT
   PLATFORM_FEE
   WITHDRAWAL
 }
@@ -168,6 +169,7 @@ enum OptimizationMode {
 
 enum ServiceMode {
   DOOR_TO_DOOR
+  EN_ROUTE
 }
 
 enum LuggagePolicy {

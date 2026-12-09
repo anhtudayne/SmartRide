@@ -16,10 +16,13 @@ import { RealtimeEtaService } from '../tracking/realtime-eta.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { ROUTE_PROVIDER } from '../core-algorithm/routing/routing.constants.js';
 import type { RoutingProvider } from '../core-algorithm/routing/interfaces/routing-provider.interface.js';
+import { SystemConfigService } from '../core-algorithm/system-config/system-config.service.js';
 import { CreateTripDto } from './dto/create-trip.dto.js';
 import { UpdateTripDto } from './dto/update-trip.dto.js';
 import { StartTripDto } from './dto/start-trip.dto.js';
 import { UpdateStopStatusDto } from './dto/update-stop-status.dto.js';
+import { ReportDelayDto } from './dto/report-delay.dto.js';
+import { ReportSosDto } from './dto/report-sos.dto.js';
 import {
   TripStatus,
   BookingStatus,
@@ -28,6 +31,7 @@ import {
   NotificationType,
   PaymentStatus,
   TransactionType,
+  Role,
 } from '@prisma/client';
 
 export interface NextLegDescriptor {
@@ -47,6 +51,12 @@ export interface NextLegDescriptor {
 @Injectable()
 export class TripsService {
   private readonly logger = new Logger(TripsService.name);
+  private readonly latestDelayByTrip = new Map<
+    number,
+    { delayMinutes: number; reason: string; reportedAt: string }
+  >();
+
+  private static readonly DEFAULT_PLATFORM_FEE_RATE = 0.1;
 
   constructor(
     private prisma: PrismaService,
@@ -64,7 +74,45 @@ export class TripsService {
     @Optional()
     @Inject(ROUTE_PROVIDER)
     private routeProvider?: RoutingProvider,
+    @Optional()
+    private systemConfigService?: SystemConfigService,
   ) {}
+
+  /**
+   * Chỉ cho phép công cụ Test Simulator (`bypassChecks`, `resetTestTrip`) ở môi trường dev/test
+   * hoặc khi bật tường minh `ENABLE_SIMULATOR_TOOLS=true`.
+   */
+  private isSimulatorToolsEnabled(): boolean {
+    if (process.env.ENABLE_SIMULATOR_TOOLS === 'true') {
+      return true;
+    }
+    return process.env.NODE_ENV !== 'production';
+  }
+
+  /**
+   * Đọc tỷ lệ phí nền tảng từ SystemConfig (mặc định 10% = 0.10, kẹp an toàn [0, 0.5])
+   */
+  private async getPlatformFeeRate(): Promise<number> {
+    if (!this.systemConfigService) {
+      return TripsService.DEFAULT_PLATFORM_FEE_RATE;
+    }
+    try {
+      const configured = await this.systemConfigService.getNumber(
+        'PLATFORM_FEE_RATE',
+      );
+      if (
+        typeof configured === 'number' &&
+        Number.isFinite(configured) &&
+        configured >= 0 &&
+        configured <= 0.5
+      ) {
+        return configured;
+      }
+    } catch {
+      // Fallback sang mặc định 10%
+    }
+    return TripsService.DEFAULT_PLATFORM_FEE_RATE;
+  }
 
   /**
    * UC-11: Đăng chuyến — tài xế phải đã được duyệt
@@ -192,7 +240,9 @@ export class TripsService {
     const trip = await this.prisma.trip.findUnique({
       where: { id: tripId },
       include: {
-        bookings: true,
+        bookings: {
+          include: { payment: true },
+        },
         routeStops: { orderBy: { stopOrder: 'asc' } },
       },
     });
@@ -215,9 +265,24 @@ export class TripsService {
           b.status === BookingStatus.PICKED_UP ||
           b.status === BookingStatus.IN_TRANSIT,
       );
+      const latestLoc = this.trackingService
+        ? await this.trackingService.getLatestLocation(tripId).catch(() => null)
+        : null;
+      const completedStops = (trip.routeStops || []).filter(
+        (s) => s.status === StopStatus.COMPLETED,
+      );
+      const lastDoneStop =
+        completedStops.length > 0
+          ? completedStops[completedStops.length - 1]
+          : null;
+      const anchorLat =
+        latestLoc?.lat ?? lastDoneStop?.latitude ?? trip.originLat;
+      const anchorLng =
+        latestLoc?.lng ?? lastDoneStop?.longitude ?? trip.originLng;
+
       const nextLeg = await this.buildNextLegFromOriginOrGps(
-        trip.originLat,
-        trip.originLng,
+        anchorLat,
+        anchorLng,
         trip.routeStops || [],
       );
       return {
@@ -241,8 +306,9 @@ export class TripsService {
       );
     }
 
-    // ── Kiểm tra khung giờ xuất phát [T0 - 20m, T0] ──
-    const isBypass = Boolean(dto?.bypassChecks);
+    // ── Kiểm tra khung giờ xuất phát [T0 - 20m, T0 + 30m] (cho phép trễ hợp lý 30 phút) ──
+    // `bypassChecks` CHỈ có hiệu lực khi không chạy production (hoặc bật cờ Simulator tường minh)
+    const isBypass = Boolean(dto?.bypassChecks) && this.isSimulatorToolsEnabled();
 
     if (trip.departureTime && !isBypass) {
       const depTime = new Date(trip.departureTime).getTime();
@@ -257,11 +323,14 @@ export class TripsService {
           diffMinutes: Math.round(diffMinutes * 10) / 10,
         });
       }
-      if (diffMinutes < 0) {
+      const passedTargetArrival =
+        trip.targetArrivalTime &&
+        now.getTime() > new Date(trip.targetArrivalTime).getTime();
+      if (diffMinutes < -30 || passedTargetArrival) {
         throw new BadRequestException({
           statusCode: 400,
           code: 'START_TRIP_EXPIRED',
-          message: 'Đã quá giờ khởi hành chuyến đi',
+          message: 'Đã quá khung giờ cho phép khởi hành chuyến đi (trễ quá 30 phút)',
           departureTime: trip.departureTime,
           diffMinutes: Math.round(diffMinutes * 10) / 10,
         });
@@ -310,8 +379,98 @@ export class TripsService {
       }
     }
 
-    const startLat = driverLat ?? trip.originLat;
-    const startLng = driverLng ?? trip.originLng;
+    // Nếu đang bypass kiểm thử và GPS thiết bị nằm quá xa điểm xuất bến (> 50km, vd. iOS Simulator ở tỉnh khác/Mỹ),
+    // neo điểm bắt đầu về đúng bến xuất phát của chuyến để VietMap vẽ tuyến đường phố thật thay vì đường thẳng xuyên tỉnh.
+    let startLat = driverLat ?? trip.originLat;
+    let startLng = driverLng ?? trip.originLng;
+    if (isBypass && driverLat != null && driverLng != null) {
+      const distFromOriginM =
+        this.haversineDistance(
+          driverLat,
+          driverLng,
+          trip.originLat,
+          trip.originLng,
+        ) * 1000;
+      if (!Number.isFinite(distFromOriginM) || distFromOriginM > 50000) {
+        startLat = trip.originLat;
+        startLng = trip.originLng;
+      }
+    }
+
+    // ── Artifact 3 Sync: Thu hồi & gỡ trạm của các vé PENDING chưa thanh toán trước khi xuất phát ──
+    const unpaidPendingBookings = (trip.bookings || []).filter(
+      (b: any) =>
+        b.status === BookingStatus.PENDING &&
+        b.payment?.status !== PaymentStatus.COMPLETED,
+    );
+
+    if (unpaidPendingBookings.length > 0) {
+      const unpaidIds = unpaidPendingBookings.map((b: any) => b.id);
+      const reclaimedSeats = unpaidPendingBookings.reduce(
+        (sum: number, b: any) => sum + Number(b.passengerCount || 1),
+        0,
+      );
+
+      if (this.prisma.routeStop?.deleteMany) {
+        await this.prisma.routeStop.deleteMany({
+          where: {
+            tripId,
+            bookingId: { in: unpaidIds },
+          },
+        });
+      }
+
+      if (this.prisma.booking?.updateMany) {
+        await this.prisma.booking.updateMany({
+          where: {
+            id: { in: unpaidIds },
+            status: BookingStatus.PENDING,
+          },
+          data: {
+            status: BookingStatus.CANCELLED,
+            cancelledAt: now,
+            cancellationReason:
+              'Tự động huỷ giữ chỗ do chưa hoàn tất thanh toán khi chuyến xe xuất phát',
+          },
+        });
+      }
+
+      if (reclaimedSeats > 0 && this.prisma.trip?.update) {
+        const nextAvail = Math.min(
+          trip.seatsOffered || (trip.availableSeats ?? 0) + reclaimedSeats,
+          (trip.availableSeats ?? 0) + reclaimedSeats,
+        );
+        await this.prisma.trip.update({
+          where: { id: tripId },
+          data: { availableSeats: nextAvail },
+        });
+      }
+    }
+
+    // Nếu chuyến chưa Freeze trước khi xuất phát, chốt promisedPickupTime (±10p) cho khách CONFIRMED
+    if (!trip.isFrozen && this.prisma.booking?.update) {
+      const unFrozenConfirmed = (trip.bookings || []).filter(
+        (b: any) =>
+          b.status === BookingStatus.CONFIRMED && !b.promisedPickupTime,
+      );
+      for (const b of unFrozenConfirmed) {
+        const anchor = b.estimatedPickupTime
+          ? new Date(b.estimatedPickupTime)
+          : new Date(trip.departureTime || now);
+        try {
+          await this.prisma.booking.update({
+            where: { id: b.id },
+            data: {
+              promisedPickupTime: anchor,
+              pickupWindowStart: new Date(anchor.getTime() - 10 * 60 * 1000),
+              pickupWindowEnd: new Date(anchor.getTime() + 10 * 60 * 1000),
+            },
+          });
+        } catch {
+          // ignore mock booking update errors
+        }
+      }
+    }
 
     // Đánh dấu trạm ORIGIN là COMPLETED khi xe xuất bến
     await this.prisma.routeStop.updateMany({
@@ -341,9 +500,17 @@ export class TripsService {
       },
     });
 
-    // Khởi tạo trạng thái tracking trên Redis & In-Memory
+    // Khởi tạo trạng thái tracking trên Redis & In-Memory + Pre-init mốc khoảng cách chuẩn cho từng hành khách
     if (this.trackingService) {
       await this.trackingService.markTripStarted(tripId, startLat, startLng);
+    }
+    if (typeof this.realtimeEtaService?.initTripBaselines === 'function') {
+      this.realtimeEtaService.initTripBaselines({
+        tripId,
+        originLat: trip.originLat,
+        originLng: trip.originLng,
+        routeStops: updatedTrip.routeStops || [],
+      });
     }
 
     // Gửi In-App Notification `NotificationType.TRIP_STARTED` cho toàn bộ hành khách CONFIRMED
@@ -1019,20 +1186,7 @@ export class TripsService {
     }
 
     const now = new Date();
-
-    // Đánh dấu điểm DESTINATION cuối cùng là COMPLETED
-    await this.prisma.routeStop.updateMany({
-      where: {
-        tripId,
-        stopType: { in: [StopType.ORIGIN, StopType.DESTINATION] },
-        status: { notIn: [StopStatus.COMPLETED, StopStatus.SKIPPED] },
-      },
-      data: {
-        status: StopStatus.COMPLETED,
-        actualArrival: now,
-        actualDeparture: now,
-      },
-    });
+    const platformFeeRate = await this.getPlatformFeeRate();
 
     // Chuyển các booking hợp lệ (CONFIRMED / PICKED_UP / IN_TRANSIT / DROPPED_OFF) sang COMPLETED.
     // TUYỆT ĐỐI GIỮ NGUYÊN trạng thái của các booking NO_SHOW hoặc CANCELLED!
@@ -1044,143 +1198,274 @@ export class TripsService {
         b.status === BookingStatus.DROPPED_OFF,
     );
 
-    if (completableBookings.length > 0) {
-      await this.prisma.booking.updateMany({
+    const executeSettlement = async (tx: any) => {
+      // 1. Đánh dấu điểm ORIGIN & DESTINATION là COMPLETED
+      await tx.routeStop.updateMany({
         where: {
-          id: { in: completableBookings.map((b) => b.id) },
-          status: {
-            notIn: [BookingStatus.NO_SHOW, BookingStatus.CANCELLED],
-          },
+          tripId,
+          stopType: { in: [StopType.ORIGIN, StopType.DESTINATION] },
+          status: { notIn: [StopStatus.COMPLETED, StopStatus.SKIPPED] },
         },
-        data: { status: BookingStatus.COMPLETED },
-      });
-    }
-
-    const updatedTrip = await this.prisma.trip.update({
-      where: { id: tripId },
-      data: {
-        status: TripStatus.COMPLETED,
-        completedAt: now,
-      },
-      include: {
-        bookings: {
-          include: {
-            payment: true,
-            passenger: true,
-          },
-        },
-        routeStops: { orderBy: { stopOrder: 'asc' } },
-        driver: {
-          include: { user: true, wallet: true, statistics: true },
-        },
-      },
-    });
-
-    const finalCompletedBookings = updatedTrip.bookings.filter(
-      (b) => b.status === BookingStatus.COMPLETED,
-    );
-    const noShowBookings = updatedTrip.bookings.filter(
-      (b) => b.status === BookingStatus.NO_SHOW,
-    );
-    const totalEarnings = finalCompletedBookings.reduce(
-      (sum, b) => sum + Number(b.totalPrice || 0),
-      0,
-    );
-
-    // Cập nhật thống kê tài xế (DriverStatistics)
-    const driver = await this.prisma.driver.findUnique({
-      where: { id: driverId },
-      include: { statistics: true },
-    });
-
-    if (driver?.statistics) {
-      await this.prisma.driverStatistics.update({
-        where: { driverId },
         data: {
-          totalTrips: { increment: 1 },
-          totalPassengers: { increment: finalCompletedBookings.length },
+          status: StopStatus.COMPLETED,
+          actualArrival: now,
+          actualDeparture: now,
         },
       });
-    }
 
-    // ── Quyết toán giải ngân tiền vé từ SmartRide (Escrow) vào ví tài xế ──
-    const payableBookings = finalCompletedBookings.filter(
-      (b) => b.payment?.status === PaymentStatus.COMPLETED,
-    );
+      // 2. Chuyển các booking đã phục vụ sang COMPLETED (giữ nguyên NO_SHOW / CANCELLED)
+      if (completableBookings.length > 0) {
+        await tx.booking.updateMany({
+          where: {
+            id: { in: completableBookings.map((b) => b.id) },
+            status: {
+              notIn: [BookingStatus.NO_SHOW, BookingStatus.CANCELLED],
+            },
+          },
+          data: { status: BookingStatus.COMPLETED },
+        });
+      }
 
-    const payoutAmount = payableBookings.reduce(
-      (sum, b) => sum + Number(b.payment?.amount || b.totalPrice || 0),
-      0,
-    );
+      // 3. Chuyển Trip sang COMPLETED và tải đầy đủ payment + refundRequest
+      const updatedTrip = await tx.trip.update({
+        where: { id: tripId },
+        data: {
+          status: TripStatus.COMPLETED,
+          completedAt: now,
+        },
+        include: {
+          bookings: {
+            include: {
+              payment: true,
+              refundRequest: true,
+              passenger: true,
+            },
+          },
+          routeStops: { orderBy: { stopOrder: 'asc' } },
+          driver: {
+            include: { user: true, wallet: true, statistics: true },
+          },
+        },
+      });
 
-    if (this.prisma.driverWallet && this.prisma.walletTransaction) {
-      let driverWallet = updatedTrip.driver?.wallet;
-      if (!driverWallet) {
-        driverWallet = await this.prisma.driverWallet.create({
+      const allBookings: any[] = updatedTrip.bookings || [];
+      const finalCompletedBookings = allBookings.filter(
+        (b) => b.status === BookingStatus.COMPLETED,
+      );
+      const noShowBookings = allBookings.filter(
+        (b) => b.status === BookingStatus.NO_SHOW,
+      );
+      const nonRefundableCancelledBookings = allBookings.filter(
+        (b) =>
+          b.status === BookingStatus.CANCELLED &&
+          b.payment?.status === PaymentStatus.COMPLETED &&
+          !b.refundRequest,
+      );
+
+      // ── Chính sách đã chốt (Artifact 4): Driver nhận 100% doanh thu mọi vé đã thanh toán không hoàn tiền
+      //    (COMPLETED + NO_SHOW + CANCELLED sau Freeze không có refundRequest), TRỪ đi phí nền tảng (10%) ──
+      const payableBookings = allBookings.filter((b) => {
+        if (b.payment?.status !== PaymentStatus.COMPLETED) return false;
+        if (
+          b.status === BookingStatus.COMPLETED ||
+          b.status === BookingStatus.NO_SHOW
+        ) {
+          return true;
+        }
+        if (b.status === BookingStatus.CANCELLED && !b.refundRequest) {
+          return true;
+        }
+        return false;
+      });
+
+      // Fallback tương thích cho dữ liệu cũ/mock không đính kèm object payment nhưng vé đã COMPLETED/NO_SHOW
+      const grossFromPaid = payableBookings.reduce(
+        (sum, b) => sum + Number(b.payment?.amount ?? b.totalPrice ?? 0),
+        0,
+      );
+      const hasAnyPaymentRecord = allBookings.some((b) => b.payment != null);
+      const grossEarnings = hasAnyPaymentRecord
+        ? grossFromPaid
+        : [...finalCompletedBookings, ...noShowBookings].reduce(
+            (sum, b) => sum + Number(b.totalPrice || 0),
+            0,
+          );
+
+      const platformFee = Math.round(grossEarnings * platformFeeRate);
+      const netEarnings = Math.max(0, grossEarnings - platformFee);
+      const payableCount = hasAnyPaymentRecord
+        ? payableBookings.length
+        : finalCompletedBookings.length + noShowBookings.length;
+
+      // 4. Cập nhật thống kê chuyến & số khách
+      const driverStats =
+        updatedTrip.driver?.statistics ??
+        (tx.driver?.findUnique
+          ? (
+              await tx.driver.findUnique({
+                where: { id: driverId },
+                include: { statistics: true },
+              })
+            )?.statistics
+          : null);
+
+      if (driverStats && tx.driverStatistics?.update) {
+        await tx.driverStatistics.update({
+          where: { driverId },
           data: {
-            driverId,
-            balance: 0,
-            minimumBalance: 50000,
+            totalTrips: { increment: 1 },
+            totalPassengers: { increment: finalCompletedBookings.length },
           },
         });
       }
 
-      const payoutRef = `TRIP_PAYOUT_${tripId}`;
-      const existingPayout = await this.prisma.walletTransaction.findFirst({
-        where: {
-          walletId: driverWallet.id,
-          transactionRef: payoutRef,
-        },
-      });
-
-      if (!existingPayout && payoutAmount > 0) {
-        const updatedWallet = await this.prisma.driverWallet.update({
-          where: { id: driverWallet.id },
-          data: {
-            balance: { increment: payoutAmount },
-          },
-        });
-
-        await this.prisma.walletTransaction.create({
-          data: {
-            walletId: driverWallet.id,
-            type: TransactionType.TOP_UP,
-            amount: payoutAmount,
-            balanceAfter: updatedWallet.balance,
-            description: `Quyết toán tiền vé chuyến đi #${tripId} (${payableBookings.length} khách hoàn thành)`,
-            transactionRef: payoutRef,
-            referenceId: tripId,
-          },
-        });
-
-        // Cập nhật tổng thu nhập trong thống kê tài xế
-        if (driver?.statistics) {
-          await this.prisma.driverStatistics.update({
+      // 5. Quyết toán giải ngân vào ví tài xế (2 bút toán minh bạch: +grossEarnings & -platformFee)
+      let didCreditWallet = false;
+      if (tx.driverWallet && tx.walletTransaction && netEarnings > 0) {
+        let driverWallet = updatedTrip.driver?.wallet;
+        if (!driverWallet && tx.driverWallet.findUnique) {
+          driverWallet = await tx.driverWallet.findUnique({
             where: { driverId },
+          });
+        }
+        if (!driverWallet && tx.driverWallet.create) {
+          driverWallet = await tx.driverWallet.create({
             data: {
-              totalEarnings: { increment: payoutAmount },
+              driverId,
+              balance: 0,
+              minimumBalance: 50000,
             },
           });
         }
 
-        // Gửi thông báo In-app cho Tài xế: Xác nhận chuyến đi hoàn thành và tiền đã về ví
-        if (this.notificationsService && updatedTrip.driver?.userId) {
-          try {
-            await this.notificationsService.create(
-              updatedTrip.driver.userId,
-              NotificationType.BOOKING_CONFIRMED,
-              'Cộng tiền vé xe vào ví!',
-              `Chuyến đi #${tripId} đã hoàn tất thành công! Tiền vé +${payoutAmount.toLocaleString('vi-VN')}đ đã được chuyển từ SmartRide vào ví của bạn.`,
-              tripId,
-            );
-          } catch (err: any) {
-            this.logger.warn(`Lỗi tạo thông báo cộng tiền ví cho tài xế: ${err?.message}`);
+        if (driverWallet) {
+          const payoutRef = `TRIP_PAYOUT_${tripId}`;
+          const feeRef = `TRIP_FEE_${tripId}`;
+          const existingPayout = await tx.walletTransaction.findFirst({
+            where: {
+              walletId: driverWallet.id,
+              transactionRef: payoutRef,
+            },
+          });
+
+          if (!existingPayout) {
+            const prevBalance = Number(driverWallet.balance || 0);
+            const balanceAfterGross = prevBalance + grossEarnings;
+            const balanceAfterNet = prevBalance + netEarnings;
+
+            await tx.driverWallet.update({
+              where: { id: driverWallet.id },
+              data: {
+                balance: { increment: netEarnings },
+              },
+            });
+
+            const feePercentLabel = Math.round(platformFeeRate * 100);
+            const breakdownParts: string[] = [];
+            if (finalCompletedBookings.length > 0) {
+              breakdownParts.push(`${finalCompletedBookings.length} khách hoàn thành`);
+            }
+            if (noShowBookings.length > 0) {
+              breakdownParts.push(`${noShowBookings.length} vé vắng mặt`);
+            }
+            if (nonRefundableCancelledBookings.length > 0) {
+              breakdownParts.push(`${nonRefundableCancelledBookings.length} vé huỷ sau chốt lịch`);
+            }
+            const breakdownSuffix =
+              breakdownParts.length > 0
+                ? breakdownParts.join(', ')
+                : `${payableCount} vé hợp lệ`;
+
+            await tx.walletTransaction.create({
+              data: {
+                walletId: driverWallet.id,
+                type: TransactionType.TRIP_PAYOUT,
+                amount: grossEarnings,
+                balanceAfter: balanceAfterGross,
+                description: `Doanh thu vé chuyến đi #${tripId} (${breakdownSuffix})`,
+                transactionRef: payoutRef,
+                referenceId: tripId,
+              },
+            });
+
+            if (platformFee > 0) {
+              await tx.walletTransaction.create({
+                data: {
+                  walletId: driverWallet.id,
+                  type: TransactionType.PLATFORM_FEE,
+                  amount: -platformFee,
+                  balanceAfter: balanceAfterNet,
+                  description: `Phí nền tảng (${feePercentLabel}%) chuyến đi #${tripId}`,
+                  transactionRef: feeRef,
+                  referenceId: tripId,
+                },
+              });
+            }
+
+            if (driverStats && tx.driverStatistics?.update) {
+              await tx.driverStatistics.update({
+                where: { driverId },
+                data: {
+                  totalEarnings: { increment: netEarnings },
+                },
+              });
+            }
+
+            didCreditWallet = true;
           }
         }
       }
+
+      return {
+        updatedTrip,
+        finalCompletedBookings,
+        noShowBookings,
+        grossEarnings,
+        platformFee,
+        netEarnings,
+        didCreditWallet,
+      };
+    };
+
+    const settlement =
+      typeof this.prisma.$transaction === 'function'
+        ? await this.prisma.$transaction((tx) => executeSettlement(tx))
+        : await executeSettlement(this.prisma);
+
+    const {
+      updatedTrip,
+      finalCompletedBookings,
+      noShowBookings,
+      grossEarnings,
+      platformFee,
+      netEarnings,
+      didCreditWallet,
+    } = settlement;
+
+    // Gửi thông báo In-app minh bạch cho Tài xế sau khi transaction thành công
+    if (
+      didCreditWallet &&
+      this.notificationsService &&
+      updatedTrip.driver?.userId
+    ) {
+      const feePct = Math.round(platformFeeRate * 100);
+      try {
+        await this.notificationsService.create(
+          updatedTrip.driver.userId,
+          NotificationType.BOOKING_CONFIRMED,
+          'Cộng doanh thu chuyến đi vào ví!',
+          `Chuyến đi #${tripId} hoàn tất! Tổng vé ${grossEarnings.toLocaleString('vi-VN')}đ − Phí nền tảng ${feePct}% (${platformFee.toLocaleString('vi-VN')}đ) → Thực nhận +${netEarnings.toLocaleString('vi-VN')}đ vào ví.`,
+          tripId,
+        );
+      } catch (err: any) {
+        this.logger.warn(
+          `Lỗi tạo thông báo cộng tiền ví cho tài xế: ${err?.message}`,
+        );
+      }
     }
 
-    // Flush toàn bộ lịch sử vị trí GPS còn trong buffer & xoá cache Redis của chuyến
+    // Flush toàn bộ lịch sử vị trí GPS còn trong buffer & xoá cache Redis / RAM của chuyến
+    this.latestDelayByTrip.delete(tripId);
     if (this.trackingService) {
       await this.trackingService.clearTripTracking(tripId);
     }
@@ -1218,15 +1503,27 @@ export class TripsService {
       completedAt: (updatedTrip.completedAt || now).toISOString(),
       completedBookingsCount: finalCompletedBookings.length,
       noShowBookingsCount: noShowBookings.length,
-      totalEarnings,
+      grossEarnings,
+      platformFeeRate,
+      platformFee,
+      netEarnings,
+      totalEarnings: netEarnings,
       bookings: updatedTrip.bookings,
     };
   }
 
   /**
    * Reset / Rollback chuyến đi về trạng thái ban đầu để kiểm thử Simulator
+   * CHỈ hoạt động ở môi trường dev/test (hoặc ENABLE_SIMULATOR_TOOLS=true),
+   * và TUYỆT ĐỐI KHÔNG hồi sinh các vé đã CANCELLED hay vé PENDING chưa thanh toán!
    */
   async resetTestTrip(tripId: number, driverId: number) {
+    if (!this.isSimulatorToolsEnabled()) {
+      throw new ForbiddenException(
+        'Tính năng đặt lại chuyến test chỉ khả dụng ở môi trường kiểm thử/mô phỏng',
+      );
+    }
+
     const trip = await this.prisma.trip.findUnique({
       where: { id: tripId },
       include: {
@@ -1270,9 +1567,20 @@ export class TripsService {
       },
     });
 
-    // 2. Reset Bookings: Về CONFIRMED
+    // 2. Chỉ reset các vé đang tham gia chuyến về CONFIRMED — KHÔNG hồi sinh vé CANCELLED / PENDING!
     await this.prisma.booking.updateMany({
-      where: { tripId },
+      where: {
+        tripId,
+        status: {
+          in: [
+            BookingStatus.PICKED_UP,
+            BookingStatus.IN_TRANSIT,
+            BookingStatus.DROPPED_OFF,
+            BookingStatus.NO_SHOW,
+            BookingStatus.COMPLETED,
+          ],
+        },
+      },
       data: {
         status: BookingStatus.CONFIRMED,
       },
@@ -1292,7 +1600,19 @@ export class TripsService {
       },
     });
 
-    // 4. Reset Tracking Cache
+    // 4. Reset Tracking Cache, ETA RAM state & Delay state
+    this.latestDelayByTrip.delete(tripId);
+    if (this.realtimeEtaService) {
+      this.realtimeEtaService.clearTripState(tripId);
+      if (typeof this.realtimeEtaService.initTripBaselines === 'function') {
+        this.realtimeEtaService.initTripBaselines({
+          tripId,
+          originLat: trip.originLat,
+          originLng: trip.originLng,
+          routeStops: updatedTrip.routeStops || [],
+        });
+      }
+    }
     if (this.trackingService) {
       await this.trackingService.markTripStarted(
         tripId,
@@ -1338,6 +1658,180 @@ export class TripsService {
   }
 
   /**
+   * Artifact 4 & 5: Tài xế gửi cảnh báo trễ giờ thật tới toàn bộ hành khách trên chuyến
+   */
+  async reportTripDelay(
+    tripId: number,
+    driverId: number,
+    dto: ReportDelayDto,
+  ) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        bookings: {
+          where: {
+            status: {
+              in: [
+                BookingStatus.CONFIRMED,
+                BookingStatus.PICKED_UP,
+                BookingStatus.IN_TRANSIT,
+              ],
+            },
+          },
+        },
+      },
+    });
+
+    if (!trip) {
+      throw new NotFoundException('Chuyến đi không tồn tại');
+    }
+    if (trip.driverId !== driverId) {
+      throw new ForbiddenException('Bạn không phải chủ chuyến');
+    }
+    if (
+      trip.status === TripStatus.COMPLETED ||
+      trip.status === TripStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        'Không thể gửi báo trễ cho chuyến đi đã kết thúc hoặc đã huỷ',
+      );
+    }
+
+    const delayMinutes = Math.max(5, Math.min(180, Number(dto.delayMinutes || 15)));
+    const reason =
+      dto.reason?.trim() || 'Tình hình giao thông di chuyển chậm hơn dự kiến';
+    const reportedAt = new Date().toISOString();
+
+    this.latestDelayByTrip.set(tripId, {
+      delayMinutes,
+      reason,
+      reportedAt,
+    });
+
+    // Gửi In-App Notification thật tới tất cả hành khách đang tham gia chuyến
+    let notifiedCount = 0;
+    if (this.notificationsService) {
+      for (const booking of trip.bookings || []) {
+        try {
+          await this.notificationsService.create(
+            booking.passengerId,
+            NotificationType.SYSTEM,
+            `Thông báo trễ giờ (+${delayMinutes} phút)`,
+            `Tài xế chuyến #SR-${String(tripId).padStart(4, '0')} thông báo dự kiến trễ khoảng ${delayMinutes} phút (${reason}). Xin lỗi quý khách vì sự bất tiện này.`,
+            tripId,
+          );
+          notifiedCount++;
+        } catch (err: any) {
+          this.logger.warn(
+            `Failed to send delay notification to passenger ${booking.passengerId}: ${err?.message}`,
+          );
+        }
+      }
+    }
+
+    // Broadcast Socket.IO `trip:delayed` tới phòng chuyến
+    if (typeof this.trackingGateway?.broadcastTripDelay === 'function') {
+      this.trackingGateway.broadcastTripDelay(tripId, {
+        delayMinutes,
+        reason,
+        reportedAt,
+      });
+    }
+
+    return {
+      ok: true,
+      tripId,
+      delayMinutes,
+      reason,
+      reportedAt,
+      notifiedPassengersCount: notifiedCount,
+    };
+  }
+
+  /**
+   * Artifact 4: Tài xế gửi tín hiệu khẩn cấp SOS kèm toạ độ GPS về trung tâm điều hành
+   */
+  async reportTripSos(tripId: number, driverId: number, dto: ReportSosDto) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        driver: {
+          include: {
+            user: {
+              select: {
+                id: true,
+                fullname: true,
+                account: { select: { phone: true } },
+              },
+            },
+          },
+        },
+        vehicle: {
+          select: { brand: true, model: true, licensePlate: true },
+        },
+      },
+    });
+
+    if (!trip) {
+      throw new NotFoundException('Chuyến đi không tồn tại');
+    }
+    if (trip.driverId !== driverId) {
+      throw new ForbiddenException('Bạn không phải chủ chuyến');
+    }
+
+    const latestLoc = this.trackingService
+      ? await this.trackingService.getLatestLocation(tripId)
+      : null;
+
+    const lat = dto.lat ?? latestLoc?.lat ?? trip.originLat;
+    const lng = dto.lng ?? latestLoc?.lng ?? trip.originLng;
+    const note = dto.note?.trim() || 'Tài xế kích hoạt tín hiệu khẩn cấp SOS';
+    const reportedAt = new Date().toISOString();
+    const incidentRef = `SOS-${tripId}-${Date.now().toString().slice(-6)}`;
+
+    this.logger.error(
+      `[SOS ALERT] ${incidentRef} | tripId=${tripId} | driver=${trip.driver?.user?.fullname ?? driverId} (${trip.driver?.user?.account?.phone ?? 'N/A'}) | plate=${trip.vehicle?.licensePlate ?? 'N/A'} | coords=(${lat}, ${lng}) | note=${note}`,
+    );
+
+    // Gửi cảnh báo khẩn cấp vào hộp thư của toàn bộ Admin trong hệ thống
+    let notifiedAdminsCount = 0;
+    if (this.notificationsService && this.prisma.userAccount?.findMany) {
+      try {
+        const admins = await this.prisma.userAccount.findMany({
+          where: { role: Role.ADMIN },
+          select: { userId: true },
+        });
+        for (const admin of admins) {
+          await this.notificationsService.create(
+            admin.userId,
+            NotificationType.SYSTEM,
+            `🚨 CẢNH BÁO SOS #${incidentRef}`,
+            `Tài xế ${trip.driver?.user?.fullname ?? `#${driverId}`} (${trip.vehicle?.licensePlate ?? 'N/A'}) trên chuyến #${tripId} gửi SOS tại (${lat.toFixed(5)}, ${lng.toFixed(5)}): ${note}`,
+            tripId,
+          );
+          notifiedAdminsCount++;
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `[SOS] Failed to notify admins for ${incidentRef}: ${err?.message}`,
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      incidentRef,
+      tripId,
+      lat,
+      lng,
+      note,
+      reportedAt,
+      notifiedAdminsCount,
+      hotline: '19006868',
+    };
+  }
+
+  /**
    * Sprint 6 — Section D.4: Tải trạng thái tracking tức thì (`GET /api/v1/trips/:id/tracking-overview`)
    * Phân quyền & Bảo mật Riêng tư Tuyệt đối (Sanitization by Role):
    * - DRIVER / ADMIN: Trả về toàn bộ `routeStops` của chuyến để tài xế quan sát lộ trình tổng thể.
@@ -1351,6 +1845,8 @@ export class TripsService {
       role: string;
       driverId?: number | null;
       bookingId?: number;
+      liveLat?: number;
+      liveLng?: number;
     },
   ) {
     const trip = await this.prisma.trip.findUnique({
@@ -1400,13 +1896,57 @@ export class TripsService {
       ? await this.trackingService.getLatestLocation(tripId)
       : null;
 
-    const currentLocation = latestLoc || {
-      lat: trip.originLat,
-      lng: trip.originLng,
-      speed: 0,
-      heading: 0,
-      updatedAt: (trip.startedAt || trip.updatedAt || new Date()).toISOString(),
-    };
+    // Fallback về trạm COMPLETED gần nhất (hoặc originLat/Lng) thay vì luôn quay về origin khi chuyến đã đi qua nhiều trạm
+    const completedStops = (trip.routeStops || []).filter(
+      (s) => s.status === StopStatus.COMPLETED,
+    );
+    const lastDoneStop =
+      completedStops.length > 0
+        ? completedStops[completedStops.length - 1]
+        : null;
+    const fallbackLat = lastDoneStop?.latitude ?? trip.originLat;
+    const fallbackLng = lastDoneStop?.longitude ?? trip.originLng;
+
+    // Nếu Driver gửi kèm toạ độ liveLat/liveLng hợp lệ (nằm trong bán kính hợp lý <= 150km so với trạm), ưu tiên vẽ chặng từ vị trí xe hiện tại
+    const hasValidLiveCallerCoords =
+      caller.liveLat != null &&
+      caller.liveLng != null &&
+      Math.abs(caller.liveLat) > 0.1 &&
+      this.haversineDistance(
+        caller.liveLat,
+        caller.liveLng,
+        fallbackLat,
+        fallbackLng,
+      ) <= 150;
+
+    // Bảo vệ chống toạ độ cache hỏng nằm quá xa tuyến (> 150km)
+    const hasValidCachedLoc =
+      latestLoc &&
+      Math.abs(latestLoc.lat) > 0.1 &&
+      this.haversineDistance(
+        latestLoc.lat,
+        latestLoc.lng,
+        fallbackLat,
+        fallbackLng,
+      ) <= 150;
+
+    const currentLocation = hasValidLiveCallerCoords
+      ? {
+          lat: caller.liveLat!,
+          lng: caller.liveLng!,
+          speed: latestLoc?.speed ?? 0,
+          heading: latestLoc?.heading ?? 0,
+          updatedAt: new Date().toISOString(),
+        }
+      : hasValidCachedLoc
+      ? latestLoc!
+      : {
+          lat: fallbackLat,
+          lng: fallbackLng,
+          speed: 0,
+          heading: 0,
+          updatedAt: (trip.startedAt || trip.updatedAt || new Date()).toISOString(),
+        };
 
     const nextLeg = await this.buildNextLegFromOriginOrGps(
       currentLocation.lat,
@@ -1447,21 +1987,20 @@ export class TripsService {
       };
     }
 
-    // ── Role PASSENGER: Bảo mật Dữ liệu Riêng tư Tuyệt đối (Sanitized) ──
+    // ── Role PASSENGER: Bảo mật Dữ liệu Riêng tư Tuyệt đối (Sanitized) & Theo dõi 2 Giai đoạn ──
     const myBooking =
       (caller.bookingId
         ? (trip.bookings || []).find(
             (b) =>
-              b.id === caller.bookingId &&
-              b.passengerId === caller.userId &&
-              b.status !== BookingStatus.CANCELLED,
+              b.id === caller.bookingId && b.passengerId === caller.userId,
           )
         : undefined) ??
       (trip.bookings || []).find(
         (b) =>
           b.passengerId === caller.userId &&
           b.status !== BookingStatus.CANCELLED,
-      );
+      ) ??
+      (trip.bookings || []).find((b) => b.passengerId === caller.userId);
 
     if (!myBooking) {
       throw new ForbiddenException(
@@ -1476,7 +2015,105 @@ export class TripsService {
       (s) => s.bookingId === myBooking.id && s.stopType === StopType.DROPOFF,
     );
 
-    // Tính toán ETA & Progress % cá nhân hoá hướng tới điểm đón của hành khách (= 100%)
+    const isRestrictedBooking =
+      myBooking.status === BookingStatus.PENDING ||
+      myBooking.status === BookingStatus.NO_SHOW ||
+      myBooking.status === BookingStatus.CANCELLED;
+
+    // Không rò rỉ toạ độ GPS hoặc polyline cho vé chưa thanh toán (PENDING), NO_SHOW hoặc CANCELLED
+    if (isRestrictedBooking) {
+      const restrictedMessage =
+        myBooking.status === BookingStatus.PENDING
+          ? 'Vé đang chờ hoàn tất thanh toán (giữ chỗ 10 phút)'
+          : myBooking.status === BookingStatus.NO_SHOW
+          ? 'Bạn đã vắng mặt tại điểm đón (No-Show)'
+          : 'Vé đặt chỗ này đã bị huỷ';
+
+      return {
+        tripId: trip.id,
+        status: trip.status,
+        isFrozen: trip.isFrozen,
+        startedAt: trip.startedAt?.toISOString() ?? null,
+        targetArrivalTime:
+          trip.targetArrivalTime?.toISOString() ??
+          trip.estimatedArrival?.toISOString() ??
+          null,
+        delayNotice: null,
+        driver: {
+          name: trip.driver?.user?.fullname ?? 'Tài xế SmartRide',
+          phone:
+            myBooking.status === BookingStatus.NO_SHOW
+              ? (trip.driver?.user?.account?.phone ?? null)
+              : null,
+          avatarUrl: trip.driver?.user?.avatarUrl ?? null,
+          vehicle: trip.vehicle
+            ? {
+                brand: trip.vehicle.brand,
+                model: trip.vehicle.model,
+                color: trip.vehicle.color,
+                licensePlate: trip.vehicle.licensePlate,
+              }
+            : null,
+        },
+        currentLocation: null,
+        currentLeg: null,
+        myBooking: {
+          bookingId: myBooking.id,
+          status: myBooking.status,
+          pickupMode: myBooking.pickupMode,
+          dropoffMode: myBooking.dropoffMode,
+          promisedPickupTime:
+            myBooking.promisedPickupTime?.toISOString() ?? null,
+          pickupWindowStart: myBooking.pickupWindowStart?.toISOString() ?? null,
+          pickupWindowEnd: myBooking.pickupWindowEnd?.toISOString() ?? null,
+          etaMin: 0,
+          distanceM: 0,
+          progressPercent: 0,
+          isNextStop: false,
+          targetStopType: 'PICKUP' as const,
+          journeyStatus: 'NOT_STARTED' as const,
+          statusMessage: restrictedMessage,
+          pickupStop: myPickupStop
+            ? {
+                id: myPickupStop.id,
+                stopOrder: myPickupStop.stopOrder,
+                status: myPickupStop.status,
+                address: myPickupStop.address ?? myBooking.pickupAddress,
+                lat: myPickupStop.latitude,
+                lng: myPickupStop.longitude,
+              }
+            : {
+                id: 0,
+                stopOrder: 1,
+                status: StopStatus.PENDING,
+                address: myBooking.pickupAddress,
+                lat: myBooking.pickupLat,
+                lng: myBooking.pickupLng,
+              },
+          dropoffStop: myDropoffStop
+            ? {
+                id: myDropoffStop.id,
+                stopOrder: myDropoffStop.stopOrder,
+                status: myDropoffStop.status,
+                address: myDropoffStop.address ?? myBooking.dropoffAddress,
+                lat: myDropoffStop.latitude,
+                lng: myDropoffStop.longitude,
+              }
+            : {
+                id: 0,
+                stopOrder: 2,
+                status: StopStatus.PENDING,
+                address: myBooking.dropoffAddress,
+                lat: myBooking.dropoffLat,
+                lng: myBooking.dropoffLng,
+              },
+        },
+      };
+    }
+
+    // ── Tính toán ETA & Progress % 2 giai đoạn liền mạch (Artifact 5 ĐÃ CHỐT) ──
+    // Giai đoạn 1 (Chưa lên xe): Điểm đón = 100%
+    // Giai đoạn 2 (Đã lên xe PICKED_UP / IN_TRANSIT): Điểm trả = 100%
     const activeStops = (trip.routeStops || []).filter(
       (s) =>
         s.stopType !== StopType.ORIGIN &&
@@ -1484,10 +2121,21 @@ export class TripsService {
         s.status !== StopStatus.SKIPPED,
     );
 
+    const isCompletedForMe =
+      trip.status === TripStatus.COMPLETED ||
+      myBooking.status === BookingStatus.COMPLETED ||
+      myBooking.status === BookingStatus.DROPPED_OFF ||
+      myDropoffStop?.status === StopStatus.COMPLETED;
+
     const isAlreadyPickedUp =
-      myBooking.status === BookingStatus.PICKED_UP ||
-      myBooking.status === BookingStatus.IN_TRANSIT ||
-      myPickupStop?.status === StopStatus.COMPLETED;
+      !isCompletedForMe &&
+      (myBooking.status === BookingStatus.PICKED_UP ||
+        myBooking.status === BookingStatus.IN_TRANSIT ||
+        myPickupStop?.status === StopStatus.COMPLETED);
+
+    const targetStopType: 'PICKUP' | 'DROPOFF' =
+      isAlreadyPickedUp || isCompletedForMe ? 'DROPOFF' : 'PICKUP';
+    const activeTargetStop = isAlreadyPickedUp ? myDropoffStop : myPickupStop;
 
     let etaMin = 0;
     let distanceM = 0;
@@ -1500,44 +2148,37 @@ export class TripsService {
       | 'ARRIVED'
       | 'IN_TRANSIT'
       | 'COMPLETED' =
-      trip.status === TripStatus.IN_PROGRESS ? 'EN_ROUTE' : 'NOT_STARTED';
+      trip.status === TripStatus.IN_PROGRESS
+        ? isAlreadyPickedUp
+          ? 'IN_TRANSIT'
+          : 'EN_ROUTE'
+        : 'NOT_STARTED';
     let statusMessage = 'Chuyến xe chưa khởi hành';
 
-    if (
-      trip.status === TripStatus.COMPLETED ||
-      myBooking.status === BookingStatus.COMPLETED ||
-      myBooking.status === BookingStatus.DROPPED_OFF
-    ) {
+    if (isCompletedForMe) {
       journeyStatus = 'COMPLETED';
       progressPercent = 100;
       etaMin = 0;
       distanceM = 0;
+      isNextStopForMe = false;
       statusMessage = 'Chuyến đi đã hoàn thành an toàn';
-    } else if (isAlreadyPickedUp) {
-      // Hành khách đã lên xe: điểm đón đã đạt 100%, không cần hiển thị tiến trình sau đó
-      journeyStatus = 'IN_TRANSIT';
-      progressPercent = 100;
-      etaMin = 0;
-      distanceM = 0;
-      isNextStopForMe = true;
-      statusMessage = 'Đã đón bạn lên xe';
-    } else if (trip.status === TripStatus.IN_PROGRESS && myPickupStop) {
-      const directDistToPickupM = Math.round(
+    } else if (trip.status === TripStatus.IN_PROGRESS && activeTargetStop) {
+      const directDistToTargetM = Math.round(
         this.haversineDistance(
           currentLocation.lat,
           currentLocation.lng,
-          myPickupStop.latitude,
-          myPickupStop.longitude,
+          activeTargetStop.latitude,
+          activeTargetStop.longitude,
         ) * 1000,
       );
-      distanceM = directDistToPickupM;
+      distanceM = Math.round(directDistToTargetM * 1.25);
 
       if (
         typeof this.realtimeEtaService?.computeSafeEta === 'function' &&
         activeStops.length > 0
       ) {
         const nextStop = activeStops[0];
-        isNextStopForMe = nextStop.id === myPickupStop.id;
+        isNextStopForMe = nextStop.id === activeTargetStop.id;
         const distToNextHaversineM = Math.round(
           this.haversineDistance(
             currentLocation.lat,
@@ -1552,7 +2193,9 @@ export class TripsService {
         const effectiveNextDistM =
           nextLegMatches && nextLeg.distanceM > 0
             ? nextLeg.distanceM
-            : distToNextHaversineM;
+            : distToNextHaversineM <= RealtimeEtaService.GEOFENCE_ENTER_M
+            ? distToNextHaversineM
+            : Math.round(distToNextHaversineM * 1.25);
         const effectiveNextDurSec =
           nextLegMatches && nextLeg.durationSec > 0
             ? nextLeg.durationSec
@@ -1588,57 +2231,111 @@ export class TripsService {
             })),
           });
 
-        const myCum = cumulative.get(myPickupStop.id);
+        const myCum = cumulative.get(activeTargetStop.id);
         if (myCum) {
           etaMin = myCum.etaMin;
           distanceM = myCum.distanceM;
           isNextStopForMe = myCum.isNextStop;
         }
 
-        const originToPickupRoadEstM = Math.round(
-          this.haversineDistance(
-            trip.originLat,
-            trip.originLng,
-            myPickupStop.latitude,
-            myPickupStop.longitude,
-          ) *
-            1000 *
-            1.25,
-        );
-        const totalOriginToStopM =
+        // Tính mẫu số khoảng cách cố định dọc lộ trình (ORIGIN->pickup hoặc pickup->dropoff)
+        const plannedBaselineM =
+          typeof this.realtimeEtaService.computePlannedChainDistanceM ===
+          'function'
+            ? this.realtimeEtaService.computePlannedChainDistanceM({
+                allStops: trip.routeStops || [],
+                targetStopId: activeTargetStop.id,
+                targetStopType,
+                bookingId: myBooking.id,
+                originLat: trip.originLat,
+                originLng: trip.originLng,
+              })
+            : Math.round(
+                this.haversineDistance(
+                  isAlreadyPickedUp && myPickupStop
+                    ? myPickupStop.latitude
+                    : trip.originLat,
+                  isAlreadyPickedUp && myPickupStop
+                    ? myPickupStop.longitude
+                    : trip.originLng,
+                  activeTargetStop.latitude,
+                  activeTargetStop.longitude,
+                ) *
+                  1000 *
+                  1.25,
+              );
+
+        const totalSegmentBaselineM =
           typeof this.realtimeEtaService.getOrInitPassengerInitialDistanceM ===
           'function'
             ? this.realtimeEtaService.getOrInitPassengerInitialDistanceM(
                 trip.id,
                 myBooking.id,
-                myPickupStop.id,
+                activeTargetStop.id,
                 distanceM,
-                originToPickupRoadEstM,
+                plannedBaselineM,
               )
-            : Math.max(distanceM, originToPickupRoadEstM, 100);
+            : Math.max(distanceM, plannedBaselineM, 100);
 
         progressPercent = this.realtimeEtaService.computeSafeProgressPercent(
           distanceM,
-          totalOriginToStopM,
-          myPickupStop.status,
+          totalSegmentBaselineM,
+          activeTargetStop.status,
+        );
+      } else {
+        // Fallback an toàn khi RealtimeEtaService chưa được inject
+        const fallbackBaselineM = Math.max(
+          distanceM,
+          Math.round(
+            this.haversineDistance(
+              isAlreadyPickedUp && myPickupStop
+                ? myPickupStop.latitude
+                : trip.originLat,
+              isAlreadyPickedUp && myPickupStop
+                ? myPickupStop.longitude
+                : trip.originLng,
+              activeTargetStop.latitude,
+              activeTargetStop.longitude,
+            ) *
+              1000 *
+              1.25,
+          ),
+          100,
+        );
+        etaMin = Math.max(1, Math.round(distanceM / 600));
+        progressPercent = Math.max(
+          5,
+          Math.min(95, Math.round((1 - distanceM / fallbackBaselineM) * 100)),
         );
       }
 
-      if (myPickupStop.status === StopStatus.ARRIVED) {
+      if (activeTargetStop.status === StopStatus.ARRIVED) {
         journeyStatus = 'ARRIVED';
         progressPercent = 100;
         etaMin = 0;
         distanceM = 0;
-        statusMessage = 'Tài xế đã đến điểm đón';
+        statusMessage = isAlreadyPickedUp
+          ? 'Bạn đã đến điểm trả an toàn!'
+          : 'Tài xế đã đến điểm đón';
       } else if (
-        myPickupStop.status === StopStatus.APPROACHING ||
+        activeTargetStop.status === StopStatus.APPROACHING ||
         (isNextStopForMe && (etaMin <= 5 || distanceM <= 200))
       ) {
         journeyStatus = 'APPROACHING';
-        statusMessage =
-          distanceM <= 200
-            ? 'Xe sắp đến (< 200m) — Vui lòng ra điểm đón'
-            : `Xe sắp đến điểm đón (còn ~${Math.max(1, etaMin)} phút)`;
+        if (isAlreadyPickedUp) {
+          statusMessage =
+            distanceM <= 200
+              ? 'Sắp đến điểm trả (< 200m) — Vui lòng chuẩn bị hành lý!'
+              : `Sắp đến điểm trả (còn ~${Math.max(1, etaMin)} phút) — Vui lòng chuẩn bị hành lý!`;
+        } else {
+          statusMessage =
+            distanceM <= 200
+              ? 'Xe sắp đến (< 200m) — Vui lòng ra điểm đón'
+              : `Xe sắp đến điểm đón (còn ~${Math.max(1, etaMin)} phút)`;
+        }
+      } else if (isAlreadyPickedUp) {
+        journeyStatus = 'IN_TRANSIT';
+        statusMessage = `Đang trên xe về điểm trả • Còn ~${Math.max(1, etaMin)} phút`;
       } else {
         journeyStatus = 'EN_ROUTE';
         statusMessage = isNextStopForMe
@@ -1646,6 +2343,18 @@ export class TripsService {
           : `Đang đón khách trạm trước • Dự kiến đón bạn sau ~${Math.max(1, etaMin)} phút`;
       }
     }
+
+    // ── Artifact 5 Privacy Fix: CHỈ trả `currentLeg` khi điểm đích của chặng chính là trạm của khách này!
+    // Tuyệt đối không rò rỉ polyline trỏ vào địa chỉ nhà của hành khách khác. ──
+    const safeCurrentLeg =
+      nextLeg && activeTargetStop && nextLeg.targetStopId === activeTargetStop.id
+        ? {
+            targetStopId: nextLeg.targetStopId,
+            distanceM: nextLeg.distanceM,
+            durationSec: nextLeg.durationSec,
+            polyline: nextLeg.polyline,
+          }
+        : null;
 
     // TUYỆT ĐỐI KHÔNG chứa mảng `routeStops` của các hành khách khác trong phản hồi cho PASSENGER
     return {
@@ -1657,9 +2366,10 @@ export class TripsService {
         trip.targetArrivalTime?.toISOString() ??
         trip.estimatedArrival?.toISOString() ??
         null,
+      delayNotice: this.latestDelayByTrip.get(trip.id) ?? null,
       driver: {
         name: trip.driver?.user?.fullname ?? 'Tài xế SmartRide',
-        phone: trip.driver?.user?.account?.phone ?? '0905111222',
+        phone: trip.driver?.user?.account?.phone ?? null,
         avatarUrl: trip.driver?.user?.avatarUrl ?? null,
         vehicle: trip.vehicle
           ? {
@@ -1671,17 +2381,12 @@ export class TripsService {
           : null,
       },
       currentLocation,
-      currentLeg: nextLeg
-        ? {
-            targetStopId: nextLeg.targetStopId,
-            distanceM: nextLeg.distanceM,
-            durationSec: nextLeg.durationSec,
-            polyline: nextLeg.polyline,
-          }
-        : null,
+      currentLeg: safeCurrentLeg,
       myBooking: {
         bookingId: myBooking.id,
         status: myBooking.status,
+        pickupMode: myBooking.pickupMode,
+        dropoffMode: myBooking.dropoffMode,
         promisedPickupTime: myBooking.promisedPickupTime?.toISOString() ?? null,
         pickupWindowStart: myBooking.pickupWindowStart?.toISOString() ?? null,
         pickupWindowEnd: myBooking.pickupWindowEnd?.toISOString() ?? null,
@@ -1689,6 +2394,7 @@ export class TripsService {
         distanceM,
         progressPercent,
         isNextStop: isNextStopForMe,
+        targetStopType,
         journeyStatus,
         statusMessage,
         pickupStop: myPickupStop
@@ -2276,8 +2982,10 @@ export class TripsService {
         if (rawPoly) {
           polyline = rawPoly;
         }
-      } catch {
-        // Fallback sang polyline thẳng và cự ly Haversine đã tính ở trên
+      } catch (err: any) {
+        this.logger.warn(
+          `[TripsService] VietMap Route failed for leg (${fromLat.toFixed(4)},${fromLng.toFixed(4)}) -> Stop #${targetStop.id}: ${err?.message}`,
+        );
       }
     } else if (isZeroOrNearDistance) {
       durationSec = 0;

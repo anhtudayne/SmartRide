@@ -10,6 +10,8 @@ import Constants from 'expo-constants';
 /** Khi true: onboarding luôn hiển thị, login không ghi nhớ */
 export const IS_DEV_MODE = process.env.EXPO_PUBLIC_DEV_MODE === 'true';
 
+const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
 // Tự động phát hiện IP của máy tính chạy Metro để máy thật/simulator kết nối đúng
 function resolveApiBaseUrl(): string {
   const metroHost = Constants.expoConfig?.hostUri?.split(':')[0];
@@ -17,13 +19,14 @@ function resolveApiBaseUrl(): string {
 
   if (__DEV__ && metroHost) {
     if (envUrl) {
-      // Nếu envUrl có IP LAN cũ khác với IP hiện tại của Metro, tự động sửa sang IP mới của Metro
+      // Nếu envUrl có IP LAN cũ (bất kỳ dải IPv4 nào: 192.168.x.x, 10.x.x.x, 172.x.x.x, 21.x.x.x...)
+      // khác với IP hiện tại của Metro, tự động sửa sang IP mới của Metro
       try {
         const parsed = new URL(envUrl);
         if (
           parsed.hostname === 'localhost' ||
           parsed.hostname === '127.0.0.1' ||
-          (parsed.hostname.startsWith('192.168.') && parsed.hostname !== metroHost)
+          (IPV4_REGEX.test(parsed.hostname) && parsed.hostname !== metroHost)
         ) {
           return `${parsed.protocol}//${metroHost}:${parsed.port || '3000'}${parsed.pathname}`;
         }
@@ -49,7 +52,7 @@ function resolveWsUrl(): string {
         if (
           parsed.hostname === 'localhost' ||
           parsed.hostname === '127.0.0.1' ||
-          (parsed.hostname.startsWith('192.168.') && parsed.hostname !== metroHost)
+          (IPV4_REGEX.test(parsed.hostname) && parsed.hostname !== metroHost)
         ) {
           return `${parsed.protocol}//${metroHost}:${parsed.port || '3000'}`;
         }

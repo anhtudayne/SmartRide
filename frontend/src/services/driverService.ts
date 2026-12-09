@@ -162,6 +162,8 @@ export interface TripPassenger {
   pickupWindowStart?: string;
   pickupWindowEnd?: string;
   status: 'CONFIRMED' | 'PENDING' | 'CANCELLED';
+  pickupMode?: 'DOOR_TO_DOOR' | 'EN_ROUTE';
+  dropoffMode?: 'DOOR_TO_DOOR' | 'EN_ROUTE';
   avatar?: string;
 }
 
@@ -481,7 +483,9 @@ function mapRawTripToDriverTrip(t: any): DriverTrip {
         promisedPickupTime: b.promisedPickupTime || undefined,
         pickupWindowStart: b.pickupWindowStart || undefined,
         pickupWindowEnd: b.pickupWindowEnd || undefined,
-        status: 'CONFIRMED',
+        status: b.status === 'PENDING' ? 'PENDING' : 'CONFIRMED',
+        pickupMode: b.pickupMode === 'EN_ROUTE' ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
+        dropoffMode: b.dropoffMode === 'EN_ROUTE' ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
         avatar: b.passenger?.avatarUrl || undefined,
       };
     });
@@ -590,7 +594,7 @@ function mapRawTripToDriverTrip(t: any): DriverTrip {
         id: `pickup-${p.id}`,
         stopOrder: orderCounter++,
         stopType: 'PICKUP',
-        phase: 'PICKUP_ZONE',
+        phase: rawB?.pickupMode === 'EN_ROUTE' ? 'ROUTE' : 'PICKUP_ZONE',
         latitude: Number(rawB?.pickupLat || t.originLat || 0),
         longitude: Number(rawB?.pickupLng || t.originLng || 0),
         address: p.pickupLocation,
@@ -610,7 +614,7 @@ function mapRawTripToDriverTrip(t: any): DriverTrip {
         id: `dropoff-${p.id}`,
         stopOrder: orderCounter++,
         stopType: 'DROPOFF',
-        phase: 'DROPOFF_ZONE',
+        phase: rawB?.dropoffMode === 'EN_ROUTE' ? 'ROUTE' : 'DROPOFF_ZONE',
         latitude: Number(rawB?.dropoffLat || t.destinationLat || 0),
         longitude: Number(rawB?.dropoffLng || t.destinationLng || 0),
         address: p.dropoffLocation || t.destinationAddress,
@@ -771,12 +775,17 @@ export async function startDriverTrip(
 ): Promise<StartTripResponse> {
   const payload = {
     ...params,
-    bypassChecks: params?.bypassChecks ?? true,
+    bypassChecks: Boolean(params?.bypassChecks),
   };
   try {
     const res = await api.patch(`/v1/trips/${tripId}/start`, payload);
     return res.data?.data ?? res.data;
-  } catch {
+  } catch (err: any) {
+    // Không retry alias nếu lỗi nghiệp vụ 4xx rõ ràng (quá sớm/quá trễ/xa >5km)
+    const status = err?.response?.status;
+    if (status && status >= 400 && status < 500 && status !== 404) {
+      throw err;
+    }
     const res = await api.post(`/trips/${tripId}/start`, payload);
     return res.data?.data ?? res.data;
   }
@@ -833,6 +842,10 @@ export interface CompleteTripResponse {
   completedAt: string;
   completedBookingsCount: number;
   noShowBookingsCount: number;
+  grossEarnings?: number;
+  platformFeeRate?: number;
+  platformFee?: number;
+  netEarnings?: number;
   totalEarnings: number;
 }
 
@@ -842,7 +855,11 @@ export async function completeDriverTrip(
   try {
     const res = await api.patch(`/v1/trips/${tripId}/complete`);
     return res.data?.data ?? res.data;
-  } catch {
+  } catch (err: any) {
+    const status = err?.response?.status;
+    if (status && status >= 400 && status < 500 && status !== 404) {
+      throw err;
+    }
     const res = await api.post(`/trips/${tripId}/complete`);
     return res.data?.data ?? res.data;
   }
@@ -852,6 +869,35 @@ export async function resetDriverTripTest(
   tripId: string | number,
 ): Promise<{ message: string; trip: any; nextLeg?: NextLegDescriptor | null }> {
   const res = await api.post(`/v1/trips/${tripId}/reset-test`);
+  return res.data?.data ?? res.data;
+}
+
+export async function reportDriverTripDelay(
+  tripId: string | number,
+  payload: { delayMinutes: number; reason?: string },
+): Promise<{
+  ok: boolean;
+  tripId: number;
+  delayMinutes: number;
+  reason: string;
+  reportedAt: string;
+  notifiedPassengersCount: number;
+}> {
+  const res = await api.post(`/v1/trips/${tripId}/report-delay`, payload);
+  return res.data?.data ?? res.data;
+}
+
+export async function reportDriverTripSos(
+  tripId: string | number,
+  payload: { lat?: number; lng?: number; note?: string },
+): Promise<{
+  ok: boolean;
+  incidentRef: string;
+  tripId: number;
+  hotline: string;
+  notifiedAdminsCount: number;
+}> {
+  const res = await api.post(`/v1/trips/${tripId}/sos`, payload);
   return res.data?.data ?? res.data;
 }
 
@@ -890,8 +936,22 @@ export interface DriverTrackingOverviewResponse {
 
 export async function getDriverTrackingOverview(
   tripId: string | number,
+  coords?: { lat?: number; lng?: number },
 ): Promise<DriverTrackingOverviewResponse> {
-  const res = await api.get(`/v1/trips/${tripId}/tracking-overview`);
+  const params: Record<string, string | number> = {};
+  if (
+    coords?.lat !== undefined &&
+    coords?.lng !== undefined &&
+    Number.isFinite(coords.lat) &&
+    Number.isFinite(coords.lng) &&
+    Math.abs(coords.lat) > 0.1
+  ) {
+    params.lat = coords.lat;
+    params.lng = coords.lng;
+  }
+  const res = await api.get(`/v1/trips/${tripId}/tracking-overview`, {
+    params: Object.keys(params).length > 0 ? params : undefined,
+  });
   return res.data?.data ?? res.data;
 }
 
@@ -956,9 +1016,16 @@ export async function getDriverWallet(): Promise<WalletInfo> {
   const transactions: WalletTransaction[] = rawTxs.map((tx: any) => {
     const amount = Number(tx.amount || 0);
     const desc: string = tx.description || '';
+    const rawType = String(tx.type || '').toUpperCase();
     let txType: TransactionType = 'EARNING';
 
-    if (amount < 0) {
+    if (rawType === 'PLATFORM_FEE') {
+      txType = 'FEE';
+    } else if (rawType === 'WITHDRAWAL') {
+      txType = 'WITHDRAW';
+    } else if (rawType === 'TRIP_PAYOUT' || rawType === 'TOP_UP') {
+      txType = desc.toLowerCase().includes('thưởng') ? 'BONUS' : 'EARNING';
+    } else if (amount < 0) {
       if (
         desc.toLowerCase().includes('rút') ||
         (tx.transactionRef || '').startsWith('WD')
