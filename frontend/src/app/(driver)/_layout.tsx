@@ -25,6 +25,7 @@ export default function DriverLayout() {
       <Tabs.Screen name="profile" />
       <Tabs.Screen name="notifications" options={{ href: null }} />
       <Tabs.Screen name="active-trip" options={{ href: null }} />
+      <Tabs.Screen name="active-trip-simulator" options={{ href: null }} />
       <Tabs.Screen name="trip-detail" options={{ href: null }} />
     </Tabs>
   );

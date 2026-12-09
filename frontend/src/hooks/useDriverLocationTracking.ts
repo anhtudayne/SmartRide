@@ -106,9 +106,11 @@ interface UseDriverLocationTrackingParams {
   /**
    * Artifact 4: Tách biệt tuyệt đối Chế độ Tài xế Chạy Thực Tế ('REAL') và Chế độ Kiểm Thử ('SIMULATOR').
    * - 'REAL' (mặc định): 100% GPS thật qua expo-location; mọi hàm nhảy/mô phỏng bị vô hiệu hoá hoàn toàn.
-   * - 'SIMULATOR': 100% mô phỏng dọc polyline VietMap; không chạy GPS phần cứng; gắn cờ `isSimulated: true`.
+   * - 'SIMULATOR': 100% mô phỏng dọc polyline VietMap từng chặng; không chạy GPS phần cứng; gắn cờ `isSimulated: true`.
    */
   executionMode?: DriverExecutionMode;
+  /** Callback bắn 1 lần khi xe SIMULATOR vừa chạy tới điểm cuối của chặng hiện tại */
+  onReachedLegEnd?: () => void;
 }
 
 export function useDriverLocationTracking({
@@ -118,6 +120,7 @@ export function useDriverLocationTracking({
   activeLegCoordinates,
   enabled = true,
   executionMode = 'REAL',
+  onReachedLegEnd,
 }: UseDriverLocationTrackingParams) {
   const isSimulatorMode = executionMode === 'SIMULATOR';
 
@@ -141,6 +144,7 @@ export function useDriverLocationTracking({
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simSpeed, setSimSpeed] = useState<SimSpeedMultiplier>(1);
   const [simStepIndex, setSimStepIndex] = useState<number>(0);
+  const [hasReachedLegEnd, setHasReachedLegEnd] = useState<boolean>(false);
 
   const prevPointRef = useRef<{ latitude: number; longitude: number }>({
     latitude: hasValidCoords(initialLat, initialLng) ? initialLat : 0,
@@ -151,13 +155,21 @@ export function useDriverLocationTracking({
   const simPointsRef = useRef<Array<{ latitude: number; longitude: number }>>([]);
   const isSimulatingRef = useRef<boolean>(false);
   isSimulatingRef.current = isSimulating;
+  const onReachedLegEndRef = useRef(onReachedLegEnd);
+  onReachedLegEndRef.current = onReachedLegEnd;
+  const legArrivalFiredRef = useRef<boolean>(false);
 
-  // Khi chuyển về REAL mode, luôn dừng vòng lặp mô phỏng
+  // Khi chuyển về REAL mode hoặc rời màn hình (`enabled === false`), luôn dừng ngay vòng lặp mô phỏng
   useEffect(() => {
-    if (!isSimulatorMode) {
+    if (!isSimulatorMode || !enabled) {
       setIsSimulating(false);
     }
-  }, [isSimulatorMode]);
+  }, [isSimulatorMode, enabled]);
+
+  // Reset mốc real GPS fix mỗi khi đổi sang tripId khác
+  useEffect(() => {
+    hasRealGpsFixRef.current = false;
+  }, [tripId]);
 
   // Đồng bộ toạ độ khởi tạo khi dữ liệu chuyến tải xong (khắc phục lỗi đứng im ở toạ độ mặc định Quảng Ngãi!)
   useEffect(() => {
@@ -254,10 +266,13 @@ export function useDriverLocationTracking({
     const dense = densifyPolyline(activeLegCoordinates, 28);
     simPointsRef.current = dense;
     setSimStepIndex(0);
+    setHasReachedLegEnd(false);
+    legArrivalFiredRef.current = false;
 
-    // Ở SIMULATOR mode: LUÔN đặt xe về đầu chặng mới kèm góc xoay hướng đi thực tế (kể cả khi đang tạm dừng)
-    // để không bao giờ còn đường thẳng nối từ điểm cũ/tỉnh khác tới chặng hiện tại!
+    // Ở SIMULATOR mode: Mỗi khi vẽ sang chặng mới -> TỰ ĐỘNG DỪNG XE ở đúng điểm đầu chặng (vd. ORIGIN hoặc trạm vừa đón xong)
+    // hướng mũi xe dọc theo chặng mới, và CHỜ người test bấm nút Simulator để đẩy xe chạy tiếp chặng này!
     if (isSimulatorMode && dense.length > 0) {
+      setIsSimulating(false);
       const first = dense[0];
       const second = dense[1] || first;
       const initialHeading =
@@ -270,20 +285,16 @@ export function useDriverLocationTracking({
             )
           : 0;
 
-      if (isSimulatingRef.current) {
-        publishLocationPoint(first.latitude, first.longitude, 38, initialHeading);
-      } else {
-        prevPointRef.current = { latitude: first.latitude, longitude: first.longitude };
-        setDriverLocation({
-          latitude: first.latitude,
-          longitude: first.longitude,
-          speed: 0,
-          heading: Math.round(initialHeading),
-          timestamp: new Date().toISOString(),
-        });
-      }
+      prevPointRef.current = { latitude: first.latitude, longitude: first.longitude };
+      setDriverLocation({
+        latitude: first.latitude,
+        longitude: first.longitude,
+        speed: 0,
+        heading: Math.round(initialHeading),
+        timestamp: new Date().toISOString(),
+      });
     }
-  }, [activeLegCoordinates, isSimulatorMode, publishLocationPoint]);
+  }, [activeLegCoordinates, isSimulatorMode]);
 
   // Đăng ký kết nối Socket.IO `/tracking`
   useEffect(() => {
@@ -305,12 +316,31 @@ export function useDriverLocationTracking({
     if (!isSimulatorMode) return;
 
     if (!isSimulatingRef.current) {
+      const pts = simPointsRef.current;
+      // Nếu xe đã ở cuối chặng và người test muốn chạy lại chặng này từ đầu
+      if (pts.length > 1 && legArrivalFiredRef.current) {
+        legArrivalFiredRef.current = false;
+        setHasReachedLegEnd(false);
+        setSimStepIndex(0);
+        const first = pts[0];
+        const second = pts[1] || first;
+        const heading = computeBearingDegrees(
+          first.latitude,
+          first.longitude,
+          second.latitude,
+          second.longitude,
+        );
+        publishLocationPoint(first.latitude, first.longitude, 42, heading);
+        setIsSimulating(true);
+        return;
+      }
+
       setIsSimulating(true);
-      if (simPointsRef.current.length > 0 && simStepIndex === 0) {
-        const first = simPointsRef.current[0];
-        const second = simPointsRef.current[1] || first;
+      if (pts.length > 0 && simStepIndex === 0) {
+        const first = pts[0];
+        const second = pts[1] || first;
         const initialHeading =
-          simPointsRef.current.length > 1
+          pts.length > 1
             ? computeBearingDegrees(
                 first.latitude,
                 first.longitude,
@@ -318,7 +348,7 @@ export function useDriverLocationTracking({
                 second.longitude,
               )
             : 0;
-        publishLocationPoint(first.latitude, first.longitude, 35, initialHeading);
+        publishLocationPoint(first.latitude, first.longitude, 42, initialHeading);
       }
     } else {
       setIsSimulating(false);
@@ -455,8 +485,16 @@ export function useDriverLocationTracking({
   }, [enabled, isSimulatorMode, publishLocationPoint]);
 
   // Chạy vòng lặp mô phỏng GPS mượt mà dọc theo đường phố thực tế (1x = 1200ms, 2x = 650ms, 5x = 300ms)
+  // Khi tới đích của chặng (nextIdx === pts.length - 1): TỰ ĐỘNG DỪNG XE và gọi `onReachedLegEnd()` để mở các tùy chọn Đón/Trả/Báo trễ/No-Show!
   useEffect(() => {
-    if (!isSimulatorMode || !isSimulating || simPointsRef.current.length === 0) return;
+    if (
+      !enabled ||
+      !isSimulatorMode ||
+      !isSimulating ||
+      simPointsRef.current.length === 0
+    ) {
+      return;
+    }
 
     const intervalMs = simSpeed === 5 ? 300 : simSpeed === 2 ? 650 : 1200;
     const simulatedSpeedKmh = simSpeed === 5 ? 78 : simSpeed === 2 ? 58 : 42;
@@ -467,19 +505,29 @@ export function useDriverLocationTracking({
         if (pts.length === 0) return prevIdx;
         const nextIdx = Math.min(pts.length - 1, prevIdx + 1);
         const pt = pts[nextIdx];
+        const reachedEnd = nextIdx >= pts.length - 1;
+
         publishLocationPoint(
           pt.latitude,
           pt.longitude,
-          nextIdx >= pts.length - 1 ? 0 : simulatedSpeedKmh,
+          reachedEnd ? 0 : simulatedSpeedKmh,
         );
-        // Khi xe đến điểm dừng, giữ nguyên vị trí tại trạm (speed = 0) và DUY TRÌ chế độ Simulator
-        // để chờ tài xế xác nhận đón/trả khách, sau đó tự động tiếp tục mô phỏng chặng kế tiếp.
+
+        if (reachedEnd && !legArrivalFiredRef.current) {
+          legArrivalFiredRef.current = true;
+          setHasReachedLegEnd(true);
+          setIsSimulating(false);
+          setTimeout(() => {
+            onReachedLegEndRef.current?.();
+          }, 0);
+        }
+
         return nextIdx;
       });
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [isSimulatorMode, isSimulating, simSpeed, publishLocationPoint]);
+  }, [enabled, isSimulatorMode, isSimulating, simSpeed, publishLocationPoint]);
 
   /**
    * Tiện ích mô phỏng: Đặt xe vào ngưỡng Còn 5 phút (ETA <= 5m, cách trạm kế tiếp ~2,200m - 2,500m)
@@ -558,6 +606,7 @@ export function useDriverLocationTracking({
     setSimSpeed,
     simStepIndex,
     totalSimSteps: simPointsRef.current.length,
+    hasReachedLegEnd,
     publishLocationPoint,
     toggleSimulation,
     jumpToNearTargetStop,

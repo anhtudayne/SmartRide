@@ -1140,7 +1140,6 @@ export default function DriverTripDetailScreen() {
                   pathname: '/(driver)/active-trip' as any,
                   params: {
                     tripId: trip.id,
-                    mode: 'real',
                     alreadyStarted: '1',
                   },
                 });
@@ -1175,8 +1174,8 @@ export default function DriverTripDetailScreen() {
                 onPress={() => {
                   Haptics.selectionAsync();
                   router.push({
-                    pathname: '/(driver)/active-trip' as any,
-                    params: { tripId: trip.id, mode: 'simulator' },
+                    pathname: '/(driver)/active-trip-simulator' as any,
+                    params: { tripId: trip.id },
                   });
                 }}
                 style={({ pressed }) => [

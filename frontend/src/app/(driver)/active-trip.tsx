@@ -30,6 +30,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import {
   Users,
   MapPin,
@@ -108,21 +109,26 @@ const DELAY_REASONS = [
   'Đón khách trạm trước lâu hơn dự kiến',
 ];
 
-export default function ActiveTripScreen() {
+export interface ActiveTripScreenBaseProps {
+  /**
+   * Khóa cứng chế độ vận hành theo từng route tách biệt:
+   * - `/(driver)/active-trip` => lockedMode="REAL" (100% GPS thật, không bao giờ bật Simulator)
+   * - `/(driver)/active-trip-simulator` => lockedMode="SIMULATOR" (chạy giả lập từng chặng)
+   */
+  lockedMode: DriverExecutionMode;
+}
+
+export function ActiveTripScreenBase({ lockedMode }: ActiveTripScreenBaseProps) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const isFocused = useIsFocused();
   const params = useLocalSearchParams<{
     tripId?: string;
-    mode?: string;
     alreadyStarted?: string;
   }>();
 
-  const canUseSimulator =
-    __DEV__ || process.env.EXPO_PUBLIC_ENABLE_SIMULATOR === 'true';
-
-  const [executionMode, setExecutionMode] = useState<DriverExecutionMode>(
-    params.mode === 'simulator' && canUseSimulator ? 'SIMULATOR' : 'REAL',
-  );
+  // Không dùng useState cho executionMode để tránh rò rỉ state giữa 2 tab/màn hình
+  const executionMode: DriverExecutionMode = lockedMode;
 
   const [trip, setTrip] = useState<DriverTrip | null>(null);
   const [routeStops, setRouteStops] = useState<DriverRouteStop[]>([]);
@@ -132,6 +138,10 @@ export default function ActiveTripScreen() {
   const [cameraMode, setCameraMode] =
     useState<CameraTrackingMode>('FOLLOW_VEHICLE');
   const [sheetHeight, setSheetHeight] = useState<number>(190);
+  const [externalSnapRequest, setExternalSnapRequest] = useState<{
+    level: 0 | 1;
+    seq: number;
+  } | null>(null);
   const [simulatorTrayHeight, setSimulatorTrayHeight] = useState<number>(
     SIMULATOR_BANNER_HEIGHT,
   );
@@ -139,6 +149,13 @@ export default function ActiveTripScreen() {
     lat: number;
     lng: number;
   } | null>(null);
+
+  const requestSheetSnap = useCallback((level: 0 | 1) => {
+    setExternalSnapRequest((prev) => ({
+      level,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
 
   // Modals & Popups
   const [isItineraryVisible, setIsItineraryVisible] = useState<boolean>(false);
@@ -243,6 +260,9 @@ export default function ActiveTripScreen() {
    */
   const initializeActiveTrip = useCallback(async () => {
     setIsLoading(true);
+    setCurrentLeg(null);
+    setServerAnchorCoord(null);
+    lastFetchedLegKeyRef.current = null;
     try {
       let targetTripId = params.tripId;
 
@@ -259,6 +279,28 @@ export default function ActiveTripScreen() {
       }
 
       let detail = await getDriverTripDetail(targetTripId);
+      const originStopFromDetail =
+        detail.routeStops.find((s) => s.stopType === 'ORIGIN') ||
+        detail.routeStops[0] ||
+        null;
+
+      // Lấy GPS thật chỉ khi đang ở màn hình REAL
+      let realGpsLat: number | undefined;
+      let realGpsLng: number | undefined;
+      if (executionMode === 'REAL') {
+        try {
+          const { status } = await Location.getForegroundPermissionsAsync();
+          if (status === 'granted') {
+            const pos = await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.Balanced,
+            });
+            realGpsLat = pos.coords.latitude;
+            realGpsLng = pos.coords.longitude;
+          }
+        } catch {
+          // ignore GPS read failure during bootstrap
+        }
+      }
 
       // Chỉ gọi startDriverTrip nếu chuyến chưa IN_PROGRESS/COMPLETED và chưa được gọi ở trip-detail
       if (
@@ -267,22 +309,14 @@ export default function ActiveTripScreen() {
         params.alreadyStarted !== '1'
       ) {
         try {
-          let startLat: number | undefined;
-          let startLng: number | undefined;
-          if (executionMode === 'REAL') {
-            try {
-              const { status } = await Location.getForegroundPermissionsAsync();
-              if (status === 'granted') {
-                const pos = await Location.getCurrentPositionAsync({
-                  accuracy: Location.Accuracy.Balanced,
-                });
-                startLat = pos.coords.latitude;
-                startLng = pos.coords.longitude;
-              }
-            } catch {
-              // ignore
-            }
-          }
+          const startLat =
+            executionMode === 'SIMULATOR'
+              ? originStopFromDetail?.latitude
+              : realGpsLat;
+          const startLng =
+            executionMode === 'SIMULATOR'
+              ? originStopFromDetail?.longitude
+              : realGpsLng;
 
           const started = await startDriverTrip(detail.id, {
             lat: startLat,
@@ -292,11 +326,24 @@ export default function ActiveTripScreen() {
           if (started?.nextLeg) {
             setCurrentLeg(started.nextLeg);
           }
+          if (
+            startLat !== undefined &&
+            startLng !== undefined &&
+            Math.abs(startLat) > 0.1
+          ) {
+            setServerAnchorCoord({ lat: startLat, lng: startLng });
+          }
           detail = await getDriverTripDetail(detail.id);
           Toast.show({
             type: 'success',
-            text1: 'Chuyến đi đã bắt đầu!',
-            text2: 'Đã gửi thông báo xuất phát tới toàn bộ hành khách.',
+            text1:
+              executionMode === 'SIMULATOR'
+                ? 'Đã sẵn sàng mô phỏng từ điểm xuất phát!'
+                : 'Chuyến đi đã bắt đầu!',
+            text2:
+              executionMode === 'SIMULATOR'
+                ? 'Bấm nút "Chạy trạm" trên thanh vàng để giả lập chạy tới chặng đầu tiên.'
+                : 'Đã gửi thông báo xuất phát tới toàn bộ hành khách.',
           });
         } catch (startErr: any) {
           const msg =
@@ -309,12 +356,45 @@ export default function ActiveTripScreen() {
           return;
         }
       } else {
+        const normalizedPreview = detail.routeStops.map((s) =>
+          s.stopType === 'ORIGIN' ? { ...s, status: 'COMPLETED' as const } : s,
+        );
+        const completedStops = normalizedPreview.filter(
+          (s) => s.status === 'COMPLETED',
+        );
+        const legOriginStop =
+          completedStops.length > 0
+            ? completedStops[completedStops.length - 1]
+            : originStopFromDetail;
+
+        const overviewCoords =
+          executionMode === 'SIMULATOR'
+            ? legOriginStop
+              ? { lat: legOriginStop.latitude, lng: legOriginStop.longitude }
+              : undefined
+            : realGpsLat !== undefined && realGpsLng !== undefined
+            ? { lat: realGpsLat, lng: realGpsLng }
+            : undefined;
+
         try {
-          const overview = await getDriverTrackingOverview(detail.id);
+          const overview = await getDriverTrackingOverview(
+            detail.id,
+            overviewCoords,
+          );
           if (overview?.currentLeg?.polyline) {
             setCurrentLeg(overview.currentLeg);
           }
-          if (
+
+          if (executionMode === 'SIMULATOR' && legOriginStop) {
+            // SIMULATOR luôn neo tại điểm xuất phát của chặng hiện tại (ORIGIN cho chặng 1, hoặc trạm vừa hoàn tất)
+            setServerAnchorCoord({
+              lat: legOriginStop.latitude,
+              lng: legOriginStop.longitude,
+            });
+          } else if (realGpsLat !== undefined && realGpsLng !== undefined) {
+            // REAL luôn neo tại GPS thật của thiết bị, tuyệt đối không lấy lại toạ độ cũ của Simulator từ Redis
+            setServerAnchorCoord({ lat: realGpsLat, lng: realGpsLng });
+          } else if (
             overview?.currentLocation &&
             Math.abs(overview.currentLocation.lat) > 0.1 &&
             Math.abs(overview.currentLocation.lng) > 0.1
@@ -325,7 +405,14 @@ export default function ActiveTripScreen() {
             });
           }
         } catch {
-          // ignore
+          if (executionMode === 'SIMULATOR' && legOriginStop) {
+            setServerAnchorCoord({
+              lat: legOriginStop.latitude,
+              lng: legOriginStop.longitude,
+            });
+          } else if (realGpsLat !== undefined && realGpsLng !== undefined) {
+            setServerAnchorCoord({ lat: realGpsLat, lng: realGpsLng });
+          }
         }
       }
 
@@ -335,23 +422,31 @@ export default function ActiveTripScreen() {
 
       setTrip(detail);
       setRouteStops(normalizedStops);
+      requestSheetSnap(0);
     } catch (err) {
       console.error('[ActiveTrip] Error initializing active trip:', err);
     } finally {
       setIsLoading(false);
     }
-  }, [params.tripId, params.alreadyStarted, executionMode, router]);
+  }, [
+    params.tripId,
+    params.alreadyStarted,
+    executionMode,
+    router,
+    requestSheetSnap,
+  ]);
 
   useEffect(() => {
+    if (!isFocused) return;
     void initializeActiveTrip();
-  }, [initializeActiveTrip]);
+  }, [isFocused, initializeActiveTrip]);
 
   /**
    * Fallback gọi VietMap Route API khi `currentLeg` chưa có polyline cho `nextStop`
    * (Đã sửa vòng lặp phụ thuộc bằng `lastFetchedLegKeyRef` & `currentLegRef`)
    */
   useEffect(() => {
-    if (!nextStop) return;
+    if (!isFocused || !nextStop) return;
 
     const curLeg = currentLegRef.current;
     const existingDecoded =
@@ -364,13 +459,21 @@ export default function ActiveTripScreen() {
     }
 
     const startLat =
-      previousCompletedStop?.latitude ||
-      serverAnchorCoord?.lat ||
-      trip?.routeStops?.[0]?.latitude;
+      executionMode === 'SIMULATOR'
+        ? previousCompletedStop?.latitude ||
+          serverAnchorCoord?.lat ||
+          trip?.routeStops?.[0]?.latitude
+        : serverAnchorCoord?.lat ||
+          previousCompletedStop?.latitude ||
+          trip?.routeStops?.[0]?.latitude;
     const startLng =
-      previousCompletedStop?.longitude ||
-      serverAnchorCoord?.lng ||
-      trip?.routeStops?.[0]?.longitude;
+      executionMode === 'SIMULATOR'
+        ? previousCompletedStop?.longitude ||
+          serverAnchorCoord?.lng ||
+          trip?.routeStops?.[0]?.longitude
+        : serverAnchorCoord?.lng ||
+          previousCompletedStop?.longitude ||
+          trip?.routeStops?.[0]?.longitude;
 
     if (!startLat || !startLng || Math.abs(startLat) <= 0.1) return;
 
@@ -422,6 +525,8 @@ export default function ActiveTripScreen() {
       cancelled = true;
     };
   }, [
+    isFocused,
+    executionMode,
     nextStop?.id,
     nextStop?.latitude,
     nextStop?.longitude,
@@ -482,24 +587,61 @@ export default function ActiveTripScreen() {
   }, [currentLeg, previousCompletedStop, nextStop]);
 
   const resolvedInitialLat =
-    serverAnchorCoord?.lat ||
-    previousCompletedStop?.latitude ||
-    trip?.routeStops?.[0]?.latitude ||
-    nextStop?.latitude ||
-    0;
+    executionMode === 'SIMULATOR'
+      ? previousCompletedStop?.latitude ||
+        serverAnchorCoord?.lat ||
+        trip?.routeStops?.[0]?.latitude ||
+        nextStop?.latitude ||
+        0
+      : serverAnchorCoord?.lat ||
+        previousCompletedStop?.latitude ||
+        trip?.routeStops?.[0]?.latitude ||
+        nextStop?.latitude ||
+        0;
   const resolvedInitialLng =
-    serverAnchorCoord?.lng ||
-    previousCompletedStop?.longitude ||
-    trip?.routeStops?.[0]?.longitude ||
-    nextStop?.longitude ||
-    0;
+    executionMode === 'SIMULATOR'
+      ? previousCompletedStop?.longitude ||
+        serverAnchorCoord?.lng ||
+        trip?.routeStops?.[0]?.longitude ||
+        nextStop?.longitude ||
+        0
+      : serverAnchorCoord?.lng ||
+        previousCompletedStop?.longitude ||
+        trip?.routeStops?.[0]?.longitude ||
+        nextStop?.longitude ||
+        0;
 
-  // Hook định vị tách biệt tuyệt đối REAL vs SIMULATOR (không còn hardcode toạ độ Quảng Ngãi!)
+  // Khi xe mô phỏng chạy tới cuối chặng hiện tại -> tự động dừng & mở Bottom Sheet chọn thao tác Đón/Trả/Báo trễ/No-Show
+  const handleSimulatorReachedStop = useCallback(() => {
+    if (executionMode !== 'SIMULATOR') return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    requestSheetSnap(1);
+    const stopName = nextStop
+      ? nextStop.stopType === 'DESTINATION'
+        ? 'Bến đích cuối'
+        : sanitizePersonName(nextStop.passengerName, 'điểm dừng')
+      : 'trạm kế tiếp';
+    Toast.show({
+      type: 'success',
+      text1: `Xe đã tới Trạm ${nextStopDisplayNumber}/${routeStops.length} (${stopName})`,
+      text2:
+        'Chọn Xác nhận đón/trả khách, Báo đã đến, Báo trễ hoặc No-Show ở bảng dưới.',
+    });
+  }, [
+    executionMode,
+    nextStop,
+    nextStopDisplayNumber,
+    routeStops.length,
+    requestSheetSnap,
+  ]);
+
+  // Hook định vị tách biệt tuyệt đối REAL vs SIMULATOR (tự tạm dừng khi rời tab qua `isFocused`)
   const {
     driverLocation,
     isSocketConnected,
     isSimulatorMode,
     isSimulating,
+    hasReachedLegEnd,
     toggleSimulation,
     setIsSimulating,
     simSpeed,
@@ -511,13 +653,14 @@ export default function ActiveTripScreen() {
     initialLat: resolvedInitialLat,
     initialLng: resolvedInitialLng,
     activeLegCoordinates: baseLegCoordinates,
-    enabled: Boolean(trip?.id),
+    enabled: Boolean(trip?.id) && isFocused,
     executionMode,
+    onReachedLegEnd: handleSimulatorReachedStop,
   });
 
-  // Lắng nghe sự kiện thời gian thực từ Socket.IO `/tracking`
+  // Lắng nghe sự kiện thời gian thực từ Socket.IO `/tracking` (chỉ khi màn hình đang focus)
   useEffect(() => {
-    if (!trip?.id) return;
+    if (!trip?.id || !isFocused) return;
     const socket = trackingSocket.getSocket();
     if (!socket) return;
 
@@ -592,7 +735,7 @@ export default function ActiveTripScreen() {
       socket.off('driver:next_leg', handleNextLeg);
       socket.off('trip:status', handleTripStatus);
     };
-  }, [trip?.id, setIsSimulating]);
+  }, [trip?.id, isFocused, setIsSimulating]);
 
   // Tự động vẽ lại chặng bám đường VietMap theo vị trí thật của Tài xế nếu xe chạy lệch tuyến (> 220m) — chuẩn Grab / Be
   useEffect(() => {
@@ -889,6 +1032,15 @@ export default function ActiveTripScreen() {
         setCurrentLeg(res.nextLeg);
       }
 
+      if (isSimulatorMode) {
+        // Sau khi xác nhận xong trạm ở SIMULATOR: dừng xe chờ tại trạm này, vẽ chặng mới & thu gọn sheet để xem bản đồ
+        setIsSimulating(false);
+        setServerAnchorCoord({ lat: stop.latitude, lng: stop.longitude });
+        if (res?.nextStop) {
+          requestSheetSnap(0);
+        }
+      }
+
       setRouteStops((prev) =>
         prev.map((item) => {
           if (item.id === stop.id) {
@@ -927,7 +1079,9 @@ export default function ActiveTripScreen() {
           ? `Đã trả ${cleanName} an toàn!`
           : 'Đã đến bến đích!',
         text2: res?.nextStop
-          ? `Đang chuyển chặng tới: ${parseEnRouteAddress(res.nextStop.address, { forDriver: true }).cleanAddress}`
+          ? isSimulatorMode
+            ? `Đã vẽ chặng kế tới: ${parseEnRouteAddress(res.nextStop.address, { forDriver: true }).cleanAddress}. Bấm "Chạy trạm" để đi tiếp.`
+            : `Đang chuyển chặng tới: ${parseEnRouteAddress(res.nextStop.address, { forDriver: true }).cleanAddress}`
           : 'Toàn bộ điểm dừng đã hoàn tất. Bạn có thể kết thúc chuyến.',
       });
     } catch (err: any) {
@@ -944,6 +1098,8 @@ export default function ActiveTripScreen() {
     confirmCompleteStop,
     isSubmittingStop,
     isSimulatorMode,
+    setIsSimulating,
+    requestSheetSnap,
     jumpDirectlyToCoordinate,
     driverLocation.latitude,
     driverLocation.longitude,
@@ -969,6 +1125,21 @@ export default function ActiveTripScreen() {
 
       if (res?.nextLeg) {
         setCurrentLeg(res.nextLeg);
+      }
+
+      if (isSimulatorMode) {
+        setIsSimulating(false);
+        setServerAnchorCoord({
+          lat:
+            Math.abs(driverLocation.latitude) > 0.1
+              ? driverLocation.latitude
+              : stop.latitude,
+          lng:
+            Math.abs(driverLocation.longitude) > 0.1
+              ? driverLocation.longitude
+              : stop.longitude,
+        });
+        requestSheetSnap(0);
       }
 
       const cascadedIds = new Set(
@@ -1003,8 +1174,9 @@ export default function ActiveTripScreen() {
       Toast.show({
         type: 'info',
         text1: `Đã ghi nhận ${cleanName} vắng mặt (No-Show)`,
-        text2:
-          'Đã tự động bỏ qua điểm đón/trả của khách này và vẽ tuyến sang trạm kế tiếp.',
+        text2: isSimulatorMode
+          ? 'Đã vẽ thẳng chặng sang trạm kế tiếp. Bấm "Chạy trạm" để tiếp tục mô phỏng.'
+          : 'Đã tự động bỏ qua điểm đón/trả của khách này và vẽ tuyến sang trạm kế tiếp.',
       });
     } catch (err: any) {
       Toast.show({
@@ -1019,6 +1191,9 @@ export default function ActiveTripScreen() {
     trip,
     confirmNoShowStop,
     isSubmittingStop,
+    isSimulatorMode,
+    setIsSimulating,
+    requestSheetSnap,
     selectedNoShowReason,
     driverLocation.latitude,
     driverLocation.longitude,
@@ -1244,6 +1419,8 @@ export default function ActiveTripScreen() {
             try {
               setIsLoading(true);
               const res = await resetDriverTripTest(trip.id);
+              let resetOriginLat = trip.routeStops?.[0]?.latitude || 0;
+              let resetOriginLng = trip.routeStops?.[0]?.longitude || 0;
               if (res?.trip) {
                 const detail = await getDriverTripDetail(trip.id);
                 setTrip(detail);
@@ -1253,21 +1430,29 @@ export default function ActiveTripScreen() {
                     : s,
                 );
                 setRouteStops(normalizedStops);
+                const originStop =
+                  normalizedStops.find((s) => s.stopType === 'ORIGIN') ||
+                  normalizedStops[0];
+                if (originStop) {
+                  resetOriginLat = originStop.latitude;
+                  resetOriginLng = originStop.longitude;
+                }
               }
               if (res?.nextLeg) {
                 setCurrentLeg(res.nextLeg);
               }
               setIsSimulating(false);
-              const startLat =
-                trip.routeStops?.[0]?.latitude || 15.1205;
-              const startLng =
-                trip.routeStops?.[0]?.longitude || 108.7924;
-              jumpDirectlyToCoordinate(startLat, startLng, 0);
+              if (Math.abs(resetOriginLat) > 0.1 && Math.abs(resetOriginLng) > 0.1) {
+                setServerAnchorCoord({ lat: resetOriginLat, lng: resetOriginLng });
+                jumpDirectlyToCoordinate(resetOriginLat, resetOriginLng, 0);
+              }
+              requestSheetSnap(0);
 
               Toast.show({
                 type: 'success',
                 text1: 'Đã đặt lại chuyến test thành công!',
-                text2: 'Chuyến đi đã sẵn sàng kiểm thử lại từ đầu.',
+                text2:
+                  'Xe đã về điểm xuất phát ban đầu. Bấm "Chạy trạm" để bắt đầu mô phỏng.',
               });
             } catch (err: any) {
               Toast.show({
@@ -1282,7 +1467,13 @@ export default function ActiveTripScreen() {
         },
       ],
     );
-  }, [trip, isSimulatorMode, jumpDirectlyToCoordinate, setIsSimulating]);
+  }, [
+    trip,
+    isSimulatorMode,
+    jumpDirectlyToCoordinate,
+    setIsSimulating,
+    requestSheetSnap,
+  ]);
 
   if (isLoading) {
     return (
@@ -1311,17 +1502,26 @@ export default function ActiveTripScreen() {
 
   return (
     <View style={styles.container}>
-      {/* ─── 0. Khay Simulator ĐỘC LẬP — CHỈ hiện khi chạy ở SIMULATOR mode ─── */}
+      {/* ─── 0. Khay Simulator ĐỘC LẬP — CHỈ hiện ở route active-trip-simulator ─── */}
       {isSimulatorMode && (
         <SimulatorControlTray
           topInset={insets.top}
           hasNextStop={Boolean(nextStop)}
           isSimulating={isSimulating}
+          hasReachedLegEnd={hasReachedLegEnd}
+          currentStopNumber={nextStopDisplayNumber}
+          totalStopsCount={routeStops.length}
           simSpeed={simSpeed}
-          onToggleSimulation={toggleSimulation}
+          onToggleSimulation={() => {
+            if (!isSimulating) {
+              requestSheetSnap(0);
+            }
+            toggleSimulation();
+          }}
           onChangeSimSpeed={setSimSpeed}
           onJumpNearStop={() => {
             if (nextStop) {
+              requestSheetSnap(0);
               jumpToNearTargetStop(nextStop.latitude, nextStop.longitude);
               Toast.show({
                 type: 'info',
@@ -1339,11 +1539,17 @@ export default function ActiveTripScreen() {
           onResetTripTest={handleResetTripTest}
           onSwitchToRealMode={() => {
             setIsSimulating(false);
-            setExecutionMode('REAL');
             Toast.show({
               type: 'success',
-              text1: 'Đã chuyển về chế độ GPS thật',
-              text2: 'Bản đồ đang theo dõi vị trí thực tế từ thiết bị.',
+              text1: 'Đang chuyển sang màn hình GPS thật',
+              text2: 'Màn hình GPS thật hoàn toàn tách biệt với Simulator.',
+            });
+            router.replace({
+              pathname: '/(driver)/active-trip' as any,
+              params: {
+                tripId: String(trip?.id || params.tripId || ''),
+                alreadyStarted: '1',
+              },
             });
           }}
           onHeightChange={setSimulatorTrayHeight}
@@ -1395,6 +1601,7 @@ export default function ActiveTripScreen() {
         distanceToNextMeters={distanceToNextMeters}
         durationToNextSec={durationToNextSec}
         isSubmitting={isSubmittingStop}
+        externalSnapRequest={externalSnapRequest}
         onSheetHeightChange={setSheetHeight}
         onOpenItineraryPopup={() => setIsItineraryVisible(true)}
         onMarkArrived={handleMarkStopArrived}
@@ -1800,6 +2007,14 @@ export default function ActiveTripScreen() {
       />
     </View>
   );
+}
+
+/**
+ * Route mặc định `/(driver)/active-trip` — KHÓA CỨNG chế độ REAL (GPS thật 100%).
+ * Không bao giờ có Simulator UI hay nhận trạng thái thừa từ `/(driver)/active-trip-simulator`.
+ */
+export default function RealActiveTripScreen() {
+  return <ActiveTripScreenBase lockedMode="REAL" />;
 }
 
 const styles = StyleSheet.create({

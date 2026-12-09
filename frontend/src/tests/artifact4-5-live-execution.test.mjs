@@ -145,4 +145,36 @@ describe('Artifact 4 & Artifact 5 — Driver Active Trip Refactor & Passenger 2-
     assert.equal(clamp2Stage(10, 'ARRIVED'), 100);
     assert.equal(clamp2Stage(10, 'COMPLETED'), 100);
   });
+
+  test('8. Strict Route-Level Isolation between REAL (active-trip) and SIMULATOR (active-trip-simulator) + Leg-by-Leg Simulator flow', () => {
+    const activeTripCode = readSrc('app/(driver)/active-trip.tsx');
+    assert.match(activeTripCode, /export function ActiveTripScreenBase/);
+    assert.match(activeTripCode, /<ActiveTripScreenBase lockedMode="REAL" \/>/);
+    assert.ok(!activeTripCode.includes('useState<DriverExecutionMode>'), 'executionMode must never live in mutable useState inside a shared Tabs screen');
+    assert.match(activeTripCode, /useIsFocused/);
+    assert.match(activeTripCode, /onReachedLegEnd:\s*handleSimulatorReachedStop/);
+    assert.match(activeTripCode, /externalSnapRequest=\{externalSnapRequest\}/);
+
+    const simRouteCode = readSrc('app/(driver)/active-trip-simulator.tsx');
+    assert.match(simRouteCode, /<ActiveTripScreenBase lockedMode="SIMULATOR" \/>/);
+
+    const layoutCode = readSrc('app/(driver)/_layout.tsx');
+    assert.match(layoutCode, /name="active-trip-simulator"/);
+
+    const tabBarCode = readSrc('components/navigation/DriverTabBar.tsx');
+    assert.match(tabBarCode, /active-trip-simulator/);
+
+    const detailCode = readSrc('app/(driver)/trip-detail.tsx');
+    assert.match(detailCode, /pathname:\s*'\/\(driver\)\/active-trip-simulator'/);
+    assert.ok(!detailCode.includes("mode: 'simulator'"), 'Test button must navigate to dedicated active-trip-simulator route instead of sharing active-trip with query param');
+
+    const hookCode = readSrc('hooks/useDriverLocationTracking.ts');
+    assert.match(hookCode, /onReachedLegEnd\?:\s*\(\)\s*=>\s*void/);
+    assert.match(hookCode, /hasReachedLegEnd/);
+
+    const trayCode = readSrc('components/driver/SimulatorControlTray.tsx');
+    assert.match(trayCode, /hasReachedLegEnd/);
+    assert.match(trayCode, /Chạy \$\{stopStepHint\}/);
+    assert.match(trayCode, /Đã tới trạm/);
+  });
 });

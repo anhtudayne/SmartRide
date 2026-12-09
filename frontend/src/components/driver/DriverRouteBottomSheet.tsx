@@ -53,6 +53,8 @@ interface DriverRouteBottomSheetProps {
   distanceToNextMeters?: number;
   durationToNextSec?: number;
   isSubmitting: boolean;
+  /** Yêu cầu từ bên ngoài đóng/mở Sheet theo vòng đời chặng (vd. Simulator tới trạm tự mở Nấc 1, sang chặng mới thu về Nấc 0) */
+  externalSnapRequest?: { level: SnapLevel; seq: number } | null;
   onSheetHeightChange?: (height: number) => void;
   onOpenItineraryPopup: () => void;
   // Business actions
@@ -77,6 +79,7 @@ export const DriverRouteBottomSheet = React.memo(
     distanceToNextMeters = 0,
     durationToNextSec = 0,
     isSubmitting,
+    externalSnapRequest,
     onSheetHeightChange,
     onOpenItineraryPopup,
     onMarkArrived,
@@ -238,6 +241,14 @@ export const DriverRouteBottomSheet = React.memo(
         }
       }
     }, [nextStop?.id, nextStop?.status, snapToLevel]);
+
+    // Phản hồi yêu cầu đóng/mở chủ động (vd. Simulator chạy tới đích chặng -> mở Nấc 1 chọn Đón/Trễ/No-Show; sang chặng mới -> thu Nấc 0)
+    useEffect(() => {
+      if (!externalSnapRequest) return;
+      if (snapLevelRef.current !== externalSnapRequest.level) {
+        snapToLevel(externalSnapRequest.level);
+      }
+    }, [externalSnapRequest, snapToLevel]);
 
     return (
       <Animated.View

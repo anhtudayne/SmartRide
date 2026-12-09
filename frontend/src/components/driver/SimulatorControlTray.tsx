@@ -27,6 +27,9 @@ interface SimulatorControlTrayProps {
   topInset: number;
   hasNextStop: boolean;
   isSimulating: boolean;
+  hasReachedLegEnd?: boolean;
+  currentStopNumber?: number;
+  totalStopsCount?: number;
   simSpeed: SimSpeedMultiplier;
   onToggleSimulation: () => void;
   onChangeSimSpeed: (speed: SimSpeedMultiplier) => void;
@@ -37,13 +40,16 @@ interface SimulatorControlTrayProps {
   onHeightChange?: (height: number) => void;
 }
 
-export const SIMULATOR_BANNER_HEIGHT = 36;
+export const SIMULATOR_BANNER_HEIGHT = 38;
 export const SIMULATOR_EXPANDED_EXTRA_HEIGHT = 48;
 
 export const SimulatorControlTray = React.memo(function SimulatorControlTray({
   topInset,
   hasNextStop,
   isSimulating,
+  hasReachedLegEnd = false,
+  currentStopNumber,
+  totalStopsCount,
   simSpeed,
   onToggleSimulation,
   onChangeSimSpeed,
@@ -53,7 +59,7 @@ export const SimulatorControlTray = React.memo(function SimulatorControlTray({
   onSwitchToRealMode,
   onHeightChange,
 }: SimulatorControlTrayProps) {
-  // Mặc định thu gọn thành 1 thanh siêu mảnh (36px) tích hợp sẵn nút Chạy/Dừng để mở rộng bản đồ tối đa
+  // Mặc định thu gọn thành 1 thanh siêu mảnh (38px) tích hợp sẵn nút Chạy chặng này / Tạm dừng để mở rộng bản đồ tối đa
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -62,12 +68,17 @@ export const SimulatorControlTray = React.memo(function SimulatorControlTray({
     );
   }, [expanded, onHeightChange]);
 
+  const stopStepHint =
+    currentStopNumber && totalStopsCount
+      ? `trạm ${currentStopNumber}/${totalStopsCount}`
+      : 'chặng này';
+
   return (
     <View
       style={[styles.wrapper, { paddingTop: Math.max(topInset, 6) }]}
       pointerEvents="box-none"
     >
-      {/* Dải banner 1 dòng siêu gọn: Nhận diện TEST + Nút Chạy/Dừng ngay 1 chạm + Mở rộng */}
+      {/* Dải banner 1 dòng siêu gọn: Nhận diện TEST + Nút đẩy chạy từng chặng + Mở rộng */}
       <View style={styles.bannerBar}>
         <Pressable
           onPress={() => {
@@ -96,6 +107,7 @@ export const SimulatorControlTray = React.memo(function SimulatorControlTray({
             style={[
               styles.inlinePlayBtn,
               isSimulating && styles.inlinePlayBtnActive,
+              hasReachedLegEnd && !isSimulating && styles.inlinePlayBtnArrived,
             ]}
           >
             {isSimulating ? (
@@ -103,8 +115,12 @@ export const SimulatorControlTray = React.memo(function SimulatorControlTray({
             ) : (
               <Play size={11} color="#FFFFFF" weight="fill" />
             )}
-            <Text style={styles.inlinePlayText}>
-              {isSimulating ? 'Dừng' : 'Chạy thử'}
+            <Text style={styles.inlinePlayText} numberOfLines={1}>
+              {isSimulating
+                ? 'Tạm dừng'
+                : hasReachedLegEnd
+                ? 'Đã tới trạm'
+                : `Chạy ${stopStepHint}`}
             </Text>
           </Pressable>
         )}
@@ -246,6 +262,9 @@ const styles = StyleSheet.create({
   },
   inlinePlayBtnActive: {
     backgroundColor: '#059669',
+  },
+  inlinePlayBtnArrived: {
+    backgroundColor: '#D97706',
   },
   inlinePlayText: {
     fontFamily: FontFamily.bold,
