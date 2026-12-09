@@ -1,5 +1,12 @@
-import { useState, useEffect } from 'react';
-import { api, fetchSecureImageBlob } from './api';
+import { useState, useEffect, useCallback } from 'react';
+import {
+  api,
+  fetchSecureImageBlob,
+  ADMIN_TOKEN_STORAGE_KEY,
+  ADMIN_UNAUTHORIZED_EVENT,
+  getTokenExpiryMs,
+  isTokenExpired,
+} from './api';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { LoginView } from './components/LoginView';
 import { VerificationsView } from './components/views/VerificationsView';
@@ -8,15 +15,21 @@ import { UsersView } from './components/views/UsersView';
 import { TransactionsView, type FinancialTransactionItem, type FinancialSummary } from './components/views/TransactionsView';
 import { WithdrawalsView, type WithdrawalItem, type WithdrawalSummary } from './components/views/WithdrawalsView';
 import { RefundsView, type RefundItem, type RefundSummary } from './components/views/RefundsView';
+import { StatisticsView, type StatisticsData } from './components/views/StatisticsView';
 import { InspectionModal } from './components/modals/InspectionModal';
 import { DriverDocsModal } from './components/modals/DriverDocsModal';
 import { TransferModal } from './components/modals/TransferModal';
 import { OnboardModal } from './components/modals/OnboardModal';
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(
-    localStorage.getItem('smartride_admin_token'),
-  );
+  const [token, setToken] = useState<string | null>(() => {
+    const saved = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
+    if (saved && isTokenExpired(saved)) {
+      localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+      return null;
+    }
+    return saved;
+  });
   const [activeTab, setActiveTab] = useState<NavTab>('verifications');
 
   // Data states
@@ -51,6 +64,11 @@ export default function App() {
     rejectedAmount: 0,
   });
   const [isLoadingRefunds, setIsLoadingRefunds] = useState(false);
+  const [statisticsData, setStatisticsData] = useState<StatisticsData | null>(null);
+  const [isLoadingStatistics, setIsLoadingStatistics] = useState(false);
+  const [statsRange, setStatsRange] = useState('30d');
+  const [statsFromDate, setStatsFromDate] = useState('');
+  const [statsToDate, setStatsToDate] = useState('');
   const [driverSearch, setDriverSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -100,6 +118,9 @@ export default function App() {
     if (token && activeTab === 'refunds') {
       loadRefunds(true);
     }
+    if (token && activeTab === 'statistics') {
+      loadStatistics();
+    }
   }, [activeTab, token]);
 
   // Load image blobs when inspection modal opens
@@ -130,10 +151,46 @@ export default function App() {
     }
   }, [selectedVerif]);
 
-  const handleLogout = () => {
-    localStorage.removeItem('smartride_admin_token');
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    setSelectedVerif(null);
+    setSelectedDriverForTransfer(null);
+    setSelectedDriverForDocs(null);
+    setIsOnboardOpen(false);
     setToken(null);
-  };
+  }, []);
+
+  // Tự động đăng xuất khi API trả 401 hoặc khi JWT access token hết hạn
+  useEffect(() => {
+    const onUnauthorized = () => handleLogout();
+    const onStorageChange = (e: StorageEvent) => {
+      if (e.key === ADMIN_TOKEN_STORAGE_KEY && !e.newValue) {
+        handleLogout();
+      }
+    };
+
+    window.addEventListener(ADMIN_UNAUTHORIZED_EVENT, onUnauthorized);
+    window.addEventListener('storage', onStorageChange);
+
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    if (token) {
+      const expiryMs = getTokenExpiryMs(token);
+      if (expiryMs !== null) {
+        const remainingMs = expiryMs - Date.now();
+        if (remainingMs <= 0) {
+          handleLogout();
+        } else if (remainingMs <= 2_147_483_647) {
+          expiryTimer = setTimeout(handleLogout, remainingMs);
+        }
+      }
+    }
+
+    return () => {
+      window.removeEventListener(ADMIN_UNAUTHORIZED_EVENT, onUnauthorized);
+      window.removeEventListener('storage', onStorageChange);
+      if (expiryTimer) clearTimeout(expiryTimer);
+    };
+  }, [token, handleLogout]);
 
   const loadPendingVerifications = async () => {
     setIsLoading(true);
@@ -222,6 +279,31 @@ export default function App() {
       console.error('Lỗi tải danh sách yêu cầu hoàn tiền:', err);
     } finally {
       if (!silent) setIsLoadingRefunds(false);
+    }
+  };
+
+  const loadStatistics = async (override?: { range?: string; from?: string; to?: string }) => {
+    setIsLoadingStatistics(true);
+    const targetRange = override?.range ?? statsRange;
+    const targetFrom = override?.from ?? statsFromDate;
+    const targetTo = override?.to ?? statsToDate;
+    try {
+      const res = await api.get('/admin/statistics', {
+        params: {
+          range: targetRange,
+          from: targetRange === 'custom' && targetFrom ? targetFrom : undefined,
+          to: targetRange === 'custom' && targetTo ? targetTo : undefined,
+        },
+      });
+      setStatisticsData(res.data || null);
+      if (res.data?.period) {
+        setStatsFromDate(res.data.period.from);
+        setStatsToDate(res.data.period.to);
+      }
+    } catch (err) {
+      console.error('Lỗi tải dữ liệu thống kê:', err);
+    } finally {
+      setIsLoadingStatistics(false);
     }
   };
 
@@ -319,6 +401,7 @@ export default function App() {
           if (tab === 'transactions') loadTransactions();
           if (tab === 'withdrawals') loadWithdrawals(true);
           if (tab === 'refunds') loadRefunds(true);
+          if (tab === 'statistics') loadStatistics();
         }}
         pendingCount={verifications.length}
         pendingWithdrawalsCount={withdrawalSummary.pendingCount}
@@ -396,6 +479,24 @@ export default function App() {
             summary={refundSummary}
             isLoading={isLoadingRefunds}
             onRefresh={() => loadRefunds(false)}
+          />
+        )}
+
+        {activeTab === 'statistics' && (
+          <StatisticsView
+            data={statisticsData}
+            isLoading={isLoadingStatistics}
+            range={statsRange}
+            fromDate={statsFromDate}
+            toDate={statsToDate}
+            onChangeFilter={(next) => {
+              setStatsRange(next.range);
+              if (next.from) setStatsFromDate(next.from);
+              if (next.to) setStatsToDate(next.to);
+              loadStatistics(next);
+            }}
+            onRefresh={() => loadStatistics()}
+            onNavigateTab={(tab) => setActiveTab(tab)}
           />
         )}
       </div>

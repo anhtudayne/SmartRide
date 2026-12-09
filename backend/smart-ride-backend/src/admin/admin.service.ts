@@ -952,6 +952,7 @@ export class AdminService {
       status: item.status,
       adminNote: item.adminNote,
       transferRef: item.transferRef,
+      bulkExportedAt: item.bulkExportedAt,
       createdAt: item.createdAt,
       processedAt: item.processedAt,
       transferContent: `SMARTRIDE RUT TIEN YC${item.id} ${(item.driver.user.fullname || item.accountHolder)
@@ -1188,9 +1189,17 @@ export class AdminService {
     });
 
     const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+    const exportedAt = new Date();
+    if (requests.length > 0) {
+      await this.prisma.withdrawalRequest.updateMany({
+        where: { id: { in: requests.map((r) => r.id) } },
+        data: { bulkExportedAt: exportedAt },
+      });
+    }
 
     return {
       count: requests.length,
+      exportedAt,
       filename: `SmartRide-Bulk-Transfer-${status}-${new Date().toISOString().slice(0, 10)}.csv`,
       csv: csvContent,
       rows: requests.map((req, idx) => ({
@@ -1327,6 +1336,7 @@ export class AdminService {
       status: item.status,
       adminNote: item.adminNote,
       transferRef: item.transferRef,
+      bulkExportedAt: item.bulkExportedAt,
       createdAt: item.createdAt,
       processedAt: item.processedAt,
       tripRoute: item.booking?.trip ? `${item.booking.trip.originAddress} ➔ ${item.booking.trip.destinationAddress}` : '',
@@ -1527,8 +1537,17 @@ export class AdminService {
     });
 
     const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+    const exportedAt = new Date();
+    if (requests.length > 0) {
+      await this.prisma.refundRequest.updateMany({
+        where: { id: { in: requests.map((r) => r.id) } },
+        data: { bulkExportedAt: exportedAt },
+      });
+    }
+
     return {
       count: requests.length,
+      exportedAt,
       filename: `SmartRide-Bulk-Refunds-${status}-${new Date().toISOString().slice(0, 10)}.csv`,
       csv: csvContent,
       rows: requests.map((req, idx) => ({
@@ -1549,6 +1568,465 @@ export class AdminService {
           .toUpperCase()}`,
         status: req.status,
       })),
+    };
+  }
+
+  private getVietnamDayRange(dateStr?: string): { targetDate: string; startOfDay: Date; endOfDay: Date } {
+    const clean = dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())
+      ? dateStr.trim()
+      : new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    return {
+      targetDate: clean,
+      startOfDay: new Date(`${clean}T00:00:00.000+07:00`),
+      endOfDay: new Date(`${clean}T23:59:59.999+07:00`),
+    };
+  }
+
+  /**
+   * Xác nhận đã chuyển khoản hàng loạt cho tất cả yêu cầu rút tiền PENDING đã xuất file Bulk Transfer trong ngày
+   */
+  async confirmBulkExportedWithdrawals(adminUserId: number, dateStr?: string) {
+    const { targetDate, startOfDay, endOfDay } = this.getVietnamDayRange(dateStr);
+    const pendingRequests = await this.prisma.withdrawalRequest.findMany({
+      where: {
+        status: 'PENDING',
+        bulkExportedAt: {
+          gte: startOfDay,
+          lte: endOfDay,
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+
+    let confirmedCount = 0;
+    const failedItems: Array<{ id: number; requestCode: string; reason: string }> = [];
+
+    for (const req of pendingRequests) {
+      try {
+        await this.confirmWithdrawal(req.id, adminUserId, {
+          note: `Admin xác nhận chuyển khoản hàng loạt theo file Bulk Transfer ngày ${targetDate}`,
+        });
+        confirmedCount++;
+      } catch (err: any) {
+        failedItems.push({
+          id: req.id,
+          requestCode: `WD-${String(req.id).padStart(5, '0')}`,
+          reason: err?.message || 'Lỗi không xác định',
+        });
+      }
+    }
+
+    return {
+      date: targetDate,
+      totalMatched: pendingRequests.length,
+      confirmedCount,
+      failedCount: failedItems.length,
+      failedItems,
+      message:
+        pendingRequests.length === 0
+          ? `Không có yêu cầu rút tiền chờ duyệt nào đã xuất file trong ngày ${targetDate}`
+          : `Đã xác nhận chuyển khoản ${confirmedCount}/${pendingRequests.length} yêu cầu rút tiền đã xuất file ngày ${targetDate}`,
+    };
+  }
+
+  /**
+   * Xác nhận đã chuyển khoản hàng loạt cho tất cả yêu cầu hoàn tiền PENDING đã xuất file Bulk Transfer trong ngày
+   */
+  async confirmBulkExportedRefunds(adminUserId: number, dateStr?: string) {
+    const { targetDate, startOfDay, endOfDay } = this.getVietnamDayRange(dateStr);
+    const pendingRequests = await this.prisma.refundRequest.findMany({
+      where: {
+        status: 'PENDING',
+        bulkExportedAt: {
+          gte: startOfDay,
+          lte: endOfDay,
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
+
+    let confirmedCount = 0;
+    const failedItems: Array<{ id: number; requestCode: string; reason: string }> = [];
+
+    for (const req of pendingRequests) {
+      try {
+        await this.confirmRefund(req.id, adminUserId, {
+          note: `Admin xác nhận hoàn tiền hàng loạt theo file Bulk Transfer ngày ${targetDate}`,
+        });
+        confirmedCount++;
+      } catch (err: any) {
+        failedItems.push({
+          id: req.id,
+          requestCode: `RF-${String(req.id).padStart(5, '0')}`,
+          reason: err?.message || 'Lỗi không xác định',
+        });
+      }
+    }
+
+    return {
+      date: targetDate,
+      totalMatched: pendingRequests.length,
+      confirmedCount,
+      failedCount: failedItems.length,
+      failedItems,
+      message:
+        pendingRequests.length === 0
+          ? `Không có yêu cầu hoàn tiền chờ duyệt nào đã xuất file trong ngày ${targetDate}`
+          : `Đã xác nhận hoàn tiền ${confirmedCount}/${pendingRequests.length} yêu cầu đã xuất file ngày ${targetDate}`,
+    };
+  }
+
+  /**
+   * Thống kê tổng quan cho Admin Dashboard (KPIs, chuỗi theo ngày, Top tuyến đường & Top tài xế)
+   */
+  async getStatistics(options?: { range?: string; from?: string; to?: string }) {
+    const nowVn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const todayStr = nowVn.toISOString().slice(0, 10);
+    const range = options?.range || '30d';
+
+    let fromStr = options?.from && /^\d{4}-\d{2}-\d{2}$/.test(options.from) ? options.from : '';
+    let toStr = options?.to && /^\d{4}-\d{2}-\d{2}$/.test(options.to) ? options.to : todayStr;
+
+    if (!fromStr) {
+      if (range === 'today') {
+        fromStr = todayStr;
+      } else if (range === '7d') {
+        const d = new Date(nowVn);
+        d.setUTCDate(d.getUTCDate() - 6);
+        fromStr = d.toISOString().slice(0, 10);
+      } else if (range === 'month') {
+        fromStr = `${todayStr.slice(0, 7)}-01`;
+      } else {
+        // Mặc định 30 ngày gần nhất
+        const d = new Date(nowVn);
+        d.setUTCDate(d.getUTCDate() - 29);
+        fromStr = d.toISOString().slice(0, 10);
+      }
+    }
+
+    const startDate = new Date(`${fromStr}T00:00:00.000+07:00`);
+    const endDate = new Date(`${toStr}T23:59:59.999+07:00`);
+
+    const toVnYmd = (dt: Date) =>
+      new Date(dt.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+    const [
+      payments,
+      refunds,
+      withdrawals,
+      trips,
+      bookings,
+      newUsersCount,
+      newDriversCount,
+      pendingVerifications,
+      pendingWithdrawals,
+      pendingRefunds,
+    ] = await Promise.all([
+      this.prisma.payment.findMany({
+        where: {
+          status: 'COMPLETED',
+          createdAt: { gte: startDate, lte: endDate },
+        },
+        select: {
+          id: true,
+          amount: true,
+          paidAt: true,
+          createdAt: true,
+          booking: {
+            select: {
+              tripId: true,
+            },
+          },
+        },
+      }),
+      this.prisma.refundRequest.findMany({
+        where: {
+          status: 'COMPLETED',
+          processedAt: { gte: startDate, lte: endDate },
+        },
+        select: { id: true, amount: true, processedAt: true, createdAt: true },
+      }),
+      this.prisma.withdrawalRequest.findMany({
+        where: {
+          status: 'COMPLETED',
+          processedAt: { gte: startDate, lte: endDate },
+        },
+        select: { id: true, amount: true, processedAt: true, createdAt: true },
+      }),
+      this.prisma.trip.findMany({
+        where: {
+          createdAt: { gte: startDate, lte: endDate },
+        },
+        select: {
+          id: true,
+          driverId: true,
+          originAddress: true,
+          destinationAddress: true,
+          seatsOffered: true,
+          availableSeats: true,
+          status: true,
+          createdAt: true,
+          driver: {
+            select: {
+              id: true,
+              user: {
+                select: {
+                  fullname: true,
+                  avatarUrl: true,
+                  account: { select: { phone: true } },
+                },
+              },
+            },
+          },
+          bookings: {
+            select: {
+              id: true,
+              passengerCount: true,
+              status: true,
+              totalPrice: true,
+              payment: { select: { status: true, amount: true } },
+              review: { select: { rating: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.booking.findMany({
+        where: {
+          bookedAt: { gte: startDate, lte: endDate },
+        },
+        select: { id: true, status: true, passengerCount: true, bookedAt: true },
+      }),
+      this.prisma.user.count({
+        where: { createdAt: { gte: startDate, lte: endDate } },
+      }),
+      this.prisma.driver.count({
+        where: { user: { createdAt: { gte: startDate, lte: endDate } } },
+      }),
+      this.prisma.verificationRecord.count({
+        where: { status: VerificationStatus.PENDING },
+      }),
+      this.prisma.withdrawalRequest.count({
+        where: { status: 'PENDING' },
+      }),
+      this.prisma.refundRequest.count({
+        where: { status: 'PENDING' },
+      }),
+    ]);
+
+    // Tạo danh sách ngày liên tục trong khoảng [fromStr, toStr]
+    const dailyMap = new Map<
+      string,
+      { date: string; label: string; revenue: number; refunds: number; withdrawals: number; trips: number; bookings: number }
+    >();
+    const cursor = new Date(`${fromStr}T00:00:00.000Z`);
+    const endCursor = new Date(`${toStr}T00:00:00.000Z`);
+    let safety = 0;
+    while (cursor <= endCursor && safety < 366) {
+      const ymd = cursor.toISOString().slice(0, 10);
+      const [, mm, dd] = ymd.split('-');
+      dailyMap.set(ymd, {
+        date: ymd,
+        label: `${dd}/${mm}`,
+        revenue: 0,
+        refunds: 0,
+        withdrawals: 0,
+        trips: 0,
+        bookings: 0,
+      });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      safety++;
+    }
+
+    let grossRevenue = 0;
+    for (const p of payments) {
+      const amt = Number(p.amount);
+      grossRevenue += amt;
+      const ymd = toVnYmd(p.paidAt || p.createdAt);
+      const entry = dailyMap.get(ymd);
+      if (entry) entry.revenue += amt;
+    }
+
+    let refundedAmount = 0;
+    for (const r of refunds) {
+      const amt = Number(r.amount);
+      refundedAmount += amt;
+      const ymd = toVnYmd(r.processedAt || r.createdAt);
+      const entry = dailyMap.get(ymd);
+      if (entry) entry.refunds += amt;
+    }
+
+    let withdrawnAmount = 0;
+    for (const w of withdrawals) {
+      const amt = Number(w.amount);
+      withdrawnAmount += amt;
+      const ymd = toVnYmd(w.processedAt || w.createdAt);
+      const entry = dailyMap.get(ymd);
+      if (entry) entry.withdrawals += amt;
+    }
+
+    const tripStatusBreakdown = {
+      COMPLETED: 0,
+      IN_PROGRESS: 0,
+      PUBLISHED: 0,
+      CANCELLED: 0,
+      OTHER: 0,
+    };
+
+    let occupancySum = 0;
+    let occupancyCount = 0;
+
+    const routeMap = new Map<
+      string,
+      { route: string; tripCount: number; passengerCount: number; revenue: number }
+    >();
+    const driverMap = new Map<
+      number,
+      {
+        driverId: number;
+        fullname: string;
+        phone: string;
+        avatarUrl: string | null;
+        tripCount: number;
+        completedTrips: number;
+        revenue: number;
+        ratingSum: number;
+        ratingCount: number;
+      }
+    >();
+
+    for (const t of trips) {
+      const ymd = toVnYmd(t.createdAt);
+      const entry = dailyMap.get(ymd);
+      if (entry) entry.trips += 1;
+
+      if (t.status === 'COMPLETED') tripStatusBreakdown.COMPLETED++;
+      else if (t.status === 'IN_PROGRESS') tripStatusBreakdown.IN_PROGRESS++;
+      else if (
+        t.status === 'PUBLISHED' ||
+        t.status === 'OPEN_FOR_BOOKING' ||
+        t.status === 'PARTIALLY_BOOKED' ||
+        t.status === 'FULL'
+      ) {
+        tripStatusBreakdown.PUBLISHED++;
+      } else if (t.status === 'CANCELLED') tripStatusBreakdown.CANCELLED++;
+      else tripStatusBreakdown.OTHER++;
+
+      if (t.seatsOffered > 0 && t.status !== 'CANCELLED') {
+        const occupied = Math.max(0, t.seatsOffered - t.availableSeats);
+        occupancySum += (occupied / t.seatsOffered) * 100;
+        occupancyCount++;
+      }
+
+      let tripRevenue = 0;
+      let tripPassengers = 0;
+      for (const b of t.bookings) {
+        if (b.status !== 'CANCELLED' && b.status !== 'NO_SHOW') {
+          tripPassengers += b.passengerCount;
+        }
+        if (b.payment?.status === 'COMPLETED') {
+          tripRevenue += Number(b.payment.amount);
+        }
+      }
+
+      const shortOrigin = t.originAddress.split(',')[0].trim();
+      const shortDest = t.destinationAddress.split(',')[0].trim();
+      const routeKey = `${shortOrigin} ➔ ${shortDest}`;
+      const existingRoute = routeMap.get(routeKey) || {
+        route: routeKey,
+        tripCount: 0,
+        passengerCount: 0,
+        revenue: 0,
+      };
+      existingRoute.tripCount += 1;
+      existingRoute.passengerCount += tripPassengers;
+      existingRoute.revenue += tripRevenue;
+      routeMap.set(routeKey, existingRoute);
+
+      const dEntry = driverMap.get(t.driverId) || {
+        driverId: t.driverId,
+        fullname: t.driver.user.fullname,
+        phone: t.driver.user.account?.phone || '',
+        avatarUrl: t.driver.user.avatarUrl,
+        tripCount: 0,
+        completedTrips: 0,
+        revenue: 0,
+        ratingSum: 0,
+        ratingCount: 0,
+      };
+      dEntry.tripCount += 1;
+      if (t.status === 'COMPLETED') dEntry.completedTrips += 1;
+      dEntry.revenue += tripRevenue;
+      for (const b of t.bookings) {
+        if (b.review?.rating) {
+          dEntry.ratingSum += b.review.rating;
+          dEntry.ratingCount += 1;
+        }
+      }
+      driverMap.set(t.driverId, dEntry);
+    }
+
+    let cancelledBookings = 0;
+    for (const b of bookings) {
+      if (b.status === 'CANCELLED' || b.status === 'NO_SHOW') cancelledBookings++;
+      if (b.bookedAt) {
+        const ymd = toVnYmd(b.bookedAt);
+        const entry = dailyMap.get(ymd);
+        if (entry) entry.bookings += 1;
+      }
+    }
+
+    const topRoutes = Array.from(routeMap.values())
+      .sort((a, b) => b.tripCount - a.tripCount || b.revenue - a.revenue)
+      .slice(0, 5);
+
+    const topDrivers = Array.from(driverMap.values())
+      .map((d) => ({
+        driverId: d.driverId,
+        fullname: d.fullname,
+        phone: d.phone,
+        avatarUrl: d.avatarUrl,
+        tripCount: d.tripCount,
+        completedTrips: d.completedTrips,
+        revenue: d.revenue,
+        ratingAvg: d.ratingCount > 0 ? Number((d.ratingSum / d.ratingCount).toFixed(1)) : null,
+      }))
+      .sort((a, b) => b.revenue - a.revenue || b.tripCount - a.tripCount)
+      .slice(0, 5);
+
+    return {
+      period: {
+        range,
+        from: fromStr,
+        to: toStr,
+      },
+      kpis: {
+        grossRevenue,
+        refundedAmount,
+        netRevenue: grossRevenue - refundedAmount,
+        withdrawnAmount,
+        totalTrips: trips.length,
+        completedTrips: tripStatusBreakdown.COMPLETED,
+        cancelledTrips: tripStatusBreakdown.CANCELLED,
+        avgSeatOccupancyPct:
+          occupancyCount > 0 ? Math.round(occupancySum / occupancyCount) : 0,
+        totalBookings: bookings.length,
+        cancelledBookings,
+        cancellationRatePct:
+          bookings.length > 0
+            ? Math.round((cancelledBookings / bookings.length) * 100)
+            : 0,
+        newUsers: newUsersCount,
+        newDrivers: newDriversCount,
+      },
+      dailySeries: Array.from(dailyMap.values()),
+      tripStatusBreakdown,
+      topRoutes,
+      topDrivers,
+      pendingAlerts: {
+        pendingVerifications,
+        pendingWithdrawals,
+        pendingRefunds,
+      },
     };
   }
 }

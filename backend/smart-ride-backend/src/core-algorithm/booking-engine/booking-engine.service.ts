@@ -667,7 +667,6 @@ export class BookingEngineService implements OnModuleDestroy {
             ],
           });
         }
-
         return {
           createdBooking,
           savedRouteStops,

@@ -1,6 +1,36 @@
 import axios from 'axios';
 
 export const API_BASE_URL = 'http://localhost:3000/api';
+export const ADMIN_TOKEN_STORAGE_KEY = 'smartride_admin_token';
+export const ADMIN_UNAUTHORIZED_EVENT = 'smartride:admin-unauthorized';
+
+/**
+ * Đọc thời điểm hết hạn (ms) từ JWT access token; trả về null nếu không parse được.
+ */
+export function getTokenExpiryMs(token: string): number | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    return typeof payload?.exp === 'number' ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTokenExpired(token: string): boolean {
+  const expiryMs = getTokenExpiryMs(token);
+  return expiryMs !== null && expiryMs <= Date.now();
+}
+
+export function notifyUnauthorized() {
+  if (localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY)) {
+    localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+  }
+  window.dispatchEvent(new CustomEvent(ADMIN_UNAUTHORIZED_EVENT));
+}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -10,7 +40,7 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('smartride_admin_token');
+  const token = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -32,7 +62,14 @@ api.interceptors.response.use(
     }
     return response;
   },
-  (error) => Promise.reject(error),
+  (error) => {
+    const status = error?.response?.status;
+    const requestUrl = String(error?.config?.url || '');
+    if (status === 401 && !requestUrl.includes('/auth/login')) {
+      notifyUnauthorized();
+    }
+    return Promise.reject(error);
+  },
 );
 
 /**
@@ -47,13 +84,18 @@ export async function fetchSecureImageBlob(securePath: string): Promise<string> 
   }
 
   try {
-    const token = localStorage.getItem('smartride_admin_token');
+    const token = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
     const fullUrl = securePath.startsWith('/') ? `http://localhost:3000${securePath}` : `http://localhost:3000/${securePath}`;
     const response = await fetch(fullUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
       },
     });
+
+    if (response.status === 401) {
+      notifyUnauthorized();
+      return '';
+    }
 
     if (!response.ok) {
       throw new Error('Không thể tải ảnh tài liệu');

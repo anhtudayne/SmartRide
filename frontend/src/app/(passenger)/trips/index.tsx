@@ -44,6 +44,7 @@ import {
   ArrowRight,
   NavigationArrow,
   Clock,
+  CreditCard,
 } from 'phosphor-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';

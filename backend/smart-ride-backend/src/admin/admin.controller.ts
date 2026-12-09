@@ -143,6 +143,17 @@ export class AdminController {
     return this.adminService.uploadAdminImage(file);
   }
 
+  @Get('statistics')
+  @ApiOperation({ summary: 'Lấy dữ liệu thống kê tổng quan cho Admin Dashboard' })
+  @ApiResponse({ status: 200, description: 'Số liệu KPI, biểu đồ theo ngày, top tuyến đường & tài xế' })
+  getStatistics(
+    @Query('range') range?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.adminService.getStatistics({ range, from, to });
+  }
+
   @Get('transactions')
   @ApiOperation({ summary: 'Lấy danh sách lịch sử giao dịch & doanh thu toàn hệ thống' })
   @ApiResponse({ status: 200, description: 'Danh sách giao dịch tài chính' })
@@ -206,6 +217,16 @@ export class AdminController {
     return this.adminService.exportBulkTransfer(status || 'PENDING');
   }
 
+  @Post('withdrawals/confirm-bulk-exported')
+  @ApiOperation({ summary: 'Xác nhận đã chuyển khoản cho tất cả yêu cầu rút tiền đã xuất file Bulk Transfer trong ngày' })
+  @ApiResponse({ status: 200, description: 'Kết quả xác nhận hàng loạt' })
+  confirmBulkExportedWithdrawals(
+    @CurrentUser('userId') adminUserId: number,
+    @Body() body?: { date?: string },
+  ) {
+    return this.adminService.confirmBulkExportedWithdrawals(adminUserId, body?.date);
+  }
+
   @Get('refunds')
   @ApiOperation({ summary: 'Lấy danh sách yêu cầu hoàn tiền của hành khách' })
   @ApiResponse({ status: 200, description: 'Danh sách yêu cầu hoàn tiền' })
@@ -250,5 +271,15 @@ export class AdminController {
   @ApiResponse({ status: 200, description: 'Dữ liệu file bulk refund' })
   exportBulkRefunds(@Query('status') status?: RefundStatus) {
     return this.adminService.exportBulkRefunds(status || 'PENDING');
+  }
+
+  @Post('refunds/confirm-bulk-exported')
+  @ApiOperation({ summary: 'Xác nhận đã chuyển khoản cho tất cả yêu cầu hoàn tiền đã xuất file Bulk Transfer trong ngày' })
+  @ApiResponse({ status: 200, description: 'Kết quả xác nhận hàng loạt' })
+  confirmBulkExportedRefunds(
+    @CurrentUser('userId') adminUserId: number,
+    @Body() body?: { date?: string },
+  ) {
+    return this.adminService.confirmBulkExportedRefunds(adminUserId, body?.date);
   }
 }

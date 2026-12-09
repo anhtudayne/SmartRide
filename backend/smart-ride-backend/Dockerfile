@@ -1,9 +1,11 @@
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
+
+RUN apk add --no-cache openssl
 
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci
+RUN npm install --no-audit --no-fund
 
 COPY prisma ./prisma
 RUN npx prisma generate
@@ -11,7 +13,9 @@ RUN npx prisma generate
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
+
+RUN apk add --no-cache openssl
 
 WORKDIR /app
 

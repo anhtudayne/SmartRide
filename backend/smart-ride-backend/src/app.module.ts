@@ -19,6 +19,7 @@ import { MatchingModule } from './matching/matching.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { CoreAlgorithmModule } from './core-algorithm/core-algorithm.module.js';
 import { ChatModule } from './chat/chat.module.js';
+import { HealthController } from './health/health.controller.js';
 
 @Module({
   imports: [
@@ -91,5 +92,6 @@ import { ChatModule } from './chat/chat.module.js';
     AdminModule,
     ChatModule,
   ],
+  controllers: [HealthController],
 })
 export class AppModule {}

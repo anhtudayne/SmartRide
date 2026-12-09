@@ -43,6 +43,14 @@ export class DriversController {
     return this.driversService.getDriverProfile(userId);
   }
 
+  @Get(':id/public-profile')
+  @ApiOperation({ summary: 'Lấy thông tin công khai của tài xế, ảnh xe và đánh giá từ hành khách' })
+  @ApiResponse({ status: 200, description: 'Thông tin công khai & danh sách đánh giá tài xế' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy tài xế' })
+  getDriverPublicProfile(@Param('id', ParseIntPipe) driverId: number) {
+    return this.driversService.getDriverPublicProfile(driverId);
+  }
+
   @Get('documents')
   @ApiOperation({ summary: 'Danh sách hồ sơ, giấy tờ lái xe' })
   @ApiResponse({ status: 200, description: 'Danh sách giấy tờ' })
