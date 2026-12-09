@@ -46,9 +46,6 @@ import {
   Calendar,
   CurrencyCircleDollar,
   Users,
-  Lightning,
-  Scales,
-  UserFocus,
   Check,
   Plus,
   Minus,
@@ -63,13 +60,10 @@ import {
   PaperPlaneTilt,
   ShieldCheck,
   ArrowLeft,
-  Warning,
-  Timer,
   Car,
   MapTrifold,
   CheckCircle,
   Info,
-  ArrowsCounterClockwise,
   CalendarBlank,
   Camera,
   Images,
@@ -87,14 +81,11 @@ import { Colors, BRAND_COLOR, BACKGROUND, TEXT_PRIMARY, TEXT_SECONDARY, BORDER_C
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
-import { LocationInput, SelectedLocation } from '@/components/input/LocationInput';
 import { CalendarDatePickerModal } from '@/components/common/CalendarDatePickerModal';
 import { useRouteOptions, useZonePreview, useCreateTrip, useMyVehicles } from '@/hooks/useTrip';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { tripService } from '@/services/tripService';
 import { LUGGAGE_POLICY_LIST, getLuggagePolicyMeta, type LuggagePolicyType } from '@/utils/luggagePolicy';
-import polyline from '@mapbox/polyline';
-import { SmartMapView, MarkerPoint, MapPolygon, SmartMapViewRefHandle } from '@/components/map/SmartMapView';
 import { Step1LocationGrab } from '@/components/trip/Step1LocationGrab';
 import { Step2RouteGrab } from '@/components/trip/Step2RouteGrab';
 import { Step3ZoneGrab } from '@/components/trip/Step3ZoneGrab';
@@ -148,33 +139,6 @@ const STEPS = [
   { label: 'Phạm vi', icon: MapTrifold },
   { label: 'Cấu hình', icon: CirclesThreePlus },
   { label: 'Xác nhận', icon: CheckCircle },
-];
-
-const PICKUP_OPTIONS = [10, 15, 20, 30] as const;
-const DROPOFF_OPTIONS = [10, 15, 20, 30] as const;
-
-const OPTIMIZATION_MODES = [
-  {
-    value: 'FAST' as const,
-    label: 'Nhanh nhất',
-    desc: 'Ưu tiên thời gian tài xế, ít vòng đón',
-    icon: Lightning,
-    color: Colors.warning.main,
-  },
-  {
-    value: 'BALANCED' as const,
-    label: 'Cân bằng',
-    desc: 'Cân bằng giữa tài xế và hành khách',
-    icon: Scales,
-    color: BRAND_COLOR,
-  },
-  {
-    value: 'PASSENGER_FIRST' as const,
-    label: 'Ưu tiên khách',
-    desc: 'Tối ưu trải nghiệm hành khách',
-    icon: UserFocus,
-    color: Colors.info.main,
-  },
 ];
 
 const LUGGAGE_ICON_MAP: Record<LuggagePolicyType, any> = {
@@ -277,6 +241,40 @@ export default function CreateTripScreen() {
   const luggagePolicy = watch('luggagePolicy');
   const bookingCutoffMin = watch('bookingCutoffMin');
   const selectedRouteIdx = watch('selectedRouteIndex');
+  const selectedVehicleId = watch('vehicleId');
+
+  // Tính giới hạn số ghế hành khách tối đa theo sức chứa xe thực tế (trừ 1 ghế tài xế)
+  const selectedVehicle = useMemo(
+    () => driverVehicles.find((v) => v.id === selectedVehicleId) ?? driverVehicles[0],
+    [driverVehicles, selectedVehicleId],
+  );
+  const maxSeatsForVehicle = useMemo(() => {
+    const cap = selectedVehicle?.seatCapacity;
+    if (typeof cap === 'number' && cap > 1) {
+      return Math.min(8, Math.max(1, cap - 1));
+    }
+    return 6;
+  }, [selectedVehicle?.seatCapacity]);
+
+  // Tự động giới hạn lại seatsOffered khi đổi sang xe có sức chứa nhỏ hơn
+  useEffect(() => {
+    if (seatsOffered > maxSeatsForVehicle) {
+      setValue('seatsOffered', maxSeatsForVehicle);
+    }
+  }, [maxSeatsForVehicle, seatsOffered, setValue]);
+
+  // Reset polyline & thông số tuyến cũ ngay khi tài xế thay đổi điểm đi hoặc điểm đến ở Bước 1
+  const prevRouteCoordsRef = useRef<string>('');
+  useEffect(() => {
+    const coordKey = `${originLat.toFixed(5)},${originLng.toFixed(5)}->${destLat.toFixed(5)},${destLng.toFixed(5)}`;
+    if (prevRouteCoordsRef.current && prevRouteCoordsRef.current !== coordKey) {
+      setValue('selectedRouteIndex', 0);
+      setValue('encodedPolyline', '');
+      setValue('routeDistanceM', 0);
+      setValue('routeDurationSec', 0);
+    }
+    prevRouteCoordsRef.current = coordKey;
+  }, [originLat, originLng, destLat, destLng, setValue]);
 
   // Route options query
   const isSameCoords =
@@ -306,24 +304,26 @@ export default function CreateTripScreen() {
   // Create trip mutation
   const createTripMutation = useCreateTrip();
 
-  // Select route when options load
+  // Luôn đồng bộ tuyến tối ưu mới nhất mỗi khi VietMap trả về cho cặp điểm A -> B hiện tại
   useEffect(() => {
     const raw = routeOptionsQuery.data;
     const routes = Array.isArray(raw) ? raw : (raw as any)?.routes;
-    if (routes && routes.length > 0 && !getValues('encodedPolyline')) {
+    if (routes && routes.length > 0) {
       const route = routes[0];
-      setValue('selectedRouteIndex', 0);
-      setValue('encodedPolyline', route.polyline);
-      setValue('routeDistanceM', route.distanceM);
-      setValue('routeDurationSec', route.durationSec);
-      // Gợi ý giá theo km
-      const km = route.distanceM / 1000;
-      const suggestedPrice = Math.round((km * 800) / 10000) * 10000; // ~800đ/km rounded
-      if (suggestedPrice > 10000) {
-        setValue('pricePerSeat', suggestedPrice);
+      if (route?.polyline && route.polyline !== getValues('encodedPolyline')) {
+        setValue('selectedRouteIndex', 0);
+        setValue('encodedPolyline', route.polyline);
+        setValue('routeDistanceM', route.distanceM);
+        setValue('routeDurationSec', route.durationSec);
+        // Gợi ý giá theo km (~800đ/km làm tròn bội 10.000đ)
+        const km = route.distanceM / 1000;
+        const suggestedPrice = Math.round((km * 800) / 10000) * 10000;
+        if (suggestedPrice > 10000) {
+          setValue('pricePerSeat', suggestedPrice);
+        }
       }
     }
-  }, [routeOptionsQuery.data]);
+  }, [routeOptionsQuery.data, getValues, setValue]);
 
   // Quy tắc chốt lịch (R2/R3): Chuyến đi cần có giờ đến đích cách hiện tại tối thiểu 24 giờ
   // để hệ thống mở bán và hành khách có thể tìm thấy & đặt chỗ trước mốc tự động chốt lịch.
@@ -712,7 +712,8 @@ export default function CreateTripScreen() {
         pricePerSeat: data.pricePerSeat,
         optimizationMode: data.optimizationMode,
         acceptanceStrategy: data.acceptanceStrategy,
-        bookingCutoffMin: data.bookingCutoffMin,
+        bookingCutoffMin: data.bookingCutoffMin ?? 1440,
+        freezeBeforeMin: data.freezeBeforeMin ?? 1440,
         luggagePolicy: data.luggagePolicy,
         driverNote: data.driverNote,
         images: data.images && data.images.length > 0 ? data.images : [],
@@ -876,6 +877,7 @@ export default function CreateTripScreen() {
                 vehicleId={watch('vehicleId')}
                 driverVehicles={driverVehicles}
                 seatsOffered={seatsOffered}
+                maxSeatsForVehicle={maxSeatsForVehicle}
                 pricePerSeat={pricePerSeat}
                 optimizationMode={optimizationMode}
                 luggagePolicy={luggagePolicy}
@@ -971,272 +973,7 @@ export default function CreateTripScreen() {
 }
 
 // ════════════════════════════════════════════════════════════════
-// STEP 1: Chọn điểm đi / đến
-// ════════════════════════════════════════════════════════════════
-
-function Step1Location({ control, setValue, originAddr, destAddr }: any) {
-  const handleOriginSelect = useCallback((loc: SelectedLocation) => {
-    setValue('originAddress', loc.address);
-    setValue('originLat', loc.lat);
-    setValue('originLng', loc.lng);
-  }, []);
-
-  const handleDestSelect = useCallback((loc: SelectedLocation) => {
-    setValue('destinationAddress', loc.address);
-    setValue('destinationLat', loc.lat);
-    setValue('destinationLng', loc.lng);
-  }, []);
-
-  return (
-    <Animated.View entering={FadeInDown.duration(300)}>
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <NavigationArrow size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Điểm xuất phát</Text>
-        </View>
-        <LocationInput
-          placeholder="Nhập điểm xuất phát..."
-          initialValue={originAddr}
-          onSelectLocation={handleOriginSelect}
-        />
-        {originAddr ? (
-          <View style={stepStyles.selectedBadge}>
-            <CheckCircle size={14} color={Colors.success.main} weight="fill" />
-            <Text style={stepStyles.selectedText} numberOfLines={2}>{originAddr}</Text>
-          </View>
-        ) : null}
-      </View>
-
-      <View style={stepStyles.dividerLine}>
-        <View style={stepStyles.dividerDot} />
-        <View style={stepStyles.dividerDash} />
-        <View style={stepStyles.dividerDot} />
-      </View>
-
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <MapPin size={20} color={Colors.error.main} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Điểm đến</Text>
-        </View>
-        <LocationInput
-          placeholder="Nhập điểm đến..."
-          initialValue={destAddr}
-          onSelectLocation={handleDestSelect}
-        />
-        {destAddr ? (
-          <View style={stepStyles.selectedBadge}>
-            <CheckCircle size={14} color={Colors.success.main} weight="fill" />
-            <Text style={stepStyles.selectedText} numberOfLines={2}>{destAddr}</Text>
-          </View>
-        ) : null}
-      </View>
-
-      <View style={stepStyles.tipCard}>
-        <Info size={16} color={Colors.info.main} />
-        <Text style={stepStyles.tipText}>
-          Bạn có thể chọn vị trí trên bản đồ hoặc dùng vị trí hiện tại. Khoảng cách tối thiểu 20km.
-        </Text>
-      </View>
-    </Animated.View>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════
-// STEP 2: Chọn tuyến đường
-// ════════════════════════════════════════════════════════════════
-
-function Step2Route({
-  routeOptions,
-  isLoading,
-  selectedIndex,
-  onSelect,
-  originLat,
-  originLng,
-  destLat,
-  destLng,
-}: {
-  routeOptions?: any;
-  isLoading: boolean;
-  selectedIndex: number;
-  onSelect: (idx: number) => void;
-  originLat: number;
-  originLng: number;
-  destLat: number;
-  destLng: number;
-}) {
-  const routes: any[] = useMemo(() => {
-    if (Array.isArray(routeOptions)) return routeOptions;
-    if (Array.isArray((routeOptions as any)?.routes)) return (routeOptions as any).routes;
-    return [];
-  }, [routeOptions]);
-
-  const selectedRoute = routes[selectedIndex] || routes[0];
-
-  const routeCoordinates: [number, number][] = useMemo(() => {
-    if (!selectedRoute?.polyline) return [];
-    try {
-      // @mapbox/polyline decode trả về mảng [lat, lng], VietMap cần [lng, lat]
-      const decoded = polyline.decode(selectedRoute.polyline);
-      return decoded.map(([lat, lng]: [number, number]) => [lng, lat] as [number, number]);
-    } catch {
-      return [];
-    }
-  }, [selectedRoute?.polyline]);
-
-  const mapMarkers: MarkerPoint[] = useMemo(() => {
-    const list: MarkerPoint[] = [];
-    if (originLat && originLng) {
-      list.push({
-        id: 'origin',
-        lat: originLat,
-        lng: originLng,
-        title: 'Điểm xuất phát',
-        type: 'origin',
-        color: '#0066FF',
-      });
-    }
-    if (destLat && destLng) {
-      list.push({
-        id: 'dest',
-        lat: destLat,
-        lng: destLng,
-        title: 'Điểm đến',
-        type: 'destination',
-        color: '#EF4444',
-      });
-    }
-    return list;
-  }, [originLat, originLng, destLat, destLng]);
-
-  const mapCenter: [number, number] = useMemo(() => {
-    if (originLng && originLat) return [originLng, originLat];
-    return [108.7924, 15.1205];
-  }, [originLat, originLng]);
-
-  if (isLoading) {
-    return (
-      <Animated.View entering={FadeIn} style={stepStyles.loadingContainer}>
-        <ActivityIndicator size="large" color={BRAND_COLOR} />
-        <Text style={stepStyles.loadingText}>Đang tính toán tuyến đường VietMap tối ưu...</Text>
-      </Animated.View>
-    );
-  }
-
-  if (routes.length === 0) {
-    return (
-      <Animated.View entering={FadeIn} style={stepStyles.emptyContainer}>
-        <Warning size={48} color={Colors.warning.main} />
-        <Text style={stepStyles.emptyTitle}>Không tìm thấy tuyến đường</Text>
-        <Text style={stepStyles.emptyText}>
-          Vui lòng kiểm tra lại điểm đi và điểm đến ở bước trước.
-        </Text>
-      </Animated.View>
-    );
-  }
-
-  return (
-    <Animated.View entering={FadeInDown.duration(300)}>
-      {/* ─── Bản đồ xem trước lộ trình đã chọn ─── */}
-      <View style={stepStyles.mapWrapper}>
-        <SmartMapView
-          initialCenter={mapCenter}
-          initialZoom={7}
-          routeCoordinates={routeCoordinates}
-          routeColor={BRAND_COLOR}
-          markers={mapMarkers}
-        />
-        {selectedRoute && (
-          <View style={stepStyles.mapOverlayBadge}>
-            <Text style={stepStyles.mapOverlayBadgeText}>
-              {(selectedRoute.distanceM / 1000).toFixed(1)} km • {Math.round(selectedRoute.durationSec / 60)} phút
-            </Text>
-          </View>
-        )}
-      </View>
-
-      <View style={stepStyles.sectionHeader}>
-        <FlowArrow size={20} color={BRAND_COLOR} weight="fill" />
-        <Text style={stepStyles.sectionTitle}>Chọn tuyến đường ({routes.length} phương án)</Text>
-      </View>
-      <Text style={stepStyles.sectionDesc}>
-        Chạm vào tuyến bạn muốn đi. Thời gian và khoảng cách đã bao gồm tình trạng giao thông.
-      </Text>
-
-      {routes.map((route: any, idx: number) => {
-        const isSelected = idx === selectedIndex;
-        const km = (route.distanceM / 1000).toFixed(1);
-        const hours = Math.floor(route.durationSec / 3600);
-        const mins = Math.round((route.durationSec % 3600) / 60);
-
-        return (
-          <Animated.View key={idx} entering={FadeInDown.delay(idx * 80)}>
-            <Pressable
-              onPress={() => onSelect(idx)}
-              style={[
-                stepStyles.routeCard,
-                isSelected && stepStyles.routeCardSelected,
-              ]}
-            >
-              <View style={stepStyles.routeCardHeader}>
-                <View style={[
-                  stepStyles.routeBadge,
-                  isSelected && stepStyles.routeBadgeSelected,
-                ]}>
-                  <Text style={[
-                    stepStyles.routeBadgeText,
-                    isSelected && stepStyles.routeBadgeTextSelected,
-                  ]}>
-                    {idx === 0 ? 'Khuyên dùng' : `Tuyến ${idx + 1}`}
-                  </Text>
-                </View>
-                {isSelected && (
-                  <CheckCircle size={22} color={BRAND_COLOR} weight="fill" />
-                )}
-              </View>
-
-              <View style={stepStyles.routeStats}>
-                <View style={stepStyles.routeStat}>
-                  <Clock size={16} color={isSelected ? BRAND_COLOR : TEXT_SECONDARY} />
-                  <Text style={[stepStyles.routeStatValue, isSelected && { color: BRAND_COLOR }]}>
-                    {hours > 0 ? `${hours}h${mins > 0 ? mins + 'p' : ''}` : `${mins}p`}
-                  </Text>
-                </View>
-                <View style={stepStyles.routeStatDivider} />
-                <View style={stepStyles.routeStat}>
-                  <NavigationArrow size={16} color={isSelected ? BRAND_COLOR : TEXT_SECONDARY} />
-                  <Text style={[stepStyles.routeStatValue, isSelected && { color: BRAND_COLOR }]}>
-                    {km} km
-                  </Text>
-                </View>
-              </View>
-
-              <View style={stepStyles.routeTags}>
-                {route.hasToll && (
-                  <View style={stepStyles.routeTag}>
-                    <Text style={stepStyles.routeTagText}>💰 Cao tốc</Text>
-                  </View>
-                )}
-                {route.hasCongestion && (
-                  <View style={[stepStyles.routeTag, { backgroundColor: Colors.warning.light }]}>
-                    <Text style={[stepStyles.routeTagText, { color: Colors.warning.dark }]}>⚠️ Kẹt xe</Text>
-                  </View>
-                )}
-                {!route.hasToll && !route.hasCongestion && (
-                  <View style={[stepStyles.routeTag, { backgroundColor: Colors.success.light }]}>
-                    <Text style={[stepStyles.routeTagText, { color: Colors.success.dark }]}>✅ Thông thoáng</Text>
-                  </View>
-                )}
-              </View>
-            </Pressable>
-          </Animated.View>
-        );
-      })}
-    </Animated.View>
-  );
-}
-
-// ════════════════════════════════════════════════════════════════
-// STEP 3: Phạm vi đón / trả
+// HELPER: Sinh đa giác vòng tròn trắc địa (fallback cho Step3ZoneGrab)
 // ════════════════════════════════════════════════════════════════
 
 /**
@@ -1307,562 +1044,6 @@ export function generateClientGeodesicCircle(
   };
 }
 
-interface Step3ZoneRangeProps {
-  pickupMin: number;
-  dropoffMin: number;
-  onPickupChange: (v: number) => void;
-  onDropoffChange: (v: number) => void;
-  pickupLoading: boolean;
-  dropoffLoading: boolean;
-  pickupGeoJson?: any;
-  dropoffGeoJson?: any;
-  originCoords: { lat: number; lng: number };
-  destCoords: { lat: number; lng: number };
-  hasError?: boolean;
-  onRetry?: () => void;
-}
-
-function Step3ZoneRange({
-  pickupMin,
-  dropoffMin,
-  onPickupChange,
-  onDropoffChange,
-  pickupLoading,
-  dropoffLoading,
-  pickupGeoJson,
-  dropoffGeoJson,
-  originCoords,
-  destCoords,
-  hasError = false,
-  onRetry,
-}: Step3ZoneRangeProps) {
-  const mapRef = useRef<SmartMapViewRefHandle>(null);
-  const [focusMode, setFocusMode] = useState<'origin' | 'dest' | 'both'>('origin');
-
-  const isLoading = pickupLoading || dropoffLoading;
-
-  // Effective Polygons: Sử dụng dữ liệu Mapbox nếu có, tự động fallback vòng tròn trắc địa nếu mạng chậm/lỗi
-  const effectivePickupGeoJson = useMemo(() => {
-    if (pickupGeoJson && Array.isArray(pickupGeoJson.features) && pickupGeoJson.features.length > 0) {
-      return pickupGeoJson;
-    }
-    if (originCoords.lat && originCoords.lng && pickupMin > 0) {
-      return generateClientGeodesicCircle(originCoords, pickupMin);
-    }
-    return null;
-  }, [pickupGeoJson, originCoords, pickupMin]);
-
-  const effectiveDropoffGeoJson = useMemo(() => {
-    if (dropoffGeoJson && Array.isArray(dropoffGeoJson.features) && dropoffGeoJson.features.length > 0) {
-      return dropoffGeoJson;
-    }
-    if (destCoords.lat && destCoords.lng && dropoffMin > 0) {
-      return generateClientGeodesicCircle(destCoords, dropoffMin);
-    }
-    return null;
-  }, [dropoffGeoJson, destCoords, dropoffMin]);
-
-  const pickupProps = effectivePickupGeoJson?.features?.[0]?.properties;
-  const isFallback = Boolean(
-    pickupProps?.isFallback ||
-      pickupProps?.isClientFallback ||
-      hasError,
-  );
-
-  // Tự động framing camera ngay khi vào Step 3 và toạ độ sẵn sàng
-  useEffect(() => {
-    if (!mapRef.current) return;
-    if (originCoords.lat && originCoords.lng) {
-      const timer = setTimeout(() => {
-        mapRef.current?.flyTo([originCoords.lng, originCoords.lat], 12.5, 600);
-      }, 150);
-      return () => clearTimeout(timer);
-    }
-  }, [originCoords.lat, originCoords.lng]);
-
-  // Polygons cho vùng đón (xanh lá) và vùng trả (đỏ cam)
-  const mapPolygons: MapPolygon[] = useMemo(() => {
-    const list: MapPolygon[] = [];
-    if (effectivePickupGeoJson) {
-      list.push({
-        id: 'pickup_zone',
-        geoJson: effectivePickupGeoJson,
-        fillColor: '#00C853',
-        fillOpacity: 0.22,
-        strokeColor: '#00C853',
-        strokeWidth: 2,
-      });
-    }
-    if (effectiveDropoffGeoJson) {
-      list.push({
-        id: 'dropoff_zone',
-        geoJson: effectiveDropoffGeoJson,
-        fillColor: '#FF3B30',
-        fillOpacity: 0.22,
-        strokeColor: '#FF3B30',
-        strokeWidth: 2,
-      });
-    }
-    return list;
-  }, [effectivePickupGeoJson, effectiveDropoffGeoJson]);
-
-  // Marker cho điểm đón (S) và điểm trả (B)
-  const mapMarkers: MarkerPoint[] = useMemo(() => {
-    const list: MarkerPoint[] = [];
-    if (originCoords.lat && originCoords.lng) {
-      list.push({
-        id: 'origin_point',
-        lat: originCoords.lat,
-        lng: originCoords.lng,
-        title: 'Điểm xuất phát (S)',
-        type: 'origin',
-        color: '#00C853',
-      });
-    }
-    if (destCoords.lat && destCoords.lng) {
-      list.push({
-        id: 'dest_point',
-        lat: destCoords.lat,
-        lng: destCoords.lng,
-        title: 'Điểm đến (B)',
-        type: 'destination',
-        color: '#FF3B30',
-      });
-    }
-    return list;
-  }, [originCoords, destCoords]);
-
-  const handleFocus = (mode: 'origin' | 'dest' | 'both') => {
-    setFocusMode(mode);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (!mapRef.current) return;
-    if (mode === 'origin' && originCoords.lat && originCoords.lng) {
-      mapRef.current.flyTo([originCoords.lng, originCoords.lat], 13);
-    } else if (mode === 'dest' && destCoords.lat && destCoords.lng) {
-      mapRef.current.flyTo([destCoords.lng, destCoords.lat], 13);
-    } else if (originCoords.lat && destCoords.lat) {
-      const minLng = Math.min(originCoords.lng, destCoords.lng);
-      const maxLng = Math.max(originCoords.lng, destCoords.lng);
-      const minLat = Math.min(originCoords.lat, destCoords.lat);
-      const maxLat = Math.max(originCoords.lat, destCoords.lat);
-      mapRef.current.fitBounds([maxLng, maxLat], [minLng, minLat], 40);
-    }
-  };
-
-  const initialCenter: [number, number] = useMemo(() => {
-    if (originCoords.lng && originCoords.lat) {
-      return [originCoords.lng, originCoords.lat];
-    }
-    return [106.7009, 10.7769];
-  }, [originCoords]);
-
-  return (
-    <Animated.View entering={FadeInDown.duration(300)}>
-      {/* ── Thông báo lỗi và nút thử lại khi không thể kết nối Mapbox ── */}
-      {hasError && (
-        <View style={zoneStyles.errorBanner}>
-          <View style={zoneStyles.errorBannerContent}>
-            <Warning size={20} color="#D97706" weight="fill" />
-            <View style={{ flex: 1, marginLeft: 8 }}>
-              <Text style={zoneStyles.errorBannerTitle}>Không thể kết nối dịch vụ Mapbox</Text>
-              <Text style={zoneStyles.errorBannerDesc}>
-                Đang hiển thị bán kính ước lượng. Bạn vẫn có thể tiếp tục đăng chuyến bình thường.
-              </Text>
-            </View>
-          </View>
-          {onRetry && (
-            <Pressable style={zoneStyles.retryButton} onPress={onRetry}>
-              <ArrowsCounterClockwise size={14} color="#FFFFFF" weight="bold" />
-              <Text style={zoneStyles.retryButtonText}>Thử lại</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-
-      {/* ── 1. Thẻ thông tin Vùng Isochrone (Mapbox Driving) ── */}
-      <View style={zoneStyles.infoCard}>
-        <View style={zoneStyles.infoHeader}>
-          <View style={zoneStyles.infoTitleRow}>
-            <Sparkle size={18} color={BRAND_COLOR} weight="fill" />
-            <Text style={zoneStyles.infoTitle}>Vùng đón/trả Isochrone</Text>
-          </View>
-          <View
-            style={[
-              zoneStyles.statusBadge,
-              isFallback ? zoneStyles.statusBadgeFallback : zoneStyles.statusBadgeSuccess,
-            ]}
-          >
-            {isLoading ? (
-              <ActivityIndicator size="small" color={BRAND_COLOR} />
-            ) : (
-              <>
-                <View
-                  style={[
-                    zoneStyles.statusDot,
-                    { backgroundColor: isFallback ? '#D97706' : '#059669' },
-                  ]}
-                />
-                <Text
-                  style={[
-                    zoneStyles.statusBadgeText,
-                    { color: isFallback ? '#B45309' : '#047857' },
-                  ]}
-                >
-                  {isFallback ? 'Đa giác ước lượng' : 'Mapbox Isochrone'}
-                </Text>
-              </>
-            )}
-          </View>
-        </View>
-        <Text style={zoneStyles.infoDesc}>
-          Đa giác đẳng thời (Isochrone) được Mapbox tính toán theo mạng lưới đường sá thực tế dựa trên thời gian di chuyển bạn chọn.
-        </Text>
-      </View>
-
-      {/* ── 2. Bản Đồ Trực Quan Vùng Isochrone (SmartMapView) ── */}
-      <View style={zoneStyles.mapWrapper}>
-        <SmartMapView
-          ref={mapRef}
-          initialCenter={initialCenter}
-          initialZoom={13}
-          polygons={mapPolygons}
-          markers={mapMarkers}
-        />
-
-        {/* Nút chuyển đổi góc nhìn Focus */}
-        <View style={zoneStyles.focusBar}>
-          <Pressable
-            onPress={() => handleFocus('origin')}
-            style={[zoneStyles.focusBtn, focusMode === 'origin' && zoneStyles.focusBtnActive]}
-          >
-            <Text
-              style={[
-                zoneStyles.focusText,
-                focusMode === 'origin' && zoneStyles.focusTextActive,
-              ]}
-            >
-              🟢 Đón S
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => handleFocus('dest')}
-            style={[zoneStyles.focusBtn, focusMode === 'dest' && zoneStyles.focusBtnActive]}
-          >
-            <Text
-              style={[
-                zoneStyles.focusText,
-                focusMode === 'dest' && zoneStyles.focusTextActive,
-              ]}
-            >
-              🔴 Trả B
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => handleFocus('both')}
-            style={[zoneStyles.focusBtn, focusMode === 'both' && zoneStyles.focusBtnActive]}
-          >
-            <Text
-              style={[
-                zoneStyles.focusText,
-                focusMode === 'both' && zoneStyles.focusTextActive,
-              ]}
-            >
-              🌐 Cả hai
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Chú giải màu sắc dưới đáy bản đồ */}
-        <View style={zoneStyles.legendBar}>
-          <View style={zoneStyles.legendItem}>
-            <View style={[zoneStyles.legendDot, { backgroundColor: '#00C853' }]} />
-            <Text style={zoneStyles.legendText}>Vùng đón {pickupMin}p</Text>
-          </View>
-          <View style={zoneStyles.legendItem}>
-            <View style={[zoneStyles.legendDot, { backgroundColor: '#FF3B30' }]} />
-            <Text style={zoneStyles.legendText}>Vùng trả {dropoffMin}p</Text>
-          </View>
-        </View>
-      </View>
-
-      {/* ── 3. Phạm vi đón tận nơi (T_A) ── */}
-      <View style={stepStyles.section}>
-        <View style={stepStyles.sectionHeader}>
-          <NavigationArrow size={20} color={BRAND_COLOR} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Phạm vi đón tận nơi (T_A)</Text>
-          {pickupLoading && (
-            <ActivityIndicator size="small" color={BRAND_COLOR} style={{ marginLeft: 8 }} />
-          )}
-        </View>
-        <Text style={stepStyles.sectionDesc}>
-          Thời gian tối đa bạn sẵn sàng lái xe đón khách quanh điểm xuất phát:
-        </Text>
-
-        <View style={stepStyles.optionRow}>
-          {PICKUP_OPTIONS.map((val) => (
-            <Pressable
-              key={val}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onPickupChange(val);
-              }}
-              style={[
-                stepStyles.optionChip,
-                pickupMin === val && stepStyles.optionChipActive,
-              ]}
-            >
-              <Text
-                style={[
-                  stepStyles.optionChipText,
-                  pickupMin === val && stepStyles.optionChipTextActive,
-                ]}
-              >
-                {val} phút
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <View style={stepStyles.infoBox}>
-          <MapTrifold size={18} color={BRAND_COLOR} />
-          <Text style={stepStyles.infoBoxText}>
-            Bán kính tương đương: ~{Math.round((pickupMin * 35) / 60)} km quanh điểm xuất phát
-          </Text>
-        </View>
-      </View>
-
-      {/* ── 4. Phạm vi trả tận nơi (T_B) ── */}
-      <View style={[stepStyles.section, { marginTop: 20 }]}>
-        <View style={stepStyles.sectionHeader}>
-          <MapPin size={20} color={Colors.error.main} weight="fill" />
-          <Text style={stepStyles.sectionTitle}>Phạm vi trả tận nơi (T_B)</Text>
-          {dropoffLoading && (
-            <ActivityIndicator size="small" color={BRAND_COLOR} style={{ marginLeft: 8 }} />
-          )}
-        </View>
-        <Text style={stepStyles.sectionDesc}>
-          Thời gian tối đa bạn sẵn sàng lái xe trả khách quanh điểm đến:
-        </Text>
-
-        <View style={stepStyles.optionRow}>
-          {DROPOFF_OPTIONS.map((val) => (
-            <Pressable
-              key={val}
-              onPress={() => {
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                onDropoffChange(val);
-              }}
-              style={[
-                stepStyles.optionChip,
-                dropoffMin === val && stepStyles.optionChipActive,
-              ]}
-            >
-              <Text
-                style={[
-                  stepStyles.optionChipText,
-                  dropoffMin === val && stepStyles.optionChipTextActive,
-                ]}
-              >
-                {val} phút
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        <View style={stepStyles.infoBox}>
-          <MapTrifold size={18} color={Colors.error.main} />
-          <Text style={stepStyles.infoBoxText}>
-            Bán kính tương đương: ~{Math.round((dropoffMin * 35) / 60)} km quanh điểm đến
-          </Text>
-        </View>
-      </View>
-
-      <View style={stepStyles.tipCard}>
-        <Sparkle size={16} color={Colors.warning.main} weight="fill" />
-        <Text style={stepStyles.tipText}>
-          Phạm vi lớn hơn = nhiều hành khách tiềm năng hơn. Khuyến nghị thiết lập 15–20 phút để cân bằng thời gian và doanh thu.
-        </Text>
-      </View>
-    </Animated.View>
-  );
-}
-
-const zoneStyles = StyleSheet.create({
-  errorBanner: {
-    backgroundColor: '#FFFBEB',
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    padding: 10,
-    marginBottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    ...Shadows.xs,
-  },
-  errorBannerContent: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  errorBannerTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.caption,
-    color: '#B45309',
-  },
-  errorBannerDesc: {
-    fontFamily: FontFamily.regular,
-    fontSize: 11,
-    color: '#92400E',
-    marginTop: 2,
-    lineHeight: 15,
-  },
-  retryButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: BRAND_COLOR,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: Radius.full,
-    gap: 4,
-  },
-  retryButtonText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 11,
-    color: '#FFFFFF',
-  },
-  infoCard: {
-    backgroundColor: BACKGROUND,
-    borderRadius: Radius.lg,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: BORDER_LIGHT,
-    marginBottom: 12,
-    ...Shadows.xs,
-  },
-  infoHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 6,
-  },
-  infoTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  infoTitle: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: FontSize.bodyMd,
-    color: TEXT_PRIMARY,
-  },
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-    borderWidth: 1,
-  },
-  statusBadgeSuccess: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-  },
-  statusBadgeFallback: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FDE68A',
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusBadgeText: {
-    fontFamily: FontFamily.semiBold,
-    fontSize: 11,
-  },
-  infoDesc: {
-    fontFamily: FontFamily.regular,
-    fontSize: FontSize.caption,
-    color: TEXT_SECONDARY,
-    lineHeight: 18,
-  },
-  mapWrapper: {
-    height: 270,
-    borderRadius: Radius.lg,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: BORDER_LIGHT,
-    position: 'relative',
-    marginBottom: 16,
-    ...Shadows.sm,
-  },
-  focusBar: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
-    flexDirection: 'row',
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderRadius: Radius.full,
-    padding: 3,
-    gap: 4,
-    borderWidth: 1,
-    borderColor: BORDER_LIGHT,
-    ...Shadows.xs,
-    zIndex: 10,
-  },
-  focusBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: Radius.full,
-  },
-  focusBtnActive: {
-    backgroundColor: BRAND_COLOR,
-  },
-  focusText: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: TEXT_SECONDARY,
-  },
-  focusTextActive: {
-    color: '#FFFFFF',
-    fontFamily: FontFamily.semiBold,
-  },
-  legendBar: {
-    position: 'absolute',
-    bottom: 10,
-    left: 12,
-    right: 12,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 16,
-    backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    borderRadius: Radius.full,
-    paddingVertical: 5,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: BORDER_LIGHT,
-    ...Shadows.xs,
-  },
-  legendItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  legendDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  legendText: {
-    fontFamily: FontFamily.medium,
-    fontSize: 11,
-    color: TEXT_PRIMARY,
-  },
-});
-
 // ════════════════════════════════════════════════════════════════
 // STEP 4: Cấu hình chuyến
 // ════════════════════════════════════════════════════════════════
@@ -1873,6 +1054,7 @@ function Step4Config({
   vehicleId,
   driverVehicles,
   seatsOffered,
+  maxSeatsForVehicle = 6,
   pricePerSeat,
   optimizationMode,
   luggagePolicy,
@@ -2117,7 +1299,9 @@ function Step4Config({
 
         <View style={stepStyles.seatPriceRow}>
           <View style={stepStyles.seatControl}>
-            <Text style={stepStyles.inputLabel}>Số ghế mở bán</Text>
+            <Text style={stepStyles.inputLabel}>
+              Số ghế mở bán (tối đa {maxSeatsForVehicle})
+            </Text>
             <View style={stepStyles.stepper}>
               <Pressable
                 onPress={() => { if (seatsOffered > 1) { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setValue('seatsOffered', seatsOffered - 1); }}}
@@ -2127,10 +1311,10 @@ function Step4Config({
               </Pressable>
               <Text style={stepStyles.stepperValue}>{seatsOffered}</Text>
               <Pressable
-                onPress={() => { if (seatsOffered < 7) { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setValue('seatsOffered', seatsOffered + 1); }}}
-                style={[stepStyles.stepperBtn, seatsOffered >= 7 && stepStyles.stepperBtnDisabled]}
+                onPress={() => { if (seatsOffered < maxSeatsForVehicle) { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setValue('seatsOffered', seatsOffered + 1); }}}
+                style={[stepStyles.stepperBtn, seatsOffered >= maxSeatsForVehicle && stepStyles.stepperBtnDisabled]}
               >
-                <Plus size={16} color={seatsOffered < 7 ? BRAND_COLOR : Colors.neutral[400]} weight="bold" />
+                <Plus size={16} color={seatsOffered < maxSeatsForVehicle ? BRAND_COLOR : Colors.neutral[400]} weight="bold" />
               </Pressable>
             </View>
           </View>

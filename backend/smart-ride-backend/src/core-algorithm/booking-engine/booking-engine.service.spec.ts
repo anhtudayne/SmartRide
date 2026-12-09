@@ -315,8 +315,10 @@ describe('BookingEngineService (Sprint 4 - Tasks 4.2, 4.3, 4.4)', () => {
         },
       });
 
-      // 1. 100% AUTO_ACCEPT => status is immediately CONFIRMED
-      expect(result.status).toBe('CONFIRMED');
+      // 1. Holds seats in PENDING (10m PayOS hold) with AUTO_ACCEPT flow (zero driver approval)
+      expect(result.status).toBe('PENDING');
+      expect(result.holdMinutes).toBe(10);
+      expect(result.holdExpiresAt).toBeDefined();
       expect(result.bookingId).toBe(501);
       expect(result.acceptanceMode).toBe('AUTO_ACCEPT');
       expect(result.etaQuality).toBe('ESTIMATED');
@@ -353,12 +355,11 @@ describe('BookingEngineService (Sprint 4 - Tasks 4.2, 4.3, 4.4)', () => {
         }),
       );
 
-      // 5. Notifications were sent ONLY to the new passenger (201) and the driver (99), NOT spamming existing passenger (200)
+      // 5. Hold notification sent ONLY to new passenger (201); driver notified after PayOS PAID; existing passenger (200) never spammed
       const createdNotifications =
         mockPrisma.notification.createMany.mock.calls[0][0].data;
       const notifiedUserIds = createdNotifications.map((n: any) => n.userId);
       expect(notifiedUserIds).toContain(201);
-      expect(notifiedUserIds).toContain(99);
       expect(notifiedUserIds).not.toContain(200);
     });
 
@@ -432,7 +433,7 @@ describe('BookingEngineService (Sprint 4 - Tasks 4.2, 4.3, 4.4)', () => {
         },
       });
 
-      expect(result.status).toBe('CONFIRMED');
+      expect(result.status).toBe('PENDING');
       expect(result.pickupMode).toBe('EN_ROUTE');
 
       // Verify RouteProvider was called with 3 waypoints: [G, J, H]
@@ -479,7 +480,7 @@ describe('BookingEngineService (Sprint 4 - Tasks 4.2, 4.3, 4.4)', () => {
         dropoff: { lat: 16.045, lng: 108.205, address: 'Điểm trả ĐN' },
       });
 
-      expect(res.status).toBe('CONFIRMED');
+      expect(res.status).toBe('PENDING');
       expect(res.reoptimization?.totalDriverDurationSec).toBeGreaterThan(2700);
     });
 

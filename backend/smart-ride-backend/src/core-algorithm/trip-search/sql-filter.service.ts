@@ -1,7 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import { Trip, TripStatus, Prisma } from '@prisma/client';
+import { Trip, TripStatus, Prisma, LuggagePolicy } from '@prisma/client';
 import { SearchTripDto } from './dto/search-trip.dto.js';
+
+/**
+ * Thứ tự bao hàm của chính sách hành lý (từ nhỏ đến lớn):
+ * Hành khách yêu cầu mức X sẽ tương thích với mọi chuyến cho phép mức >= X.
+ */
+const LUGGAGE_HIERARCHY: LuggagePolicy[] = [
+  LuggagePolicy.NONE,
+  LuggagePolicy.SMALL_ONLY,
+  LuggagePolicy.MEDIUM_SUITCASE,
+  LuggagePolicy.LARGE_LUGGAGE,
+  LuggagePolicy.ANY,
+];
 
 @Injectable()
 export class SqlFilterService {
@@ -35,11 +47,31 @@ export class SqlFilterService {
       startOfDay.getTime() > now.getTime() ? startOfDay : now;
 
     const where: Prisma.TripWhereInput = {
-      // H1: Ngày khởi hành trùng khớp
-      departureTime: {
-        gte: effectiveStartTime,
-        lte: endOfDay,
-      },
+      // H1: Hỗ trợ cả chuyến có targetArrivalTime rơi vào ngày tìm kiếm (kể cả chuyến chạy xuyên đêm)
+      // lẫn chuyến xuất phát trong ngày tìm kiếm
+      AND: [
+        {
+          departureTime: {
+            gte: now,
+          },
+        },
+        {
+          OR: [
+            {
+              targetArrivalTime: {
+                gte: effectiveStartTime,
+                lte: endOfDay,
+              },
+            },
+            {
+              departureTime: {
+                gte: effectiveStartTime,
+                lte: endOfDay,
+              },
+            },
+          ],
+        },
+      ],
       // H2: Trạng thái chuyến
       status: {
         in: [TripStatus.OPEN_FOR_BOOKING, TripStatus.PARTIALLY_BOOKED],
@@ -52,10 +84,12 @@ export class SqlFilterService {
       isFrozen: false,
     };
 
-    // Loại bỏ chuyến của chính tài xế nếu là cùng một người
+    // Loại bỏ chuyến của chính tài xế nếu là cùng một người (so sánh đúng userId, KHÔNG so sánh Driver.id)
     if (passengerId) {
-      where.driverId = {
-        not: passengerId,
+      where.driver = {
+        userId: {
+          not: passengerId,
+        },
       };
     }
 
@@ -66,9 +100,14 @@ export class SqlFilterService {
       };
     }
 
-    // H5: Chính sách hành lý
+    // H5: Chính sách hành lý theo cấp độ bao hàm (khách chọn SMALL_ONLY vẫn khớp chuyến LARGE_LUGGAGE / ANY)
     if (luggagePolicy) {
-      where.luggagePolicy = luggagePolicy;
+      const idx = LUGGAGE_HIERARCHY.indexOf(luggagePolicy);
+      const compatiblePolicies =
+        idx >= 0 ? LUGGAGE_HIERARCHY.slice(idx) : [luggagePolicy];
+      where.luggagePolicy = {
+        in: compatiblePolicies,
+      };
     }
 
     try {

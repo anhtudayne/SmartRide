@@ -71,6 +71,7 @@ import { Spacing, Radius } from '@/constants/spacing';
 import { Shadows } from '@/constants/shadows';
 import { formatCurrency } from '@/utils/formatters';
 import { getLuggagePolicyMeta } from '@/utils/luggagePolicy';
+import { sanitizePersonName } from '@/utils/enRouteHelper';
 import { tripService, TripSearchItem } from '@/services/tripService';
 import { paymentService, type BookingPaymentLinkResponse } from '@/services/paymentService';
 
@@ -241,11 +242,25 @@ export default function TripDetailScreen() {
   // PayOS VietQR Payment Modal State
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
   const [paymentData, setPaymentData] = useState<BookingPaymentLinkResponse | null>(null);
+  const [holdExpiresAtMs, setHoldExpiresAtMs] = useState<number | null>(null);
+  const [holdRemainingSec, setHoldRemainingSec] = useState<number>(600);
   const [isCheckingPayment, setIsCheckingPayment] = useState<boolean>(false);
   const [isTestPaying, setIsTestPaying] = useState<boolean>(false);
   const [isSavingQR, setIsSavingQR] = useState<boolean>(false);
   const [showAppChooser, setShowAppChooser] = useState<boolean>(false);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+
+  // Đếm ngược thời hạn giữ chỗ 10 phút trong Modal PayOS VietQR
+  useEffect(() => {
+    if (!showPaymentModal || !holdExpiresAtMs) return;
+    const updateTick = () => {
+      const rem = Math.max(0, Math.floor((holdExpiresAtMs - Date.now()) / 1000));
+      setHoldRemainingSec(rem);
+    };
+    updateTick();
+    const timer = setInterval(updateTick, 1000);
+    return () => clearInterval(timer);
+  }, [showPaymentModal, holdExpiresAtMs]);
 
   // Polling PayOS VietQR status every 2.5s while showPaymentModal is open
   useEffect(() => {
@@ -483,6 +498,30 @@ export default function TripDetailScreen() {
   };
 
   const formatVND = (val: number) => val.toLocaleString('vi-VN') + 'đ';
+  const formatWalkDist = (meters?: number) => {
+    if (!meters || meters <= 0) return '';
+    return meters >= 1000
+      ? `~${(meters / 1000).toFixed(1)} km`
+      : `~${Math.round(meters)}m`;
+  };
+  const isFullDoorToDoor =
+    trip.pickup.mode === 'DOOR_TO_DOOR' && trip.dropoff.mode === 'DOOR_TO_DOOR';
+  const enRouteHeaderLabel =
+    trip.pickup.mode === 'EN_ROUTE' && trip.dropoff.mode === 'EN_ROUTE'
+      ? 'Đón & trả dọc tuyến'
+      : trip.pickup.mode === 'EN_ROUTE'
+      ? 'Đón dọc tuyến'
+      : 'Trả dọc tuyến';
+
+  const handleClosePaymentModal = () => {
+    setShowPaymentModal(false);
+    Toast.show({
+      type: 'info',
+      text1: 'Đang giữ chỗ tạm trong 10 phút',
+      text2: 'Vào tab Chuyến đi để hoàn tất thanh toán VietQR trước khi hết hạn.',
+      visibilityTime: 4500,
+    });
+  };
 
   const pickupTime = formatTime(trip.pickup.eta);
   const committedArrivalTime = formatTime(trip.targetArrivalTime || trip.dropoff.eta);
@@ -541,6 +580,14 @@ export default function TripDetailScreen() {
       const code =
         res.bookingCode || `SR-${String(rawBookingId).padStart(4, '0')}`;
       setBookingId(code);
+
+      const expiresIso = res.holdExpiresAt;
+      const holdMins = Number(res.holdMinutes || 10);
+      setHoldExpiresAtMs(
+        expiresIso && !Number.isNaN(new Date(expiresIso).getTime())
+          ? new Date(expiresIso).getTime()
+          : Date.now() + holdMins * 60 * 1000,
+      );
 
       const winStart = res.pickupWindowStart || res.etaPickupRange?.[0];
       const winEnd = res.pickupWindowEnd || res.etaPickupRange?.[1];
@@ -646,15 +693,15 @@ export default function TripDetailScreen() {
               </Text>
             </View>
 
-            {trip.pickup.mode === 'DOOR_TO_DOOR' ? (
+            {isFullDoorToDoor ? (
               <View style={styles.doorToDoorBadge}>
                 <MapPin size={12} color="#00695C" weight="fill" />
-                <Text style={styles.doorToDoorBadgeText}>Đón tận nơi</Text>
+                <Text style={styles.doorToDoorBadgeText}>Đón trả tận nơi</Text>
               </View>
             ) : (
               <View style={styles.enRouteBadge}>
                 <MapPin size={12} color="#5E35B1" weight="fill" />
-                <Text style={styles.enRouteBadgeText}>Đón dọc tuyến</Text>
+                <Text style={styles.enRouteBadgeText}>{enRouteHeaderLabel}</Text>
               </View>
             )}
           </View>
@@ -692,12 +739,69 @@ export default function TripDetailScreen() {
             </View>
             <View style={styles.routeTextCol}>
               <View style={styles.routeStopBlock}>
-                <Text style={styles.routeStopLabel}>Điểm đón của bạn</Text>
-                <Text style={styles.stopAddressClean}>{trip.pickup.address}</Text>
+                <Text style={styles.routeStopLabel}>
+                  {trip.pickup.mode === 'EN_ROUTE'
+                    ? 'Điểm hẹn đón dọc tuyến (xe chạy trên trục chính)'
+                    : 'Điểm đón của bạn'}
+                </Text>
+                {trip.pickup.mode === 'EN_ROUTE' ? (
+                  <View style={styles.meetingStationCard}>
+                    <Text style={styles.meetingStationTitle}>
+                      {trip.pickup.meetingPoint?.type === 'GAS_STATION' ? '⛽ ' : '📍 '}
+                      {trip.pickup.meetingPoint?.name || 'Điểm hẹn đón trên tuyến chính'}
+                    </Text>
+                    <Text style={styles.meetingStationAddr} numberOfLines={2}>
+                      {trip.pickup.meetingPoint?.address || trip.pickup.address}
+                    </Text>
+                    {formatWalkDist(
+                      trip.pickup.meetingPoint?.walkDistanceMeters ??
+                        trip.pickup.walkDistanceMeters,
+                    ) ? (
+                      <Text style={styles.meetingStationDist}>
+                        Bạn tự di chuyển{' '}
+                        {formatWalkDist(
+                          trip.pickup.meetingPoint?.walkDistanceMeters ??
+                            trip.pickup.walkDistanceMeters,
+                        )}{' '}
+                        từ điểm đã chọn ra trạm hẹn
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : (
+                  <Text style={styles.stopAddressClean}>{trip.pickup.address}</Text>
+                )}
               </View>
               <View style={styles.routeStopBlock}>
-                <Text style={styles.routeStopLabel}>Điểm trả của bạn</Text>
-                <Text style={styles.stopAddressClean}>{trip.dropoff.address}</Text>
+                <Text style={styles.routeStopLabel}>
+                  {trip.dropoff.mode === 'EN_ROUTE'
+                    ? 'Điểm hẹn trả dọc tuyến (xe chạy trên trục chính)'
+                    : 'Điểm trả của bạn'}
+                </Text>
+                {trip.dropoff.mode === 'EN_ROUTE' ? (
+                  <View style={styles.meetingStationCard}>
+                    <Text style={styles.meetingStationTitle}>
+                      {trip.dropoff.meetingPoint?.type === 'GAS_STATION' ? '⛽ ' : '📍 '}
+                      {trip.dropoff.meetingPoint?.name || 'Điểm hẹn trả trên tuyến chính'}
+                    </Text>
+                    <Text style={styles.meetingStationAddr} numberOfLines={2}>
+                      {trip.dropoff.meetingPoint?.address || trip.dropoff.address}
+                    </Text>
+                    {formatWalkDist(
+                      trip.dropoff.meetingPoint?.walkDistanceMeters ??
+                        trip.dropoff.walkDistanceMeters,
+                    ) ? (
+                      <Text style={styles.meetingStationDist}>
+                        Cách điểm đến bạn chọn{' '}
+                        {formatWalkDist(
+                          trip.dropoff.meetingPoint?.walkDistanceMeters ??
+                            trip.dropoff.walkDistanceMeters,
+                        )}
+                      </Text>
+                    ) : null}
+                  </View>
+                ) : (
+                  <Text style={styles.stopAddressClean}>{trip.dropoff.address}</Text>
+                )}
               </View>
             </View>
           </View>
@@ -725,7 +829,7 @@ export default function TripDetailScreen() {
             <View style={styles.driverMainInfo}>
               <View style={styles.driverNameLine}>
                 <Text style={styles.driverBigName} numberOfLines={1}>
-                  {trip.driver.name}
+                  {sanitizePersonName(trip.driver.name, 'Tài xế SmartRide')}
                 </Text>
                 {trip.driver.verified && (
                   <ShieldCheck size={17} color={BRAND_COLOR} weight="fill" />
@@ -916,7 +1020,7 @@ export default function TripDetailScreen() {
         visible={showPaymentModal}
         transparent
         animationType="slide"
-        onRequestClose={() => setShowPaymentModal(false)}
+        onRequestClose={handleClosePaymentModal}
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, styles.paymentModalCard]}>
@@ -931,7 +1035,7 @@ export default function TripDetailScreen() {
                 </View>
               </View>
               <Pressable
-                onPress={() => setShowPaymentModal(false)}
+                onPress={handleClosePaymentModal}
                 hitSlop={8}
                 style={styles.modalCloseBtn}
               >
@@ -940,6 +1044,16 @@ export default function TripDetailScreen() {
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 480 }}>
+              {/* Dải đếm ngược thời hạn giữ chỗ 10 phút */}
+              <View style={styles.holdCountdownBanner}>
+                <Clock size={15} color="#B45309" weight="bold" />
+                <Text style={styles.holdCountdownText}>
+                  {holdRemainingSec > 0
+                    ? `Đang giữ chỗ tạm: còn ${String(Math.floor(holdRemainingSec / 60)).padStart(2, '0')}:${String(holdRemainingSec % 60).padStart(2, '0')} để hoàn tất thanh toán`
+                    : 'Đơn giữ chỗ đã hết hạn 10 phút — vui lòng kiểm tra lại tại tab Chuyến đi'}
+                </Text>
+              </View>
+
               {/* QR Image Card */}
               {paymentData && (
                 <View style={styles.qrCodeContainer}>
@@ -1225,7 +1339,7 @@ export default function TripDetailScreen() {
               <View style={styles.instructionStep}>
                 <Text style={styles.stepNum}>1</Text>
                 <Text style={styles.stepText}>
-                  Vé của bạn đã được <Text style={{ fontWeight: 'bold', color: '#008055' }}>thanh toán & xác nhận tự động</Text> với tài xế <Text style={{ fontWeight: 'bold' }}>{trip.driver.name}</Text>. Tiền vé đã được cộng vào ví của tài xế.
+                  Vé của bạn đã được <Text style={{ fontWeight: 'bold', color: '#008055' }}>thanh toán & xác nhận tự động</Text> với tài xế <Text style={{ fontWeight: 'bold' }}>{sanitizePersonName(trip.driver.name, 'Tài xế SmartRide')}</Text>. Tiền vé được SmartRide tạm giữ an toàn và chỉ giải ngân sau khi hoàn thành chuyến đi.
                 </Text>
               </View>
 
@@ -1708,6 +1822,33 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: 11,
     color: '#008055',
+  },
+  meetingStationCard: {
+    marginTop: 4,
+    backgroundColor: '#F5F3FF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 3,
+  },
+  meetingStationTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#4C1D95',
+  },
+  meetingStationAddr: {
+    fontFamily: FontFamily.regular,
+    fontSize: 12,
+    color: '#5B21B6',
+    lineHeight: 17,
+  },
+  meetingStationDist: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11.5,
+    color: '#6D28D9',
+    marginTop: 2,
   },
   policyRow: {
     flexDirection: 'row',
@@ -2359,5 +2500,24 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: FontSize.sm,
     color: '#B45309',
+  },
+  holdCountdownBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: Radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 12,
+  },
+  holdCountdownText: {
+    flex: 1,
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12,
+    color: '#92400E',
+    lineHeight: 17,
   },
 });

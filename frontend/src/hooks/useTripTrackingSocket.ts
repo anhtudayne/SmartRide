@@ -1,13 +1,15 @@
 /**
- * SmartRide — Passenger Trip Tracking Socket & Dual-Channel Fallback Hook
+ * SmartRide — Passenger Trip Tracking Socket & Dual-Channel Fallback Hook (Artifact 5 — 2 Giai Đoạn Liền Mạch)
  *
- * Theo dõi hành trình đón khách theo thời gian thực (điểm đón hành khách = 100%):
- * 1. Kết nối WebSocket `/tracking`, tự động đăng ký lại phòng khi reconnect
- * 2. Lắng nghe `eta:update` riêng tư, `driver:location`, `stop:status`, `trip:status`, `trip:frozen`
- * 3. Đếm ngược 1s cục bộ trong giai đoạn xe đang trên đường đến đón (`EN_ROUTE` / `APPROACHING`)
- * 4. Khi xe đến điểm đón (`ARRIVED`) hoặc đã đón hành khách lên xe (`PICKED_UP` / `IN_TRANSIT`):
- *    khóa mốc tiến trình ở `100%`, không reset về 5% hay hiển thị tiến trình sau khi lên xe
- * 5. Kênh dự phòng HTTP `GET /v1/trips/:id/tracking-overview` khi khởi tạo hoặc rớt mạng
+ * Theo dõi hành trình của Hành khách theo thời gian thực qua 2 giai đoạn liền mạch:
+ * - Giai đoạn 1 (Trước khi lên xe — `targetStopType = 'PICKUP'`):
+ *   Đếm ngược + thanh tiến trình 0% -> 100% tới Điểm đón (`ARRIVED` = 100%)
+ * - Giai đoạn 2 (Đã lên xe — `targetStopType = 'DROPOFF'`):
+ *   Tiếp tục theo dõi ETA + khoảng cách + thanh tiến trình 0% -> 100% tới Điểm trả,
+ *   cảnh báo `APPROACHING` trước 5 phút (hỗ trợ chuẩn cho Trạm xăng trả dọc tuyến)
+ * - Ngắt theo dõi trực tiếp với các vé chưa hợp lệ (`PENDING`, `NO_SHOW`, `CANCELLED`)
+ * - Lắng nghe thêm sự kiện báo trễ giờ `trip:delayed` từ tài xế
+ * - Kênh dự phòng HTTP `GET /v1/trips/:id/tracking-overview` khi khởi tạo hoặc rớt mạng
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -18,6 +20,7 @@ import {
   type DriverLocationEventPayload,
   type PersonalizedEtaEventPayload,
   type StopStatusEventPayload,
+  type TripDelayedEventPayload,
   type TripFrozenEventPayload,
   type TripStatusEventPayload,
 } from '@/services/trackingSocket';
@@ -29,6 +32,12 @@ export type PassengerJourneyStatus =
   | 'ARRIVED'
   | 'IN_TRANSIT'
   | 'COMPLETED';
+
+export interface PassengerDelayNotice {
+  delayMinutes: number;
+  reason: string;
+  reportedAt: string;
+}
 
 export interface PassengerTrackingState {
   isConnected: boolean;
@@ -42,6 +51,7 @@ export interface PassengerTrackingState {
   progressPercent: number;
   isNextStop: boolean;
   targetStopType: 'PICKUP' | 'DROPOFF';
+  delayNotice: PassengerDelayNotice | null;
   driverLocation: {
     lat: number;
     lng: number;
@@ -68,20 +78,16 @@ export interface PassengerTrackingState {
 }
 
 /**
- * Công thức kẹp % tiến trình hướng tới điểm đón hành khách (= 100%):
- * - ARRIVED / IN_TRANSIT (đã đón) / COMPLETED -> 100%
+ * Công thức kẹp % tiến trình cho cả 2 giai đoạn (Đón khách & Về điểm trả):
+ * - ARRIVED / COMPLETED -> 100%
  * - NOT_STARTED -> 0%
- * - Đang đến đón -> [5%, 95%]
+ * - Đang di chuyển (EN_ROUTE / APPROACHING / IN_TRANSIT) -> [5%, 95%]
  */
 export function clampSafeProgressPercent(
   rawPercent?: number | null,
   journeyStatus?: PassengerJourneyStatus,
 ): number {
-  if (
-    journeyStatus === 'ARRIVED' ||
-    journeyStatus === 'IN_TRANSIT' ||
-    journeyStatus === 'COMPLETED'
-  ) {
+  if (journeyStatus === 'ARRIVED' || journeyStatus === 'COMPLETED') {
     return 100;
   }
   if (journeyStatus === 'NOT_STARTED') {
@@ -97,10 +103,21 @@ export function clampSafeProgressPercent(
   return Math.max(5, Math.min(95, Math.round(rawPercent)));
 }
 
+function isRestrictedBookingStatus(bookingStatus?: string): boolean {
+  return (
+    bookingStatus === 'PENDING' ||
+    bookingStatus === 'NO_SHOW' ||
+    bookingStatus === 'CANCELLED'
+  );
+}
+
 function deriveJourneyFromProps(
   tripStatus?: string,
   bookingStatus?: string,
 ): PassengerJourneyStatus {
+  if (isRestrictedBookingStatus(bookingStatus)) {
+    return 'NOT_STARTED';
+  }
   if (
     bookingStatus === 'COMPLETED' ||
     bookingStatus === 'DROPPED_OFF' ||
@@ -136,6 +153,8 @@ export function useTripTrackingSocket({
 }: UseTripTrackingSocketParams): PassengerTrackingState & {
   refreshOverviewNow: () => Promise<void>;
 } {
+  const isBookingRestricted = isRestrictedBookingStatus(bookingStatus);
+  const effectiveEnabled = Boolean(enabled && !isBookingRestricted);
   const initialJourney = deriveJourneyFromProps(tripStatus, bookingStatus);
 
   const [state, setState] = useState<PassengerTrackingState>({
@@ -146,7 +165,7 @@ export function useTripTrackingSocket({
       initialJourney === 'COMPLETED'
         ? 'Chuyến đi đã hoàn thành'
         : initialJourney === 'IN_TRANSIT'
-        ? 'Đã đón bạn lên xe'
+        ? 'Đang trên xe về điểm trả'
         : initialJourney === 'EN_ROUTE'
         ? 'Tài xế đang trên đường đến đón bạn'
         : 'Chuyến xe chưa khởi hành',
@@ -155,64 +174,75 @@ export function useTripTrackingSocket({
     distanceMeters: 0,
     distanceKm: 0,
     progressPercent: clampSafeProgressPercent(
-      initialJourney === 'EN_ROUTE' ? 5 : 0,
+      initialJourney === 'EN_ROUTE' || initialJourney === 'IN_TRANSIT' ? 5 : 0,
       initialJourney,
     ),
-    isNextStop: true,
+    isNextStop: initialJourney !== 'IN_TRANSIT',
     targetStopType:
       initialJourney === 'IN_TRANSIT' || initialJourney === 'COMPLETED'
         ? 'DROPOFF'
         : 'PICKUP',
+    delayNotice: null,
     driverLocation: null,
     myPickupStop: null,
     myDropoffStop: null,
     lastUpdatedAt: new Date(),
   });
 
-  const hasTriggeredApproachingHapticRef = useRef<boolean>(false);
+  const hasTriggeredApproachingPickupHapticRef = useRef<boolean>(false);
+  const hasTriggeredApproachingDropoffHapticRef = useRef<boolean>(false);
   const activeTargetStopIdRef = useRef<number | null>(null);
   const isFetchingRef = useRef<boolean>(false);
   const lastFetchMsRef = useRef<number>(0);
   const onImportantStatusChangeRef = useRef(onImportantStatusChange);
   onImportantStatusChangeRef.current = onImportantStatusChange;
 
-  const isPickedUpOrCompletedRef = useRef<boolean>(
-    initialJourney === 'IN_TRANSIT' || initialJourney === 'COMPLETED',
-  );
+  const isCompletedRef = useRef<boolean>(initialJourney === 'COMPLETED');
 
   // Đồng bộ trạng thái khi props tripStatus / bookingStatus thay đổi bất đồng bộ sau lần mount đầu
   useEffect(() => {
     const derived = deriveJourneyFromProps(tripStatus, bookingStatus);
-    if (derived === 'COMPLETED' || derived === 'IN_TRANSIT') {
-      isPickedUpOrCompletedRef.current = true;
+    if (derived === 'COMPLETED') {
+      isCompletedRef.current = true;
       setState((prev) => ({
         ...prev,
-        journeyStatus: derived,
+        journeyStatus: 'COMPLETED',
         progressPercent: 100,
         etaMinutes: 0,
         remainingSeconds: 0,
         distanceMeters: 0,
         distanceKm: 0,
         targetStopType: 'DROPOFF',
-        statusMessage:
-          derived === 'COMPLETED'
-            ? 'Chuyến đi đã hoàn thành'
-            : 'Đã đón bạn lên xe',
+        statusMessage: 'Chuyến đi đã hoàn thành',
       }));
+    } else if (derived === 'IN_TRANSIT') {
+      isCompletedRef.current = false;
+      setState((prev) =>
+        prev.targetStopType !== 'DROPOFF'
+          ? {
+              ...prev,
+              journeyStatus: 'IN_TRANSIT',
+              targetStopType: 'DROPOFF',
+              progressPercent: clampSafeProgressPercent(5, 'IN_TRANSIT'),
+              statusMessage: 'Đang trên xe về điểm trả',
+            }
+          : prev,
+      );
     } else if (derived === 'EN_ROUTE') {
-      isPickedUpOrCompletedRef.current = false;
+      isCompletedRef.current = false;
       setState((prev) =>
         prev.journeyStatus === 'NOT_STARTED'
           ? {
               ...prev,
               journeyStatus: 'EN_ROUTE',
+              targetStopType: 'PICKUP',
               progressPercent: Math.max(5, prev.progressPercent),
               statusMessage: 'Tài xế đang trên đường đến đón bạn',
             }
           : prev,
       );
     } else {
-      isPickedUpOrCompletedRef.current = false;
+      isCompletedRef.current = false;
     }
   }, [tripStatus, bookingStatus]);
 
@@ -220,7 +250,7 @@ export function useTripTrackingSocket({
    * Tải trạng thái tức thì từ `GET /api/v1/trips/:id/tracking-overview`
    */
   const fetchTrackingOverview = useCallback(async () => {
-    if (!tripId || !enabled) return;
+    if (!tripId || !effectiveEnabled) return;
     const now = Date.now();
     if (isFetchingRef.current || now - lastFetchMsRef.current < 1200) {
       return;
@@ -237,12 +267,20 @@ export function useTripTrackingSocket({
 
       const myBooking = data.myBooking;
       const trackingSource = myBooking ?? data.realtimeTracking;
+      const incomingDelay: PassengerDelayNotice | null = data.delayNotice
+        ? {
+            delayMinutes: Number(data.delayNotice.delayMinutes || 15),
+            reason: data.delayNotice.reason || '',
+            reportedAt: data.delayNotice.reportedAt || new Date().toISOString(),
+          }
+        : null;
 
       if (trackingSource) {
         const isCompleted =
           data.status === 'COMPLETED' ||
           myBooking?.status === 'COMPLETED' ||
           myBooking?.status === 'DROPPED_OFF' ||
+          myBooking?.dropoffStop?.status === 'COMPLETED' ||
           trackingSource.journeyStatus === 'COMPLETED';
 
         const isPickedUp =
@@ -250,29 +288,36 @@ export function useTripTrackingSocket({
           (myBooking?.status === 'PICKED_UP' ||
             myBooking?.status === 'IN_TRANSIT' ||
             myBooking?.pickupStop?.status === 'COMPLETED' ||
+            trackingSource.targetStopType === 'DROPOFF' ||
             trackingSource.journeyStatus === 'IN_TRANSIT');
 
-        const nextJourney: PassengerJourneyStatus = isCompleted
-          ? 'COMPLETED'
-          : isPickedUp
-          ? 'IN_TRANSIT'
-          : ((trackingSource.journeyStatus ||
-              (data.status === 'IN_PROGRESS'
-                ? 'EN_ROUTE'
-                : 'NOT_STARTED')) as PassengerJourneyStatus);
+        const targetStopType: 'PICKUP' | 'DROPOFF' =
+          isPickedUp || isCompleted ? 'DROPOFF' : 'PICKUP';
 
-        isPickedUpOrCompletedRef.current = isCompleted || isPickedUp;
+        let nextJourney: PassengerJourneyStatus;
+        if (isCompleted) {
+          nextJourney = 'COMPLETED';
+        } else if (trackingSource.journeyStatus) {
+          nextJourney = trackingSource.journeyStatus as PassengerJourneyStatus;
+        } else if (isPickedUp) {
+          nextJourney = 'IN_TRANSIT';
+        } else if (data.status === 'IN_PROGRESS') {
+          nextJourney = 'EN_ROUTE';
+        } else {
+          nextJourney = 'NOT_STARTED';
+        }
 
-        const isDoneAtPickup =
+        isCompletedRef.current = isCompleted;
+
+        const isStationaryAtTarget =
           nextJourney === 'ARRIVED' ||
-          nextJourney === 'IN_TRANSIT' ||
           nextJourney === 'COMPLETED' ||
           nextJourney === 'NOT_STARTED';
 
-        const safeEtaMin = isDoneAtPickup
+        const safeEtaMin = isStationaryAtTarget
           ? 0
           : Math.max(1, Number(trackingSource.etaMin || 1));
-        const safeDistM = isDoneAtPickup
+        const safeDistM = isStationaryAtTarget
           ? 0
           : Math.max(0, Number(trackingSource.distanceM || 0));
         const safeProgress = clampSafeProgressPercent(
@@ -280,29 +325,40 @@ export function useTripTrackingSocket({
           nextJourney,
         );
 
-        const targetStopType: 'PICKUP' | 'DROPOFF' =
-          isPickedUp || isCompleted ? 'DROPOFF' : 'PICKUP';
-
-        if (myBooking?.pickupStop?.id) {
-          activeTargetStopIdRef.current = myBooking.pickupStop.id;
+        const activeStop =
+          targetStopType === 'DROPOFF'
+            ? myBooking?.dropoffStop
+            : myBooking?.pickupStop;
+        if (activeStop?.id) {
+          activeTargetStopIdRef.current = activeStop.id;
         }
 
-        if (
-          nextJourney === 'APPROACHING' &&
-          !hasTriggeredApproachingHapticRef.current
-        ) {
-          hasTriggeredApproachingHapticRef.current = true;
-          void Haptics.notificationAsync(
-            Haptics.NotificationFeedbackType.Warning,
-          );
+        if (nextJourney === 'APPROACHING') {
+          if (
+            targetStopType === 'DROPOFF' &&
+            !hasTriggeredApproachingDropoffHapticRef.current
+          ) {
+            hasTriggeredApproachingDropoffHapticRef.current = true;
+            void Haptics.notificationAsync(
+              Haptics.NotificationFeedbackType.Warning,
+            );
+          } else if (
+            targetStopType === 'PICKUP' &&
+            !hasTriggeredApproachingPickupHapticRef.current
+          ) {
+            hasTriggeredApproachingPickupHapticRef.current = true;
+            void Haptics.notificationAsync(
+              Haptics.NotificationFeedbackType.Warning,
+            );
+          }
         }
 
         const isNextStop =
           typeof trackingSource.isNextStop === 'boolean'
             ? trackingSource.isNextStop
-            : data.currentLeg?.targetStopId && myBooking?.pickupStop?.id
-            ? data.currentLeg.targetStopId === myBooking.pickupStop.id
-            : isDoneAtPickup ||
+            : data.currentLeg?.targetStopId && activeStop?.id
+            ? data.currentLeg.targetStopId === activeStop.id
+            : isStationaryAtTarget ||
               nextJourney === 'APPROACHING' ||
               !trackingSource.statusMessage?.includes('trạm trước');
 
@@ -310,18 +366,17 @@ export function useTripTrackingSocket({
           ...prev,
           journeyStatus: nextJourney,
           statusMessage:
-            nextJourney === 'IN_TRANSIT'
-              ? 'Đã đón bạn lên xe'
-              : nextJourney === 'COMPLETED'
+            nextJourney === 'COMPLETED'
               ? 'Chuyến đi đã hoàn thành'
               : trackingSource.statusMessage || prev.statusMessage,
           etaMinutes: safeEtaMin,
-          remainingSeconds: isDoneAtPickup ? 0 : safeEtaMin * 60,
+          remainingSeconds: isStationaryAtTarget ? 0 : safeEtaMin * 60,
           distanceMeters: safeDistM,
           distanceKm: Number((safeDistM / 1000).toFixed(1)),
           progressPercent: safeProgress,
           isNextStop,
           targetStopType,
+          delayNotice: incomingDelay ?? prev.delayNotice,
           driverLocation: data.currentLocation
             ? {
                 lat: Number(data.currentLocation.lat),
@@ -335,16 +390,18 @@ export function useTripTrackingSocket({
           lastUpdatedAt: new Date(),
         }));
       } else if (data.status === 'COMPLETED') {
-        isPickedUpOrCompletedRef.current = true;
+        isCompletedRef.current = true;
         setState((prev) => ({
           ...prev,
           journeyStatus: 'COMPLETED',
+          targetStopType: 'DROPOFF',
           statusMessage: 'Chuyến đi đã hoàn thành',
           etaMinutes: 0,
           remainingSeconds: 0,
           distanceMeters: 0,
           distanceKm: 0,
           progressPercent: 100,
+          delayNotice: incomingDelay ?? prev.delayNotice,
           lastUpdatedAt: new Date(),
         }));
       }
@@ -353,11 +410,11 @@ export function useTripTrackingSocket({
     } finally {
       isFetchingRef.current = false;
     }
-  }, [tripId, bookingId, enabled]);
+  }, [tripId, bookingId, effectiveEnabled]);
 
   // Kết nối Socket.IO `/tracking` và lắng nghe sự kiện thời gian thực
   useEffect(() => {
-    if (!tripId || !enabled) return;
+    if (!tripId || !effectiveEnabled) return;
 
     void fetchTrackingOverview();
     trackingSocket.subscribeTrip(tripId, bookingId ?? undefined);
@@ -405,46 +462,33 @@ export function useTripTrackingSocket({
       ) {
         return;
       }
-
-      // Khi hành khách đã lên xe: giữ nguyên trạng thái đã đón 100%, bỏ qua các gói eta điểm trả
-      if (
-        isPickedUpOrCompletedRef.current ||
-        payload.stopType === 'DROPOFF' ||
-        payload.journeyStatus === 'IN_TRANSIT'
-      ) {
-        isPickedUpOrCompletedRef.current = true;
-        setState((prev) =>
-          prev.journeyStatus === 'COMPLETED'
-            ? prev
-            : {
-                ...prev,
-                isConnected: true,
-                isOfflineFallback: false,
-                journeyStatus: 'IN_TRANSIT',
-                targetStopType: 'DROPOFF',
-                progressPercent: 100,
-                etaMinutes: 0,
-                remainingSeconds: 0,
-                distanceMeters: 0,
-                distanceKm: 0,
-                statusMessage: 'Đã đón bạn lên xe',
-                lastUpdatedAt: new Date(),
-              },
-        );
-        return;
-      }
+      if (isCompletedRef.current) return;
 
       activeTargetStopIdRef.current = payload.targetStopId;
-      const nextJourney = payload.journeyStatus || 'EN_ROUTE';
+      const targetStopType: 'PICKUP' | 'DROPOFF' =
+        payload.stopType === 'DROPOFF' ? 'DROPOFF' : 'PICKUP';
+      const nextJourney: PassengerJourneyStatus =
+        payload.journeyStatus ||
+        (targetStopType === 'DROPOFF' ? 'IN_TRANSIT' : 'EN_ROUTE');
 
-      if (
-        nextJourney === 'APPROACHING' &&
-        !hasTriggeredApproachingHapticRef.current
-      ) {
-        hasTriggeredApproachingHapticRef.current = true;
-        void Haptics.notificationAsync(
-          Haptics.NotificationFeedbackType.Warning,
-        );
+      if (nextJourney === 'APPROACHING') {
+        if (
+          targetStopType === 'DROPOFF' &&
+          !hasTriggeredApproachingDropoffHapticRef.current
+        ) {
+          hasTriggeredApproachingDropoffHapticRef.current = true;
+          void Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Warning,
+          );
+        } else if (
+          targetStopType === 'PICKUP' &&
+          !hasTriggeredApproachingPickupHapticRef.current
+        ) {
+          hasTriggeredApproachingPickupHapticRef.current = true;
+          void Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Warning,
+          );
+        }
       }
 
       const isArrivedOrDone =
@@ -473,7 +517,7 @@ export function useTripTrackingSocket({
         distanceKm: Number((safeDistM / 1000).toFixed(1)),
         progressPercent: safeProgress,
         isNextStop: Boolean(payload.isNextStop ?? true),
-        targetStopType: 'PICKUP',
+        targetStopType,
         lastUpdatedAt: new Date(),
       }));
     };
@@ -493,6 +537,7 @@ export function useTripTrackingSocket({
           setState((prev) => ({
             ...prev,
             journeyStatus: 'ARRIVED',
+            targetStopType: 'PICKUP',
             progressPercent: 100,
             etaMinutes: 0,
             remainingSeconds: 0,
@@ -505,7 +550,7 @@ export function useTripTrackingSocket({
           payload.status === 'COMPLETED' &&
           payload.stopType === 'PICKUP'
         ) {
-          isPickedUpOrCompletedRef.current = true;
+          // Chuyển mượt từ Giai đoạn 1 (Đón) -> Giai đoạn 2 (Đang trên xe về Điểm trả)
           void Haptics.notificationAsync(
             Haptics.NotificationFeedbackType.Success,
           );
@@ -513,22 +558,41 @@ export function useTripTrackingSocket({
             ...prev,
             journeyStatus: 'IN_TRANSIT',
             targetStopType: 'DROPOFF',
+            progressPercent: 5,
+            statusMessage: 'Đang trên xe về điểm trả',
+            lastUpdatedAt: new Date(),
+          }));
+        } else if (
+          payload.status === 'ARRIVED' &&
+          payload.stopType === 'DROPOFF'
+        ) {
+          void Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Success,
+          );
+          setState((prev) => ({
+            ...prev,
+            journeyStatus: 'ARRIVED',
+            targetStopType: 'DROPOFF',
             progressPercent: 100,
             etaMinutes: 0,
             remainingSeconds: 0,
             distanceMeters: 0,
             distanceKm: 0,
-            statusMessage: 'Đã đón bạn lên xe',
+            statusMessage: 'Bạn đã đến điểm trả an toàn!',
             lastUpdatedAt: new Date(),
           }));
         } else if (
           payload.status === 'COMPLETED' &&
           payload.stopType === 'DROPOFF'
         ) {
-          isPickedUpOrCompletedRef.current = true;
+          isCompletedRef.current = true;
+          void Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Success,
+          );
           setState((prev) => ({
             ...prev,
             journeyStatus: 'COMPLETED',
+            targetStopType: 'DROPOFF',
             progressPercent: 100,
             etaMinutes: 0,
             remainingSeconds: 0,
@@ -556,6 +620,7 @@ export function useTripTrackingSocket({
             ? {
                 ...prev,
                 journeyStatus: 'EN_ROUTE',
+                targetStopType: 'PICKUP',
                 progressPercent: 5,
                 statusMessage: 'Tài xế đã xuất phát và đang đến đón bạn',
                 lastUpdatedAt: new Date(),
@@ -563,10 +628,11 @@ export function useTripTrackingSocket({
             : prev,
         );
       } else if (payload.status === 'COMPLETED') {
-        isPickedUpOrCompletedRef.current = true;
+        isCompletedRef.current = true;
         setState((prev) => ({
           ...prev,
           journeyStatus: 'COMPLETED',
+          targetStopType: 'DROPOFF',
           progressPercent: 100,
           etaMinutes: 0,
           remainingSeconds: 0,
@@ -588,12 +654,28 @@ export function useTripTrackingSocket({
       onImportantStatusChangeRef.current?.();
     };
 
+    const handleTripDelayed = (payload: TripDelayedEventPayload) => {
+      if (Number(payload.tripId) !== Number(tripId)) return;
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      setState((prev) => ({
+        ...prev,
+        delayNotice: {
+          delayMinutes: Number(payload.delayMinutes || 15),
+          reason:
+            payload.reason || 'Tài xế thông báo xe di chuyển chậm hơn dự kiến',
+          reportedAt: payload.reportedAt || payload.timestamp || new Date().toISOString(),
+        },
+        lastUpdatedAt: new Date(),
+      }));
+    };
+
     if (socket) {
       socket.on('driver:location', handleDriverLocation);
       socket.on('eta:update', handlePersonalizedEta);
       socket.on('stop:status', handleStopStatus);
       socket.on('trip:status', handleTripStatus);
       socket.on('trip:frozen', handleTripFrozen);
+      socket.on('trip:delayed', handleTripDelayed);
     }
 
     return () => {
@@ -604,18 +686,19 @@ export function useTripTrackingSocket({
         socket.off('stop:status', handleStopStatus);
         socket.off('trip:status', handleTripStatus);
         socket.off('trip:frozen', handleTripFrozen);
+        socket.off('trip:delayed', handleTripDelayed);
       }
       trackingSocket.unsubscribeTrip(tripId);
     };
-  }, [tripId, bookingId, enabled, fetchTrackingOverview]);
+  }, [tripId, bookingId, effectiveEnabled, fetchTrackingOverview]);
 
-  // Ticker đếm ngược 1s cục bộ CHỈ chạy khi xe đang trên đường đến đón hành khách
+  // Ticker đếm ngược 1s cục bộ chạy mượt cho cả Giai đoạn 1 (EN_ROUTE/APPROACHING) & Giai đoạn 2 (IN_TRANSIT/APPROACHING)
   useEffect(() => {
-    if (
-      !enabled ||
-      (state.journeyStatus !== 'EN_ROUTE' &&
-        state.journeyStatus !== 'APPROACHING')
-    ) {
+    const isActivelyMoving =
+      state.journeyStatus === 'EN_ROUTE' ||
+      state.journeyStatus === 'APPROACHING' ||
+      state.journeyStatus === 'IN_TRANSIT';
+    if (!effectiveEnabled || !isActivelyMoving) {
       return;
     }
 
@@ -623,7 +706,8 @@ export function useTripTrackingSocket({
       setState((prev) => {
         if (
           prev.journeyStatus !== 'EN_ROUTE' &&
-          prev.journeyStatus !== 'APPROACHING'
+          prev.journeyStatus !== 'APPROACHING' &&
+          prev.journeyStatus !== 'IN_TRANSIT'
         ) {
           return prev;
         }
@@ -634,8 +718,19 @@ export function useTripTrackingSocket({
         let nextJourney = prev.journeyStatus;
         if (prev.isNextStop && nextSec <= 300) {
           nextJourney = 'APPROACHING';
-          if (!hasTriggeredApproachingHapticRef.current) {
-            hasTriggeredApproachingHapticRef.current = true;
+          if (
+            prev.targetStopType === 'DROPOFF' &&
+            !hasTriggeredApproachingDropoffHapticRef.current
+          ) {
+            hasTriggeredApproachingDropoffHapticRef.current = true;
+            void Haptics.notificationAsync(
+              Haptics.NotificationFeedbackType.Warning,
+            );
+          } else if (
+            prev.targetStopType === 'PICKUP' &&
+            !hasTriggeredApproachingPickupHapticRef.current
+          ) {
+            hasTriggeredApproachingPickupHapticRef.current = true;
             void Haptics.notificationAsync(
               Haptics.NotificationFeedbackType.Warning,
             );
@@ -652,20 +747,21 @@ export function useTripTrackingSocket({
     }, 1000);
 
     return () => clearInterval(ticker);
-  }, [enabled, state.journeyStatus]);
+  }, [effectiveEnabled, state.journeyStatus]);
 
   // Polling HTTP dự phòng giữ giao diện luôn khớp với Tài xế ngay cả khi 4G chập chờn
   useEffect(() => {
-    if (!enabled || !tripId) return;
+    if (!effectiveEnabled || !tripId) return;
 
-    const isActivelyWaitingPickup =
+    const isActivelyTracking =
       state.journeyStatus === 'EN_ROUTE' ||
       state.journeyStatus === 'APPROACHING' ||
-      state.journeyStatus === 'ARRIVED';
+      state.journeyStatus === 'ARRIVED' ||
+      state.journeyStatus === 'IN_TRANSIT';
 
     const intervalMs = !state.isConnected
       ? 8000
-      : isActivelyWaitingPickup
+      : isActivelyTracking
       ? 12000
       : 25000;
 
@@ -674,7 +770,13 @@ export function useTripTrackingSocket({
     }, intervalMs);
 
     return () => clearInterval(pollTimer);
-  }, [enabled, tripId, state.isConnected, state.journeyStatus, fetchTrackingOverview]);
+  }, [
+    effectiveEnabled,
+    tripId,
+    state.isConnected,
+    state.journeyStatus,
+    fetchTrackingOverview,
+  ]);
 
   return {
     ...state,

@@ -1,15 +1,16 @@
 /**
- * SmartRide — Driver Leg-by-Leg VietMap GL Navigation View (Sprint 6 Tasks 6.7 & 6.8)
+ * SmartRide — Driver Leg-by-Leg VietMap GL Navigation View (Grab / Be 3D Follow-Car Navigation)
  *
  * Bản đồ dẫn đường chuyên dụng cho Tài xế Ô tô sử dụng VietMap GL (`@vietmap/vietmap-gl-react-native`):
- * - Sử dụng VietMap Vector Street Map (`VIETMAP_CONFIG.STYLE_URL`) sắc nét, sáng rõ đồng bộ
- *   với màn hình Tìm chuyến của Hành khách và phong cách Google Maps Navigation.
  * - NGUYÊN TẮC SINGLE ACTIVE LEG (Leg-by-leg):
- *   Tại mỗi thời điểm CHỈ hiển thị duy nhất 1 tuyến đường (`activeLegCoordinates`) từ vị trí
- *   hiện tại của Tài xế đến điểm dừng kế tiếp (`nextStop`) lấy từ VietMap Route API.
- * - Đường Polyline 2 lớp chuẩn Google Maps Navigation: Viền đậm `#1E3A8A` + Lõi xanh tím `#3B49DF`.
+ *   Tại mỗi thời điểm CHỈ hiển thị duy nhất 1 tuyến đường (`activeLegCoordinates`) bám theo đường phố
+ *   từ vị trí hiện tại của Tài xế đến điểm dừng kế tiếp (`nextStop`) lấy từ VietMap Route API.
+ * - CHẾ ĐỘ BÁM XE 3D CHUẨN GRAB / BE (`FOLLOW_VEHICLE` mặc định):
+ *   + Camera tự động bám sát xe, xoay bản đồ theo hướng di chuyển (`heading`), nghiêng 3D (`pitch: 42`),
+ *     zoom cận phố (`16.2`) và bù trừ padding Top HUD / Bottom Sheet để xe luôn ở vị trí dễ nhìn nhất.
+ *   + Nếu tài xế kéo bản đồ thủ công -> tự nhả sang chế độ `FREE` không giật camera, bấm "Về giữa" để bám lại.
+ * - Đường Polyline 2 lớp SmartRide: Viền `#0369A1` + Lõi Cyan `#0EA5E9`.
  * - Render Markers bằng WebGL `ShapeSource` + `CircleLayer` đa lớp siêu mượt, chống crash iOS Fabric.
- * - Tích hợp nút "▲ Về giữa" bên trái và cụm nút tròn bên phải chuẩn giao diện Google Maps.
  */
 
 import React, { useRef, useEffect, useCallback, useMemo } from 'react';
@@ -37,11 +38,12 @@ import type { DriverRouteStop } from '@/services/driverService';
 import type { DriverGpsPoint } from '@/hooks/useDriverLocationTracking';
 import { computeHaversineMeters } from '@/hooks/useDriverLocationTracking';
 
-export type CameraTrackingMode = 'FOLLOW_VEHICLE' | 'OVERVIEW';
+export type CameraTrackingMode = 'FOLLOW_VEHICLE' | 'OVERVIEW' | 'FREE';
 
 interface DriverMapViewProps {
   driverLocation: DriverGpsPoint;
   licensePlate?: string;
+  speedKmh?: number;
   activeLegCoordinates: Array<{ latitude: number; longitude: number }>;
   nextStop: DriverRouteStop | null;
   previousCompletedStop?: DriverRouteStop | null;
@@ -49,11 +51,24 @@ interface DriverMapViewProps {
   onChangeCameraMode: (mode: CameraTrackingMode) => void;
   onOpenExternalMaps?: () => void;
   isSimulatorMode?: boolean;
+  /** Chiều cao thực tế của cụm HUD phía trên để căn padding camera chuẩn Grab/Be */
+  topHudOffset?: number;
+  /** Chiều cao thực tế của Bottom Sheet để neo động cụm nút điều khiển bản đồ không bao giờ bị che */
+  bottomControlsOffset?: number;
 }
+
+const isValidCoord = (lat?: number, lng?: number): boolean =>
+  typeof lat === 'number' &&
+  typeof lng === 'number' &&
+  Number.isFinite(lat) &&
+  Number.isFinite(lng) &&
+  Math.abs(lat) > 0.1 &&
+  Math.abs(lng) > 0.1;
 
 export const DriverMapView = React.memo(function DriverMapView({
   driverLocation,
   licensePlate = '76A-123.45',
+  speedKmh,
   activeLegCoordinates,
   nextStop,
   previousCompletedStop,
@@ -61,43 +76,79 @@ export const DriverMapView = React.memo(function DriverMapView({
   onChangeCameraMode,
   onOpenExternalMaps,
   isSimulatorMode = false,
+  topHudOffset = 120,
+  bottomControlsOffset = 195,
 }: DriverMapViewProps) {
   const mapRef = useRef<MapViewRef>(null);
   const cameraRef = useRef<CameraRef>(null);
 
-  const initialCenterRef = useRef<[number, number]>([
-    driverLocation.longitude || 108.7924,
-    driverLocation.latitude || 15.1205,
+  const hasValidDriverLoc = isValidCoord(
+    driverLocation.latitude,
+    driverLocation.longitude,
+  );
+
+  // Tâm khởi tạo an toàn theo thứ tự ưu tiên: vị trí xe -> đầu chặng -> trạm kế tiếp -> TP.HCM
+  const resolvedAnchor = useMemo<[number, number]>(() => {
+    if (hasValidDriverLoc) {
+      return [driverLocation.longitude, driverLocation.latitude];
+    }
+    const firstLegPt = activeLegCoordinates.find((p) =>
+      isValidCoord(p.latitude, p.longitude),
+    );
+    if (firstLegPt) {
+      return [firstLegPt.longitude, firstLegPt.latitude];
+    }
+    if (nextStop && isValidCoord(nextStop.latitude, nextStop.longitude)) {
+      return [nextStop.longitude, nextStop.latitude];
+    }
+    return [106.7036, 10.7392];
+  }, [
+    hasValidDriverLoc,
+    driverLocation.longitude,
+    driverLocation.latitude,
+    activeLegCoordinates,
+    nextStop,
   ]);
 
-  // Chuyển đổi mảng { latitude, longitude } sang chuẩn GeoJSON [lng, lat] cho VietMap GL
-  const routeGeoJsonCoords = useMemo<[number, number][]>(() => {
-    const source =
-      activeLegCoordinates.length >= 2
-        ? activeLegCoordinates
-        : nextStop
-        ? [
-            {
-              latitude: driverLocation.latitude,
-              longitude: driverLocation.longitude,
-            },
-            {
-              latitude: nextStop.latitude,
-              longitude: nextStop.longitude,
-            },
-          ]
-        : [];
+  const initialCenterRef = useRef<[number, number]>(resolvedAnchor);
 
-    return source
-      .filter(
-        (pt) =>
-          pt &&
-          Number.isFinite(pt.latitude) &&
-          Number.isFinite(pt.longitude) &&
-          Math.abs(pt.latitude) > 0.1,
-      )
-      .map((pt) => [pt.longitude, pt.latitude] as [number, number]);
-  }, [activeLegCoordinates, driverLocation.latitude, driverLocation.longitude, nextStop]);
+  // Chuyển đổi mảng { latitude, longitude } sang chuẩn GeoJSON [lng, lat] cho VietMap GL
+  // KHÔNG bao giờ vẽ đường thẳng nối giữa 2 tỉnh khác nhau khi thiếu toạ độ hợp lệ
+  const routeGeoJsonCoords = useMemo<[number, number][]>(() => {
+    const validLeg = activeLegCoordinates.filter((pt) =>
+      isValidCoord(pt?.latitude, pt?.longitude),
+    );
+    if (validLeg.length >= 2) {
+      return validLeg.map((pt) => [pt.longitude, pt.latitude] as [number, number]);
+    }
+
+    if (
+      hasValidDriverLoc &&
+      nextStop &&
+      isValidCoord(nextStop.latitude, nextStop.longitude)
+    ) {
+      const dist = computeHaversineMeters(
+        driverLocation.latitude,
+        driverLocation.longitude,
+        nextStop.latitude,
+        nextStop.longitude,
+      );
+      if (dist <= 100000) {
+        return [
+          [driverLocation.longitude, driverLocation.latitude],
+          [nextStop.longitude, nextStop.latitude],
+        ];
+      }
+    }
+
+    return [];
+  }, [
+    activeLegCoordinates,
+    hasValidDriverLoc,
+    driverLocation.latitude,
+    driverLocation.longitude,
+    nextStop,
+  ]);
 
   // GeoJSON cho đường tuyến 1 chặng duy nhất (Single Active Leg)
   const activeRouteShape: any = useMemo(
@@ -127,8 +178,7 @@ export const DriverMapView = React.memo(function DriverMapView({
     if (
       isSimulatorMode &&
       previousCompletedStop &&
-      Number.isFinite(previousCompletedStop.latitude) &&
-      Number.isFinite(previousCompletedStop.longitude)
+      isValidCoord(previousCompletedStop.latitude, previousCompletedStop.longitude)
     ) {
       features.push({
         type: 'Feature',
@@ -147,17 +197,15 @@ export const DriverMapView = React.memo(function DriverMapView({
       });
     }
 
-    if (
-      nextStop &&
-      Number.isFinite(nextStop.latitude) &&
-      Number.isFinite(nextStop.longitude)
-    ) {
+    if (nextStop && isValidCoord(nextStop.latitude, nextStop.longitude)) {
       const stopColor =
-        nextStop.stopType === 'PICKUP'
-          ? '#0D6847'
+        nextStop.phase === 'ROUTE'
+          ? '#0284C7'
+          : nextStop.stopType === 'PICKUP'
+          ? '#059669'
           : nextStop.stopType === 'DROPOFF'
-          ? '#EF4444'
-          : '#2563EB';
+          ? '#EA580C'
+          : '#4F46E5';
 
       features.push({
         type: 'Feature',
@@ -181,11 +229,7 @@ export const DriverMapView = React.memo(function DriverMapView({
 
   // GeoJSON WebGL cho vị trí Xe Tài xế (thay hoàn toàn PointAnnotation để chống crash RCTComponentViewRegistry trên iOS Fabric)
   const driverVehicleShape: any = useMemo(() => {
-    if (
-      !Number.isFinite(driverLocation.latitude) ||
-      !Number.isFinite(driverLocation.longitude) ||
-      Math.abs(driverLocation.latitude) <= 0.1
-    ) {
+    if (!hasValidDriverLoc) {
       return { type: 'FeatureCollection', features: [] };
     }
     return {
@@ -204,22 +248,27 @@ export const DriverMapView = React.memo(function DriverMapView({
         },
       ],
     };
-  }, [driverLocation.latitude, driverLocation.longitude, driverLocation.heading]);
+  }, [
+    hasValidDriverLoc,
+    driverLocation.latitude,
+    driverLocation.longitude,
+    driverLocation.heading,
+  ]);
 
   // Mũi tên chỉ hướng di chuyển của xe vẽ thuần WebGL (LineString ngắn theo heading)
   const driverHeadingShape: any = useMemo(() => {
-    if (
-      !Number.isFinite(driverLocation.latitude) ||
-      !Number.isFinite(driverLocation.longitude) ||
-      Math.abs(driverLocation.latitude) <= 0.1
-    ) {
+    if (!hasValidDriverLoc) {
       return { type: 'FeatureCollection', features: [] };
     }
     const headingRad = ((driverLocation.heading || 0) * Math.PI) / 180;
-    const distDegLat = 0.00045; // ~50m trên bản đồ
-    const cosLat = Math.max(0.2, Math.cos((driverLocation.latitude * Math.PI) / 180));
+    const distDegLat = 0.00038; // ~42m mũi tên dẫn hướng trước đầu xe
+    const cosLat = Math.max(
+      0.2,
+      Math.cos((driverLocation.latitude * Math.PI) / 180),
+    );
     const tipLat = driverLocation.latitude + Math.cos(headingRad) * distDegLat;
-    const tipLng = driverLocation.longitude + (Math.sin(headingRad) * distDegLat) / cosLat;
+    const tipLng =
+      driverLocation.longitude + (Math.sin(headingRad) * distDegLat) / cosLat;
 
     return {
       type: 'FeatureCollection',
@@ -238,37 +287,72 @@ export const DriverMapView = React.memo(function DriverMapView({
         },
       ],
     };
-  }, [driverLocation.latitude, driverLocation.longitude, driverLocation.heading]);
+  }, [
+    hasValidDriverLoc,
+    driverLocation.latitude,
+    driverLocation.longitude,
+    driverLocation.heading,
+  ]);
 
   /**
-   * Căn chỉnh camera VietMap GL theo chế độ `FOLLOW_VEHICLE` hoặc `OVERVIEW`
+   * Căn chỉnh camera VietMap GL chuẩn Grab / Be:
+   * - `FOLLOW_VEHICLE`: Bám sát xe, xoay bản đồ theo hướng chạy (`heading`), góc nghiêng 3D (`pitch: 42`),
+   *   tự bù trừ padding Top HUD & Bottom Sheet để xe luôn nổi rõ ở vùng bản đồ thoáng phía trên Bottom Sheet.
+   * - `OVERVIEW`: Xoay về hướng Bắc (`heading: 0, pitch: 0`) và thu phóng trọn vẹn chặng hiện tại.
    */
   const syncCamera = useCallback(
-    (mode: CameraTrackingMode) => {
-      if (!cameraRef.current) return;
+    (mode: CameraTrackingMode, smooth = true) => {
+      if (!cameraRef.current || mode === 'FREE') return;
+
+      const safeTopPad = Math.max(96, Math.min(220, topHudOffset + 18));
+      const safeBottomPad = Math.max(
+        160,
+        Math.min(430, bottomControlsOffset + 22),
+      );
 
       if (mode === 'FOLLOW_VEHICLE' || !nextStop) {
+        const center = hasValidDriverLoc
+          ? ([driverLocation.longitude, driverLocation.latitude] as [number, number])
+          : resolvedAnchor;
         cameraRef.current.setCamera({
-          centerCoordinate: [driverLocation.longitude, driverLocation.latitude],
-          zoomLevel: 15.2,
-          animationDuration: 700,
-          animationMode: 'flyTo',
+          centerCoordinate: center,
+          zoomLevel: 16.2,
+          heading: driverLocation.heading || 0,
+          pitch: 42,
+          padding: {
+            paddingTop: safeTopPad + 56,
+            paddingBottom: safeBottomPad,
+            paddingLeft: 0,
+            paddingRight: 0,
+          },
+          animationDuration: smooth ? 550 : 750,
+          animationMode: smooth ? 'easeTo' : 'flyTo',
         });
         return;
       }
 
-      // Chế độ OVERVIEW: căn vừa vặn toàn bộ tuyến đường của chặng hiện tại
-      const distMeters = computeHaversineMeters(
-        driverLocation.latitude,
-        driverLocation.longitude,
-        nextStop.latitude,
-        nextStop.longitude,
-      );
+      // Chế độ OVERVIEW: xoay phẳng 2D (heading 0, pitch 0) để nhìn bao quát toàn bộ chặng hiện tại
+      const distMeters = hasValidDriverLoc
+        ? computeHaversineMeters(
+            driverLocation.latitude,
+            driverLocation.longitude,
+            nextStop.latitude,
+            nextStop.longitude,
+          )
+        : 0;
 
-      if (distMeters <= 60) {
+      if (distMeters <= 60 && isValidCoord(nextStop.latitude, nextStop.longitude)) {
         cameraRef.current.setCamera({
           centerCoordinate: [nextStop.longitude, nextStop.latitude],
           zoomLevel: 16.5,
+          heading: 0,
+          pitch: 0,
+          padding: {
+            paddingTop: safeTopPad,
+            paddingBottom: safeBottomPad,
+            paddingLeft: 0,
+            paddingRight: 0,
+          },
           animationDuration: 600,
           animationMode: 'flyTo',
         });
@@ -278,10 +362,12 @@ export const DriverMapView = React.memo(function DriverMapView({
       const ptsToFit: [number, number][] =
         routeGeoJsonCoords.length >= 2
           ? routeGeoJsonCoords
-          : [
+          : hasValidDriverLoc
+          ? [
               [driverLocation.longitude, driverLocation.latitude],
               [nextStop.longitude, nextStop.latitude],
-            ];
+            ]
+          : [[nextStop.longitude, nextStop.latitude]];
 
       let minLng = Infinity;
       let maxLng = -Infinity;
@@ -301,70 +387,131 @@ export const DriverMapView = React.memo(function DriverMapView({
         Number.isFinite(minLat) &&
         Number.isFinite(maxLat)
       ) {
-        // Thêm đệm tối thiểu để bounding box không quá sát mép
-        const lngPad = Math.max(0.002, (maxLng - minLng) * 0.12);
-        const latPad = Math.max(0.002, (maxLat - minLat) * 0.12);
-        cameraRef.current.fitBounds(
-          [maxLng + lngPad, maxLat + latPad],
-          [minLng - lngPad, minLat - latPad],
-          [165, 48, 250, 48],
-          850,
-        );
+        const lngPad = Math.max(0.0018, (maxLng - minLng) * 0.14);
+        const latPad = Math.max(0.0018, (maxLat - minLat) * 0.14);
+        cameraRef.current.setCamera({
+          bounds: {
+            ne: [maxLng + lngPad, maxLat + latPad],
+            sw: [minLng - lngPad, minLat - latPad],
+          },
+          heading: 0,
+          pitch: 0,
+          padding: {
+            paddingTop: safeTopPad + 16,
+            paddingBottom: safeBottomPad + 16,
+            paddingLeft: 40,
+            paddingRight: 40,
+          },
+          animationDuration: 750,
+          animationMode: 'flyTo',
+        });
       }
     },
     [
+      hasValidDriverLoc,
       driverLocation.latitude,
       driverLocation.longitude,
+      driverLocation.heading,
+      resolvedAnchor,
       nextStop,
       routeGeoJsonCoords,
+      topHudOffset,
+      bottomControlsOffset,
     ],
   );
 
-  // Đồng bộ camera khi đổi chế độ cameraMode hoặc khi chuyển chặng kế tiếp
+  // Đồng bộ camera khi đổi chế độ cameraMode, khi chuyển chặng kế tiếp, hoặc khi Bottom Sheet đổi chiều cao
   useEffect(() => {
+    if (cameraMode === 'FREE') return;
     const timer = setTimeout(() => {
-      syncCamera(cameraMode);
-    }, 150);
+      syncCamera(cameraMode, false);
+    }, 120);
     return () => clearTimeout(timer);
-  }, [cameraMode, nextStop?.id, syncCamera]);
+  }, [cameraMode, nextStop?.id, bottomControlsOffset, syncCamera]);
 
-  // Ở chế độ FOLLOW_VEHICLE, camera nhẹ nhàng bay theo toạ độ xe khi xe di chuyển
+  // Ở chế độ FOLLOW_VEHICLE, camera lướt mượt theo từng bước di chuyển + xoay theo hướng xe chạy (Grab / Be)
   useEffect(() => {
-    if (cameraMode === 'FOLLOW_VEHICLE' && cameraRef.current) {
+    if (
+      cameraMode === 'FOLLOW_VEHICLE' &&
+      cameraRef.current &&
+      hasValidDriverLoc
+    ) {
+      const safeTopPad = Math.max(96, Math.min(220, topHudOffset + 18));
+      const safeBottomPad = Math.max(
+        160,
+        Math.min(430, bottomControlsOffset + 22),
+      );
       cameraRef.current.setCamera({
         centerCoordinate: [driverLocation.longitude, driverLocation.latitude],
-        zoomLevel: 15.5,
-        animationDuration: 650,
-        animationMode: 'flyTo',
+        zoomLevel: 16.2,
+        heading: driverLocation.heading || 0,
+        pitch: 42,
+        padding: {
+          paddingTop: safeTopPad + 56,
+          paddingBottom: safeBottomPad,
+          paddingLeft: 0,
+          paddingRight: 0,
+        },
+        animationDuration: 500,
+        animationMode: 'easeTo',
       });
     }
-  }, [cameraMode, driverLocation.latitude, driverLocation.longitude]);
+  }, [
+    cameraMode,
+    hasValidDriverLoc,
+    driverLocation.latitude,
+    driverLocation.longitude,
+    driverLocation.heading,
+    topHudOffset,
+    bottomControlsOffset,
+  ]);
+
+  const handleRegionWillChange = useCallback(
+    (feature: any) => {
+      if (
+        feature?.properties?.isUserInteraction &&
+        cameraMode === 'FOLLOW_VEHICLE'
+      ) {
+        onChangeCameraMode('FREE');
+      }
+    },
+    [cameraMode, onChangeCameraMode],
+  );
+
+  const displaySpeed = Math.max(
+    0,
+    Math.round(speedKmh ?? driverLocation.speed ?? 0),
+  );
 
   return (
     <View style={styles.container}>
-      {/* Bản đồ 2D Vector VietMap GL sáng rõ chuẩn Google Maps */}
+      {/* Bản đồ dẫn đường 3D Vector VietMap GL chuẩn Grab / Be */}
       <MapView
         ref={mapRef}
         style={styles.map}
         mapStyle={VIETMAP_CONFIG.STYLE_URL}
-        pitchEnabled={false}
+        pitchEnabled={true}
+        rotateEnabled={true}
+        compassEnabled={false}
+        onRegionWillChange={handleRegionWillChange}
       >
         <Camera
           ref={cameraRef}
           defaultSettings={{
             centerCoordinate: initialCenterRef.current,
-            zoomLevel: 13,
-            pitch: 0,
+            zoomLevel: 15.8,
+            pitch: 42,
+            heading: 0,
           }}
         />
 
-        {/* 1. Đường Polyline Chặng Hiện Tại (Viền đậm #1E3A8A + Lõi xanh tím #3B49DF chuẩn Google Maps) */}
+        {/* 1. Đường Polyline Chặng Hiện Tại (Đồng bộ hệ màu SmartRide: Viền #0369A1 + Lõi Cyan #0EA5E9) */}
         <ShapeSource id="driverActiveLegSource" shape={activeRouteShape}>
           <LineLayer
             id="driverActiveLegCasingLayer"
             style={{
-              lineColor: '#1E3A8A',
-              lineWidth: 10,
+              lineColor: '#0369A1',
+              lineWidth: 11,
               lineCap: 'round',
               lineJoin: 'round',
             }}
@@ -372,8 +519,8 @@ export const DriverMapView = React.memo(function DriverMapView({
           <LineLayer
             id="driverActiveLegCoreLayer"
             style={{
-              lineColor: '#3B49DF',
-              lineWidth: 6.5,
+              lineColor: '#0EA5E9',
+              lineWidth: 7,
               lineCap: 'round',
               lineJoin: 'round',
             }}
@@ -406,15 +553,15 @@ export const DriverMapView = React.memo(function DriverMapView({
           />
         </ShapeSource>
 
-        {/* 3. Hướng di chuyển & Marker Xe Tài Xế — 100% WebGL ShapeSource (không dùng PointAnnotation để tránh crash RCTComponentViewRegistry trên iOS Fabric) */}
+        {/* 3. Hướng di chuyển & Marker Xe Tài Xế — 100% WebGL ShapeSource (chống crash iOS Fabric) */}
         <ShapeSource id="driverHeadingSource" shape={driverHeadingShape}>
           <LineLayer
             id="driverHeadingBeamLayer"
             style={{
-              lineColor: '#2563EB',
-              lineWidth: 5,
+              lineColor: '#059669',
+              lineWidth: 5.5,
               lineCap: 'round',
-              lineOpacity: 0.8,
+              lineOpacity: 0.9,
             }}
           />
         </ShapeSource>
@@ -423,23 +570,23 @@ export const DriverMapView = React.memo(function DriverMapView({
           <CircleLayer
             id="driverVehiclePulseLayer"
             style={{
-              circleRadius: 24,
-              circleColor: '#2563EB',
-              circleOpacity: 0.2,
+              circleRadius: 26,
+              circleColor: '#0EA5E9',
+              circleOpacity: 0.22,
             }}
           />
           <CircleLayer
             id="driverVehicleHaloLayer"
             style={{
-              circleRadius: 13,
+              circleRadius: 14,
               circleColor: '#FFFFFF',
             }}
           />
           <CircleLayer
             id="driverVehicleCoreLayer"
             style={{
-              circleRadius: 9.5,
-              circleColor: '#2563EB',
+              circleRadius: 10,
+              circleColor: '#0284C7',
             }}
           />
           <CircleLayer
@@ -452,35 +599,65 @@ export const DriverMapView = React.memo(function DriverMapView({
         </ShapeSource>
       </MapView>
 
-      {/* Nút "▲ Về giữa" góc trái dưới (Chuẩn thiết kế Google Maps Navigation ảnh 2) */}
-      <View style={styles.leftFloatingControls} pointerEvents="box-none">
+      {/* Cụm góc trái: Đồng hồ tốc độ gọn kiểu Grab/Be + Nút "Về giữa" (nổi bật khi đang lệch tâm) + Biển số */}
+      <View
+        style={[
+          styles.leftFloatingControls,
+          { bottom: bottomControlsOffset + 12 },
+        ]}
+        pointerEvents="box-none"
+      >
+        <View style={styles.speedMiniBadge}>
+          <Text style={styles.speedMiniNumber}>{displaySpeed}</Text>
+          <Text style={styles.speedMiniUnit}>km/h</Text>
+        </View>
+
         <Pressable
           onPress={() => {
             Haptics.selectionAsync();
             onChangeCameraMode('FOLLOW_VEHICLE');
-            syncCamera('FOLLOW_VEHICLE');
+            syncCamera('FOLLOW_VEHICLE', false);
           }}
-          style={styles.recenterPillBtn}
+          style={[
+            styles.recenterPillBtn,
+            cameraMode !== 'FOLLOW_VEHICLE' && styles.recenterPillBtnHighlight,
+          ]}
         >
-          <NavigationArrow size={17} color="#0D6847" weight="fill" />
-          <Text style={styles.recenterPillText}>Về giữa</Text>
+          <NavigationArrow
+            size={15}
+            color={cameraMode !== 'FOLLOW_VEHICLE' ? '#FFFFFF' : '#0084D6'}
+            weight="fill"
+          />
+          <Text
+            style={[
+              styles.recenterPillText,
+              cameraMode !== 'FOLLOW_VEHICLE' && styles.recenterPillTextHighlight,
+            ]}
+          >
+            Về giữa
+          </Text>
         </Pressable>
 
-        {/* Nhãn biển số xe tài xế nhỏ gọn */}
         <View style={styles.plateMiniTag}>
-          <CarProfile size={13} color="#2563EB" weight="fill" />
+          <CarProfile size={12} color="#0284C7" weight="fill" />
           <Text style={styles.plateMiniText}>{licensePlate}</Text>
         </View>
       </View>
 
-      {/* Cụm nút điều khiển nổi góc phải (Chuẩn Google Maps Navigation ảnh 2) */}
-      <View style={styles.rightFloatingControls} pointerEvents="box-none">
-        {/* Nút 1: La bàn / Bám sát xe */}
+      {/* Cụm nút điều khiển nổi góc phải — Neo động ngay phía trên Bottom Sheet */}
+      <View
+        style={[
+          styles.rightFloatingControls,
+          { bottom: bottomControlsOffset + 12 },
+        ]}
+        pointerEvents="box-none"
+      >
+        {/* Nút 1: Bám sát xe 3D (Grab / Be Follow Mode) */}
         <Pressable
           onPress={() => {
             Haptics.selectionAsync();
             onChangeCameraMode('FOLLOW_VEHICLE');
-            syncCamera('FOLLOW_VEHICLE');
+            syncCamera('FOLLOW_VEHICLE', false);
           }}
           style={[
             styles.roundControlBtn,
@@ -488,8 +665,8 @@ export const DriverMapView = React.memo(function DriverMapView({
           ]}
         >
           <Compass
-            size={22}
-            color={cameraMode === 'FOLLOW_VEHICLE' ? '#DC2626' : '#334155'}
+            size={20}
+            color={cameraMode === 'FOLLOW_VEHICLE' ? '#0084D6' : '#334155'}
             weight="fill"
           />
         </Pressable>
@@ -499,7 +676,7 @@ export const DriverMapView = React.memo(function DriverMapView({
           onPress={() => {
             Haptics.selectionAsync();
             onChangeCameraMode('OVERVIEW');
-            syncCamera('OVERVIEW');
+            syncCamera('OVERVIEW', false);
           }}
           style={[
             styles.roundControlBtn,
@@ -507,8 +684,8 @@ export const DriverMapView = React.memo(function DriverMapView({
           ]}
         >
           <ArrowsOutSimple
-            size={20}
-            color={cameraMode === 'OVERVIEW' ? '#0D6847' : '#334155'}
+            size={18}
+            color={cameraMode === 'OVERVIEW' ? '#059669' : '#334155'}
             weight="bold"
           />
         </Pressable>
@@ -522,7 +699,7 @@ export const DriverMapView = React.memo(function DriverMapView({
             }}
             style={[styles.roundControlBtn, styles.externalMapRoundBtn]}
           >
-            <NavigationArrow size={20} color="#FFFFFF" weight="fill" />
+            <NavigationArrow size={18} color="#FFFFFF" weight="fill" />
           </Pressable>
         )}
       </View>
@@ -540,28 +717,58 @@ const styles = StyleSheet.create({
   },
   leftFloatingControls: {
     position: 'absolute',
-    left: 14,
-    bottom: 245,
-    gap: 8,
+    left: 12,
+    bottom: 205,
+    gap: 7,
     zIndex: 25,
+  },
+  speedMiniBadge: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    borderWidth: 2,
+    borderColor: '#0084D6',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Shadows.md,
+    elevation: 6,
+  },
+  speedMiniNumber: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14.5,
+    color: '#0F172A',
+    lineHeight: 16,
+  },
+  speedMiniUnit: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 8.5,
+    color: '#64748B',
   },
   recenterPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 6,
     backgroundColor: '#FFFFFF',
-    paddingHorizontal: 15,
-    paddingVertical: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     ...Shadows.md,
     elevation: 6,
   },
+  recenterPillBtnHighlight: {
+    backgroundColor: '#0084D6',
+    borderColor: '#0084D6',
+  },
   recenterPillText: {
     fontFamily: FontFamily.bold,
-    fontSize: 14,
-    color: '#0D6847',
+    fontSize: 12.5,
+    color: '#0084D6',
+  },
+  recenterPillTextHighlight: {
+    color: '#FFFFFF',
   },
   plateMiniTag: {
     flexDirection: 'row',
@@ -569,28 +776,28 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     gap: 5,
     backgroundColor: 'rgba(255, 255, 255, 0.94)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: '#CBD5E1',
   },
   plateMiniText: {
     fontFamily: FontFamily.bold,
-    fontSize: 11,
+    fontSize: 10.5,
     color: '#1E293B',
   },
   rightFloatingControls: {
     position: 'absolute',
-    right: 14,
-    bottom: 245,
-    gap: 10,
+    right: 12,
+    bottom: 205,
+    gap: 8,
     zIndex: 25,
   },
   roundControlBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
@@ -600,11 +807,11 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   roundControlBtnActive: {
-    borderColor: '#0D6847',
+    borderColor: '#0084D6',
     borderWidth: 2,
   },
   externalMapRoundBtn: {
-    backgroundColor: '#0D6847',
-    borderColor: '#0D6847',
+    backgroundColor: '#0084D6',
+    borderColor: '#0084D6',
   },
 });

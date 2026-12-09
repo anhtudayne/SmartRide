@@ -7,6 +7,7 @@ import { RoutingModule } from '../routing/routing.module.js';
 import { FreezeTripProcessor } from './freeze-trip.processor.js';
 import { RemindPassengerProcessor } from './remind-passenger.processor.js';
 import { RemindDriverProcessor } from './remind-driver.processor.js';
+import { ExpireBookingProcessor } from './expire-booking.processor.js';
 import { SchedulerService } from './scheduler.service.js';
 
 @Module({
@@ -19,18 +20,21 @@ import { SchedulerService } from './scheduler.service.js';
       { name: 'freeze-trip' },
       { name: 'remind-driver' },
       { name: 'remind-passenger' },
+      { name: 'expire-booking' },
     ),
   ],
   providers: [
     FreezeTripProcessor,
     RemindPassengerProcessor,
     RemindDriverProcessor,
+    ExpireBookingProcessor,
     SchedulerService,
   ],
   exports: [
     FreezeTripProcessor,
     RemindPassengerProcessor,
     RemindDriverProcessor,
+    ExpireBookingProcessor,
     SchedulerService,
   ],
 })

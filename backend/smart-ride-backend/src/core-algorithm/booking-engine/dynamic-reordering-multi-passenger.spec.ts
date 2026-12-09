@@ -243,7 +243,7 @@ describe('Multi-Passenger Dynamic Re-routing & Backward Scheduling (M2 Integrati
       dropoff: { lat: 16.045, lng: 108.205, address: 'Điểm trả Khách 1' },
     });
 
-    expect(res1.status).toBe('CONFIRMED');
+    expect(res1.status).toBe('PENDING');
     expect(res1.bookingId).toBe(101);
 
     // Trip departureTime should be backward-scheduled from targetArrival
@@ -270,7 +270,7 @@ describe('Multi-Passenger Dynamic Re-routing & Backward Scheduling (M2 Integrati
       pickup: { lat: 15.125, lng: 108.795, address: 'Điểm đón Khách 1' },
       dropoff: { lat: 16.045, lng: 108.205, address: 'Điểm trả Khách 1' },
     });
-    expect(res1.status).toBe('CONFIRMED');
+    expect(res1.status).toBe('PENDING');
 
     const p1DepAfterB1 = new Date(dbTrip.departureTime).getTime();
     const p1EtaAfterB1 = new Date(res1.estimatedPickupTime).getTime();
@@ -282,7 +282,7 @@ describe('Multi-Passenger Dynamic Re-routing & Backward Scheduling (M2 Integrati
       pickup: { lat: 15.13, lng: 108.798, address: 'Điểm đón Khách 2' },
       dropoff: { lat: 16.04, lng: 108.202, address: 'Điểm trả Khách 2' },
     });
-    expect(res2.status).toBe('CONFIRMED');
+    expect(res2.status).toBe('PENDING');
     expect(res2.bookingId).toBe(102);
 
     // Dynamic re-routing: Total stops now = 6 (Origin, P1, P2, D1, D2, Dest)
@@ -335,7 +335,7 @@ describe('Multi-Passenger Dynamic Re-routing & Backward Scheduling (M2 Integrati
       dropoff: { lat: 16.035, lng: 108.2, address: 'Trả 3' },
     });
 
-    expect(res3.status).toBe('CONFIRMED');
+    expect(res3.status).toBe('PENDING');
     expect(dbTrip.availableSeats).toBe(1); // 4 - 3 = 1 seat left
 
     // Total 8 stops: Origin, 3 Pickups, 3 Dropoffs, Destination

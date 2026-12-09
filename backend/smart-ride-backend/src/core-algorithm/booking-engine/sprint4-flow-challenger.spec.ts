@@ -225,31 +225,29 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
       });
 
       // Strict AUTO_ACCEPT assertions
-      expect(res.status).toBe(BookingStatus.CONFIRMED);
+      expect(res.status).toBe(BookingStatus.PENDING);
       expect(res.acceptanceMode).toBe('AUTO_ACCEPT');
       expect(res.bookingId).toBe(801);
       expect(res.seats).toBe(2);
       expect(res.pricePerSeat).toBe(160000);
       expect(res.totalPrice).toBe(320000);
 
-      // Verify Prisma created booking with CONFIRMED directly
+      // Verify Prisma created booking in PENDING (10m PayOS hold, auto-confirmed upon PayOS PAID)
       expect(mockPrisma.booking.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            status: BookingStatus.CONFIRMED,
+            status: BookingStatus.PENDING,
             passengerCount: 2,
             totalPrice: 320000,
           }),
         }),
       );
 
-      // Verify notifications dispatched to both passenger and driver with BOOKING_CONFIRMED
+      // Verify hold notification dispatched to passenger (driver notified after PayOS PAID)
       const notifCall = mockPrisma.notification.createMany.mock.calls[0][0].data;
-      expect(notifCall).toHaveLength(2);
+      expect(notifCall).toHaveLength(1);
       expect(notifCall[0].userId).toBe(101);
       expect(notifCall[0].notificationType).toBe('BOOKING_CONFIRMED');
-      expect(notifCall[1].userId).toBe(999); // Driver userId
-      expect(notifCall[1].notificationType).toBe('BOOKING_CONFIRMED');
     });
 
     it('should calculate totalPrice proportionally for multi-seat bookings (e.g. 3 seats)', async () => {
@@ -342,7 +340,7 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
         dropoff: { lat: 16.045, lng: 108.205, address: 'TP Đà Nẵng' },
       });
 
-      expect(res.status).toBe(BookingStatus.CONFIRMED);
+      expect(res.status).toBe(BookingStatus.PENDING);
     });
   });
 
@@ -507,7 +505,7 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
         dropoff: { lat: 16.045, lng: 108.205, address: 'Đà Nẵng' },
       });
 
-      expect(res2.status).toBe(BookingStatus.CONFIRMED);
+      expect(res2.status).toBe(BookingStatus.PENDING);
     });
   });
 
@@ -570,7 +568,7 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
         dropoff: { lat: 16.045, lng: 108.205, address: 'Đà Nẵng' },
       });
 
-      expect(res.status).toBe(BookingStatus.CONFIRMED);
+      expect(res.status).toBe(BookingStatus.PENDING);
 
       // Verify mid-route G -> J -> H called with 3 waypoints
       expect(mockRouteProvider.route).toHaveBeenCalledTimes(1);
@@ -942,7 +940,7 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
         dropoff: { lat: 16.045, lng: 108.205, address: 'TP Đà Nẵng' },
       });
 
-      expect(res.status).toBe(BookingStatus.CONFIRMED);
+      expect(res.status).toBe(BookingStatus.PENDING);
 
       // Existing booking 200 must have been updated in DB with new ETA
       expect(mockPrisma.booking.update).toHaveBeenCalledWith(
@@ -960,8 +958,7 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
       const notifs = mockPrisma.notification.createMany.mock.calls[0][0].data;
       const targetUserIds = notifs.map((n: any) => n.userId);
       expect(targetUserIds).not.toContain(100);
-      expect(targetUserIds).toContain(101); // new passenger
-      expect(targetUserIds).toContain(999); // driver
+      expect(targetUserIds).toContain(101); // new passenger hold notification
     });
   });
 
@@ -1087,7 +1084,7 @@ describe('Sprint 4 Flow Challenger - Empirical Verification Suite', () => {
         dropoff: { lat: 16.045, lng: 108.205, address: 'TP Đà Nẵng' },
       });
 
-      expect(res.status).toBe(BookingStatus.CONFIRMED);
+      expect(res.status).toBe(BookingStatus.PENDING);
     });
   });
 });

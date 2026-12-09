@@ -405,9 +405,9 @@ describe('TripsService Unit Tests — Sprint 6 Production Invariants', () => {
       }
     });
 
-    it('rejects starting trip after departure time has passed (START_TRIP_EXPIRED)', async () => {
-      // Giờ khởi hành đã qua 5 phút trước (< 0)
-      tripState.departureTime = new Date(Date.now() - 5 * 60 * 1000);
+    it('rejects starting trip more than 30 minutes after departure time (START_TRIP_EXPIRED)', async () => {
+      // Giờ khởi hành đã qua 35 phút trước (< -30)
+      tripState.departureTime = new Date(Date.now() - 35 * 60 * 1000);
 
       await expect(service.startTrip(10, 20)).rejects.toThrow(
         BadRequestException,
@@ -418,6 +418,14 @@ describe('TripsService Unit Tests — Sprint 6 Production Invariants', () => {
       } catch (err: any) {
         expect(err.response?.code).toBe('START_TRIP_EXPIRED');
       }
+    });
+
+    it('allows starting trip up to 30 minutes late (grace window [-20m, +30m])', async () => {
+      // Trễ 5 phút vẫn cho phép xuất phát bình thường
+      tripState.departureTime = new Date(Date.now() - 5 * 60 * 1000);
+
+      const res = await service.startTrip(10, 20);
+      expect(res.status).toBe(TripStatus.IN_PROGRESS);
     });
 
     it('rejects starting trip when driver GPS is > 5km from departure location (DRIVER_LOCATION_TOO_FAR)', async () => {

@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   IsIn,
+  IsBoolean,
   Min,
   Max,
 } from 'class-validator';
@@ -40,6 +41,14 @@ export class DriverLocationDto {
   @IsOptional()
   @IsString()
   timestamp?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Cờ đánh dấu điểm GPS đến từ chế độ Test Simulator (không ghi đè lịch sử vận hành thật)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isSimulated?: boolean;
 }
 
 export class DriverStopStatusDto {

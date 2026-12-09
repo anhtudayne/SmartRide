@@ -76,17 +76,30 @@ export class PayosController {
   @ApiBearerAuth('access-token')
   @Post('booking/test-confirm')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: '[TEST] Xác nhận thanh toán vé xe không cần chuyển khoản thật' })
+  @ApiOperation({ summary: '[TEST] Xác nhận thanh toán vé xe không cần chuyển khoản thật (chỉ bật ở môi trường dev/test)' })
   @ApiResponse({ status: 200, description: 'Đã ghi nhận thanh toán thành công vào DB' })
-  testConfirmBookingPayment(@Body() dto: TestConfirmBookingPaymentDto) {
-    return this.payosService.simulateTestBookingPayment(dto.orderCode, dto.bookingId);
+  testConfirmBookingPayment(
+    @CurrentUser('userId') userId: number,
+    @CurrentUser('role') role: Role,
+    @Body() dto: TestConfirmBookingPaymentDto,
+  ) {
+    return this.payosService.simulateTestBookingPayment(
+      dto.orderCode,
+      dto.bookingId,
+      { userId, role },
+    );
   }
 
-  @Public()
+  @Roles(Role.PASSENGER, Role.DRIVER, Role.ADMIN)
+  @ApiBearerAuth('access-token')
   @Get('booking/:bookingId')
-  @ApiOperation({ summary: 'Lấy thông tin thanh toán của vé xe theo bookingId' })
-  getBookingPayment(@Param('bookingId', ParseIntPipe) bookingId: number) {
-    return this.payosService.getBookingPaymentInfo(bookingId);
+  @ApiOperation({ summary: 'Lấy thông tin thanh toán của vé xe theo bookingId (yêu cầu đăng nhập đúng chủ vé/tài xế)' })
+  getBookingPayment(
+    @Param('bookingId', ParseIntPipe) bookingId: number,
+    @CurrentUser('userId') userId: number,
+    @CurrentUser('role') role: Role,
+  ) {
+    return this.payosService.getBookingPaymentInfo(bookingId, { userId, role });
   }
 
   @Public()

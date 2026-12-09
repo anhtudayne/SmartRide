@@ -140,18 +140,13 @@ export const tripService = {
    */
   async createTrip(params: CreateTripRequest): Promise<CreateTripResponse> {
     const authUser = useAuthStore.getState().user;
-    const driverId = authUser?.driver?.id;
     const realVehicleId = authUser?.driver?.vehicles?.[0]?.id;
     const payload: CreateTripRequest = {
       ...params,
-      vehicleId: realVehicleId && (!params.vehicleId || params.vehicleId === 1) ? realVehicleId : params.vehicleId,
+      vehicleId: params.vehicleId || realVehicleId || 1,
     };
 
-    const res = await api.post<any>(
-      '/v1/trips',
-      payload,
-      driverId ? { params: { driverId } } : undefined,
-    );
+    const res = await api.post<any>('/v1/trips', payload);
     return res.data?.data ?? res.data;
   },
 
@@ -364,6 +359,15 @@ export interface SearchTripParams {
   limit?: number;
 }
 
+export interface EnRouteMeetingPoint {
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  type: 'GAS_STATION' | 'REST_STOP' | 'ROUTE_PROJECTION';
+  walkDistanceMeters: number;
+}
+
 export interface TripSearchItem {
   tripId: number;
   targetArrivalTime?: string; // ISO string representing T_0
@@ -391,6 +395,8 @@ export interface TripSearchItem {
     eta: string; // ISO
     etaRange: [string, string]; // [earliest, latest] ISO
     mode: 'DOOR_TO_DOOR' | 'EN_ROUTE';
+    walkDistanceMeters?: number;
+    meetingPoint?: EnRouteMeetingPoint;
   };
   dropoff: {
     address: string;
@@ -398,6 +404,8 @@ export interface TripSearchItem {
     lng: number;
     eta: string; // ISO
     mode: 'DOOR_TO_DOOR' | 'EN_ROUTE';
+    walkDistanceMeters?: number;
+    meetingPoint?: EnRouteMeetingPoint;
   };
   inVehicleMin: number;
   pricePerSeat: number;

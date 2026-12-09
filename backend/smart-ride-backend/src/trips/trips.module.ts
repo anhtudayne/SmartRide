@@ -6,6 +6,7 @@ import { SchedulerModule } from '../core-algorithm/scheduler/scheduler.module.js
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { RoutingModule } from '../core-algorithm/routing/routing.module.js';
+import { SystemConfigModule } from '../core-algorithm/system-config/system-config.module.js';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { RoutingModule } from '../core-algorithm/routing/routing.module.js';
     TrackingModule,
     NotificationsModule,
     RoutingModule,
+    SystemConfigModule,
   ],
   controllers: [TripsController],
   providers: [TripsService],

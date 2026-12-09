@@ -348,9 +348,17 @@ describe('TripsService Empirical Challenger — Sprint 6 Invariants & Boundary S
       expect(res.status).toBe(TripStatus.IN_PROGRESS);
     });
 
-    it('REJECTS startTrip at departure + 1 second (diffMinutes < 0) with START_TRIP_EXPIRED', async () => {
+    it('ALLOWS startTrip at departure + 1 minute within 30-minute grace window', async () => {
       const now = Date.now();
-      tripState.departureTime = new Date(now - 1000);
+      tripState.departureTime = new Date(now - 60 * 1000);
+
+      const res = await service.startTrip(10, 20);
+      expect(res.status).toBe(TripStatus.IN_PROGRESS);
+    });
+
+    it('REJECTS startTrip at departure + 31 minutes (diffMinutes < -30) with START_TRIP_EXPIRED', async () => {
+      const now = Date.now();
+      tripState.departureTime = new Date(now - 31 * 60 * 1000);
 
       await expect(service.startTrip(10, 20)).rejects.toThrow(BadRequestException);
       try {
@@ -358,19 +366,7 @@ describe('TripsService Empirical Challenger — Sprint 6 Invariants & Boundary S
       } catch (err: any) {
         expect(err.response?.code).toBe('START_TRIP_EXPIRED');
         expect(err.response?.statusCode).toBe(400);
-      }
-    });
-
-    it('REJECTS startTrip at departure + 1 minute (diffMinutes = -1.0 < 0) with START_TRIP_EXPIRED', async () => {
-      const now = Date.now();
-      tripState.departureTime = new Date(now - 60 * 1000);
-
-      await expect(service.startTrip(10, 20)).rejects.toThrow(BadRequestException);
-      try {
-        await service.startTrip(10, 20);
-      } catch (err: any) {
-        expect(err.response?.code).toBe('START_TRIP_EXPIRED');
-        expect(err.response?.diffMinutes).toBeCloseTo(-1, 0);
+        expect(err.response?.diffMinutes).toBeCloseTo(-31, 0);
       }
     });
 

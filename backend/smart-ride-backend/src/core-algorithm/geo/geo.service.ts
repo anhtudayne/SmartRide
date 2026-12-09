@@ -57,6 +57,85 @@ export class GeoService {
   }
 
   private readonly autocompleteCache = new Map<string, { data: PlaceSuggestion[]; exp: number }>();
+  private readonly placeDetailCache = new Map<string, { data: PlaceDetailResult; exp: number }>();
+
+  /**
+   * VietMap Autocomplete API v4 — Tìm kiếm POI theo từ khóa + mã danh mục (`cats`) trong vòng tròn bán kính
+   * Ví dụ tìm Trạm xăng: text='xăng', layers='POI', cats='10009', radiusM=3000
+   */
+  async searchPoiNearby(params: {
+    text: string;
+    lat: number;
+    lng: number;
+    radiusM?: number;
+    cats?: string;
+    layers?: string;
+    limit?: number;
+    displayType?: number;
+  }): Promise<PlaceSuggestion[]> {
+    const cleanText = params.text ? params.text.trim() : '';
+    if (cleanText.length < 2 || !this.apiKey) {
+      return [];
+    }
+
+    const radiusM = params.radiusM ?? 3000;
+    const layers = params.layers ?? 'POI';
+    const cats = params.cats ?? '';
+    const limit = params.limit ?? 8;
+    const displayType = params.displayType ?? 2;
+    const center = `${params.lat},${params.lng}`;
+
+    const cacheKey = `poi:${cleanText.toLowerCase()}:${params.lat.toFixed(4)},${params.lng.toFixed(4)}:${radiusM}:${layers}:${cats}:${displayType}`;
+    const cached = this.autocompleteCache.get(cacheKey);
+    if (cached && cached.exp > Date.now()) {
+      return cached.data.slice(0, limit);
+    }
+
+    try {
+      const url = new URL(`${this.baseUrl}/autocomplete/v4`);
+      url.searchParams.set('apikey', this.apiKey);
+      url.searchParams.set('text', cleanText);
+      url.searchParams.set('focus', center);
+      url.searchParams.set('circle_center', center);
+      url.searchParams.set('circle_radius', String(radiusM));
+      url.searchParams.set('layers', layers);
+      url.searchParams.set('display_type', String(displayType));
+      if (cats) {
+        url.searchParams.set('cats', cats);
+      }
+
+      const response = await fetch(url.toString());
+      if (response.status === 429) {
+        this.logger.warn(`VietMap rate limit hit (429) in searchPoiNearby("${cleanText}")`);
+        return cached?.data.slice(0, limit) ?? [];
+      }
+      if (!response.ok) {
+        throw new Error(`VietMap POI API returned status ${response.status}`);
+      }
+
+      const json = await response.json();
+      const rawList = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+
+      const result: PlaceSuggestion[] = rawList.slice(0, 10).map((item: any) => ({
+        refid: item.ref_id || item.refid || '',
+        name: item.name || '',
+        address: item.address || item.display || '',
+        display: item.display || item.address || item.name || '',
+        distance: typeof item.distance === 'number' ? Math.round(item.distance * 1000) / 1000 : undefined,
+      }));
+
+      // Cache POI trong 30 phút
+      this.autocompleteCache.set(cacheKey, {
+        data: result,
+        exp: Date.now() + 30 * 60 * 1000,
+      });
+
+      return result.slice(0, limit);
+    } catch (err: any) {
+      this.logger.warn(`searchPoiNearby error ("${cleanText}"): ${err.message}`);
+      return cached?.data.slice(0, limit) ?? [];
+    }
+  }
 
   /**
    * VietMap Autocomplete API v4
@@ -155,6 +234,11 @@ export class GeoService {
       throw new HttpException('refid không được để trống', HttpStatus.BAD_REQUEST);
     }
 
+    const cached = this.placeDetailCache.get(refid);
+    if (cached && cached.exp > Date.now()) {
+      return cached.data;
+    }
+
     try {
       const url = new URL(`${this.baseUrl}/place/v4`);
       url.searchParams.set('apikey', this.apiKey);
@@ -166,7 +250,7 @@ export class GeoService {
       }
 
       const data = await response.json();
-      return {
+      const detail: PlaceDetailResult = {
         refid: data.ref_id || refid,
         name: data.name || data.display || data.address || '',
         address: data.display || data.address || '',
@@ -179,6 +263,11 @@ export class GeoService {
         hs_num: data.hs_num || undefined,
         street: data.street || undefined,
       };
+      this.placeDetailCache.set(refid, {
+        data: detail,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+      return detail;
     } catch (err: any) {
       this.logger.error(`Place detail v4 error: ${err.message}`);
       throw new HttpException(

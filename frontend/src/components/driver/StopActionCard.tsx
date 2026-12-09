@@ -31,6 +31,10 @@ import { BRAND_COLOR, Colors } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import type { DriverRouteStop } from '@/services/driverService';
+import {
+  parseEnRouteAddress,
+  sanitizePersonName,
+} from '@/utils/enRouteHelper';
 
 interface StopActionCardProps {
   stop: DriverRouteStop | null;
@@ -102,6 +106,29 @@ export const StopActionCard = React.memo(function StopActionCard({
   const isPickup = stop.stopType === 'PICKUP';
   const isDropoff = stop.stopType === 'DROPOFF';
   const isDestination = stop.stopType === 'DESTINATION';
+  const isEnRoutePhase = stop.phase === 'ROUTE';
+  const parsedStopAddr = parseEnRouteAddress(stop.address, {
+    mode: isEnRoutePhase ? 'EN_ROUTE' : 'DOOR_TO_DOOR',
+    forDriver: true,
+  });
+  const cleanPassengerName = sanitizePersonName(
+    stop.passengerName,
+    `Hành khách`,
+  );
+  const roleAccentColor = isEnRoutePhase
+    ? '#0284C7'
+    : isPickup
+    ? '#059669'
+    : isDropoff
+    ? '#EA580C'
+    : '#4F46E5';
+  const roleSoftBg = isEnRoutePhase
+    ? '#F0F9FF'
+    : isPickup
+    ? '#ECFDF5'
+    : isDropoff
+    ? '#FFF7ED'
+    : '#EEF2FF';
   const isArrived = stop.status === 'ARRIVED';
   const isApproaching = stop.status === 'APPROACHING';
 
@@ -118,20 +145,26 @@ export const StopActionCard = React.memo(function StopActionCard({
         <View style={styles.typeBadge}>
           {isPickup ? (
             <>
-              <Users size={15} color={BRAND_COLOR} weight="bold" />
-              <Text style={styles.typeText}>ĐIỂM ĐÓN KHÁCH KẾ TIẾP</Text>
+              <Users size={15} color={roleAccentColor} weight="bold" />
+              <Text style={[styles.typeText, { color: roleAccentColor }]}>
+                {isEnRoutePhase
+                  ? 'ĐÓN DỌC TUYẾN (TRẠM HẸN)'
+                  : 'ĐIỂM ĐÓN KHÁCH KẾ TIẾP'}
+              </Text>
             </>
           ) : isDropoff ? (
             <>
-              <MapPin size={15} color={Colors.error.main} weight="bold" />
-              <Text style={[styles.typeText, { color: Colors.error.main }]}>
-                ĐIỂM TRẢ KHÁCH KẾ TIẾP
+              <MapPin size={15} color={roleAccentColor} weight="bold" />
+              <Text style={[styles.typeText, { color: roleAccentColor }]}>
+                {isEnRoutePhase
+                  ? 'TRẢ DỌC TUYẾN (TRẠM HẸN)'
+                  : 'ĐIỂM TRẢ KHÁCH KẾ TIẾP'}
               </Text>
             </>
           ) : (
             <>
-              <FlagCheckered size={15} color="#2563EB" weight="bold" />
-              <Text style={[styles.typeText, { color: '#2563EB' }]}>
+              <FlagCheckered size={15} color={roleAccentColor} weight="bold" />
+              <Text style={[styles.typeText, { color: roleAccentColor }]}>
                 ĐIỂM ĐÍCH CUỐI HÀNH TRÌNH (B)
               </Text>
             </>
@@ -175,13 +208,13 @@ export const StopActionCard = React.memo(function StopActionCard({
           <Text style={styles.passengerName} numberOfLines={1}>
             {isDestination
               ? 'Bến đích kết thúc chuyến'
-              : stop.passengerName || `Hành khách #${stop.stopOrder}`}
+              : cleanPassengerName}
           </Text>
           {!isDestination && (
             <View style={styles.passengerBadgesRow}>
               {stop.passengerCount ? (
                 <View style={styles.seatBadge}>
-                  <Users size={12} color="#0D6847" weight="bold" />
+                  <Users size={12} color="#059669" weight="bold" />
                   <Text style={styles.seatBadgeText}>
                     {stop.passengerCount} ghế
                   </Text>
@@ -201,23 +234,23 @@ export const StopActionCard = React.memo(function StopActionCard({
             <>
               <Pressable
                 onPress={() =>
-                  onCallPassenger(stop.passengerPhone, stop.passengerName)
+                  onCallPassenger(stop.passengerPhone, cleanPassengerName)
                 }
                 style={styles.commBtn}
               >
-                <Phone size={17} color={BRAND_COLOR} weight="bold" />
+                <Phone size={17} color="#059669" weight="bold" />
               </Pressable>
               <Pressable
                 onPress={() =>
                   onChatPassenger(
-                    stop.passengerName,
+                    cleanPassengerName,
                     stop.bookingId ? Number(stop.bookingId) : undefined,
                     stop.passengerPhone,
                   )
                 }
                 style={styles.commBtn}
               >
-                <ChatCircle size={17} color="#2563EB" weight="bold" />
+                <ChatCircle size={17} color="#0284C7" weight="bold" />
               </Pressable>
             </>
           )}
@@ -235,27 +268,39 @@ export const StopActionCard = React.memo(function StopActionCard({
         <View
           style={[
             styles.addressIconWrap,
-            isDropoff && { backgroundColor: '#FEE2E2' },
-            isPickup && { backgroundColor: '#ECFDF5' },
+            { backgroundColor: roleSoftBg },
           ]}
         >
           <MapPin
             size={16}
-            color={isDropoff ? '#DC2626' : isPickup ? '#0D6847' : '#2563EB'}
+            color={roleAccentColor}
             weight="fill"
           />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={styles.addressTitle}>
             {isPickup
-              ? 'Điểm đón khách'
+              ? isEnRoutePhase
+                ? parsedStopAddr.isGasStation
+                  ? '⛽ Trạm xăng đón dọc tuyến (xe chạy thẳng trên trục)'
+                  : '📍 Điểm đón dọc tuyến (xe không rẽ ngõ)'
+                : 'Điểm đón khách'
               : isDropoff
-              ? 'Điểm trả khách'
+              ? isEnRoutePhase
+                ? parsedStopAddr.isGasStation
+                  ? '⛽ Trạm xăng trả dọc tuyến (xe chạy thẳng trên trục)'
+                  : '📍 Điểm trả dọc tuyến (trên trục chính)'
+                : 'Điểm trả khách'
               : 'Điểm bến đích'}
           </Text>
           <Text style={styles.passengerAddress} numberOfLines={3} selectable>
-            {stop.address || 'Đang cập nhật địa chỉ'}
+            {parsedStopAddr.cleanAddress}
           </Text>
+          {parsedStopAddr.walkNote && (
+            <View style={styles.enRouteWalkChip}>
+              <Text style={styles.enRouteWalkChipText}>{parsedStopAddr.walkNote}</Text>
+            </View>
+          )}
         </View>
       </View>
 
@@ -542,6 +587,19 @@ const styles = StyleSheet.create({
     fontSize: FontSize.xs,
     color: Colors.neutral[600],
     lineHeight: 18,
+  },
+  enRouteWalkChip: {
+    alignSelf: 'flex-start',
+    marginTop: 5,
+    backgroundColor: '#E0F2FE',
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: Radius.full,
+  },
+  enRouteWalkChipText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 11,
+    color: '#0369A1',
   },
 });
 

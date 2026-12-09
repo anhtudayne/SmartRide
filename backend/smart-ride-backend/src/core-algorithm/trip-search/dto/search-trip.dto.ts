@@ -92,6 +92,15 @@ export class SearchTripDto {
   limit?: number = 10;
 }
 
+export interface EnRouteMeetingPointDto {
+  name: string;
+  address: string;
+  lat: number;
+  lng: number;
+  type: 'GAS_STATION' | 'REST_STOP' | 'ROUTE_PROJECTION';
+  walkDistanceMeters: number;
+}
+
 export interface TripSearchItemDto {
   tripId: number;
   targetArrivalTime: string; // ISO String mốc T_0 do tài xế công bố
@@ -118,6 +127,8 @@ export interface TripSearchItemDto {
     eta: string; // ISO String
     etaRange: [string, string]; // [earliest, latest] ISO
     mode: 'DOOR_TO_DOOR' | 'EN_ROUTE';
+    walkDistanceMeters?: number;
+    meetingPoint?: EnRouteMeetingPointDto;
   };
   dropoff: {
     address: string;
@@ -125,6 +136,8 @@ export interface TripSearchItemDto {
     lng: number;
     eta: string; // ISO String
     mode: 'DOOR_TO_DOOR' | 'EN_ROUTE';
+    walkDistanceMeters?: number;
+    meetingPoint?: EnRouteMeetingPointDto;
   };
   inVehicleMin: number;
   pricePerSeat: number;

@@ -11,6 +11,7 @@ import { Logger, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { Server, Socket } from 'socket.io';
+import { BookingStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TrackingService } from './tracking.service.js';
 import {
@@ -165,12 +166,15 @@ export class TrackingGateway
     const heading = data.heading !== undefined ? Number(data.heading) : 0;
     const timestamp = data.timestamp || new Date().toISOString();
 
+    const isSimulated = Boolean(data.isSimulated);
+
     await this.trackingService.updateDriverLocation(
       tripId,
       lat,
       lng,
       speed,
       heading,
+      isSimulated ? { isSimulated: true } : undefined,
     );
 
     // 1. Broadcast toạ độ thô `driver:location` vào phòng chung `trip:{tripId}`
@@ -224,7 +228,8 @@ export class TrackingGateway
   }
 
   /**
-   * Task 6.1: Client đăng ký theo dõi chuyến đi (Phân tách 4 tầng Room)
+   * Task 6.1 & Artifact 5 Security Fix: Client đăng ký theo dõi chuyến đi (Phân tách 4 tầng Room)
+   * BẮT BUỘC xác thực quyền sở hữu chuyến (Driver) hoặc vé hợp lệ (Passenger) trước khi join room.
    */
   @SubscribeMessage('trip:subscribe')
   async handleSubscribe(
@@ -234,18 +239,119 @@ export class TrackingGateway
     const tripId = Number(data.tripId);
     const user: AuthenticatedSocketUser | undefined = client?.data?.user;
 
+    if (!Number.isFinite(tripId) || tripId <= 0) {
+      client.emit('tracking:error', {
+        code: 'INVALID_TRIP_ID',
+        message: 'Mã chuyến đi không hợp lệ',
+      });
+      return { ok: false, error: 'INVALID_TRIP_ID' };
+    }
+
+    if (!user?.userId && this.prisma) {
+      client.emit('tracking:error', {
+        code: 'UNAUTHORIZED',
+        message: 'Bạn cần đăng nhập để theo dõi chuyến đi',
+      });
+      return { ok: false, error: 'UNAUTHORIZED' };
+    }
+
+    let verifiedBookingId: number | null = null;
+
+    if (this.prisma && user) {
+      if (user.role === 'DRIVER') {
+        const trip = await this.prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { id: true, driverId: true },
+        });
+        if (!trip) {
+          client.emit('tracking:error', {
+            code: 'TRIP_NOT_FOUND',
+            message: 'Chuyến đi không tồn tại',
+          });
+          return { ok: false, error: 'TRIP_NOT_FOUND' };
+        }
+
+        let resolvedDriverId = user.driverId ?? null;
+        if (!resolvedDriverId && this.prisma.driver?.findUnique) {
+          const driverRec = await this.prisma.driver.findUnique({
+            where: { userId: user.userId },
+            select: { id: true },
+          });
+          resolvedDriverId = driverRec?.id ?? null;
+        }
+
+        if (!resolvedDriverId || trip.driverId !== resolvedDriverId) {
+          client.emit('tracking:error', {
+            code: 'FORBIDDEN_TRIP_OWNER',
+            message: 'Bạn không phải tài xế phụ trách chuyến đi này',
+          });
+          return { ok: false, error: 'FORBIDDEN_TRIP_OWNER' };
+        }
+      } else if (user.role !== 'ADMIN') {
+        // Role PASSENGER: Chỉ cho phép theo dõi khi có vé hợp lệ thuộc chính passengerId này trên tripId
+        if (this.prisma.booking?.findFirst) {
+          const eligibleStatuses: BookingStatus[] = [
+            BookingStatus.CONFIRMED,
+            BookingStatus.PICKED_UP,
+            BookingStatus.IN_TRANSIT,
+            BookingStatus.DROPPED_OFF,
+            BookingStatus.COMPLETED,
+          ];
+
+          const requestedBookingId = data.bookingId
+            ? Number(data.bookingId)
+            : undefined;
+
+          const ownedBooking = await this.prisma.booking.findFirst({
+            where: {
+              tripId,
+              passengerId: user.userId,
+              ...(requestedBookingId ? { id: requestedBookingId } : {}),
+              status: { in: eligibleStatuses },
+            },
+            select: { id: true, status: true },
+          });
+
+          if (!ownedBooking) {
+            client.emit('tracking:error', {
+              code: 'FORBIDDEN_BOOKING',
+              message:
+                'Bạn không có vé hợp lệ để theo dõi trực tiếp chuyến đi này',
+            });
+            return { ok: false, error: 'FORBIDDEN_BOOKING' };
+          }
+
+          verifiedBookingId = ownedBooking.id;
+        }
+      }
+    }
+
     // Phòng chung cho toạ độ xe và trạng thái chuyến
     await client.join(`trip:${tripId}`);
 
-    if (user?.role === 'DRIVER') {
+    const joinedRooms: string[] = [`trip:${tripId}`];
+
+    if (user?.role === 'DRIVER' || user?.role === 'ADMIN') {
       await client.join(`driver:trip:${tripId}`);
+      joinedRooms.push(`driver:trip:${tripId}`);
     } else {
       await client.join(`passenger:trip:${tripId}`);
+      joinedRooms.push(`passenger:trip:${tripId}`);
       if (user?.userId) {
         await client.join(`passenger:user:${user.userId}`);
+        joinedRooms.push(`passenger:user:${user.userId}`);
       }
-      if (data.bookingId) {
-        await client.join(`passenger:booking:${Number(data.bookingId)}`);
+      if (verifiedBookingId) {
+        const bookingRoom = `passenger:booking:${verifiedBookingId}`;
+        await client.join(bookingRoom);
+        joinedRooms.push(bookingRoom);
+
+        // Ghi nhớ phòng booking đã join để rời sạch khi unsubscribe
+        client.data = client.data || {};
+        if (!(client.data.bookingRoomsByTrip instanceof Map)) {
+          client.data.bookingRoomsByTrip = new Map<number, number>();
+        }
+        client.data.bookingRoomsByTrip.set(tripId, verifiedBookingId);
       }
     }
 
@@ -265,18 +371,13 @@ export class TrackingGateway
     return {
       ok: true,
       tripId,
-      rooms: [
-        `trip:${tripId}`,
-        user?.role === 'DRIVER'
-          ? `driver:trip:${tripId}`
-          : `passenger:trip:${tripId}`,
-        ...(user?.userId ? [`passenger:user:${user.userId}`] : []),
-      ],
+      bookingId: verifiedBookingId,
+      rooms: joinedRooms,
     };
   }
 
   /**
-   * Task 6.1: Huỷ đăng ký theo dõi chuyến đi
+   * Task 6.1 & Artifact 5 Fix: Huỷ đăng ký theo dõi chuyến đi (rời cả phòng booking riêng tư)
    */
   @SubscribeMessage('trip:unsubscribe')
   async handleUnsubscribe(
@@ -288,6 +389,14 @@ export class TrackingGateway
     await client.leave(`driver:trip:${tripId}`);
     await client.leave(`passenger:trip:${tripId}`);
 
+    const bookingMap: Map<number, number> | undefined =
+      client?.data?.bookingRoomsByTrip;
+    const joinedBookingId = bookingMap?.get(tripId);
+    if (joinedBookingId) {
+      await client.leave(`passenger:booking:${joinedBookingId}`);
+      bookingMap?.delete(tripId);
+    }
+
     this.logger.log(
       `[TrackingGateway] Client ${client.id} unsubscribed from trip:${tripId}`,
     );
@@ -295,7 +404,8 @@ export class TrackingGateway
   }
 
   /**
-   * Task 6.1 & 6.3: Tài xế gửi cập nhật trạng thái điểm dừng qua WebSocket
+   * Task 6.1 & 6.3 + Artifact 4 Security Fix: Tài xế gửi cập nhật trạng thái điểm dừng qua WebSocket
+   * Bắt buộc kiểm tra chủ chuyến & stop thuộc đúng tripId để tránh giả mạo sự kiện.
    */
   @SubscribeMessage('driver:stop_status')
   async handleDriverStopStatus(
@@ -303,7 +413,7 @@ export class TrackingGateway
     @ConnectedSocket() client: Socket,
   ) {
     const user: AuthenticatedSocketUser | undefined = client?.data?.user;
-    if (user && user.role !== 'DRIVER' && user.role !== 'ADMIN') {
+    if (!user || (user.role !== 'DRIVER' && user.role !== 'ADMIN')) {
       client.emit('tracking:error', {
         code: 'FORBIDDEN',
         message: 'Chỉ tài xế mới được phép cập nhật trạng thái điểm dừng',
@@ -311,7 +421,40 @@ export class TrackingGateway
       return { ok: false, error: 'FORBIDDEN' };
     }
 
+    const tripId = Number(data.tripId);
     const stopId = Number(data.stopId);
+
+    if (this.prisma?.trip?.findUnique && user.role === 'DRIVER') {
+      const trip = await this.prisma.trip.findUnique({
+        where: { id: tripId },
+        select: { id: true, driverId: true },
+      });
+      if (!trip) {
+        client.emit('tracking:error', {
+          code: 'TRIP_NOT_FOUND',
+          message: 'Chuyến đi không tồn tại',
+        });
+        return { ok: false, error: 'TRIP_NOT_FOUND' };
+      }
+
+      let resolvedDriverId = user.driverId ?? null;
+      if (!resolvedDriverId && this.prisma.driver?.findUnique) {
+        const driverRec = await this.prisma.driver.findUnique({
+          where: { userId: user.userId },
+          select: { id: true },
+        });
+        resolvedDriverId = driverRec?.id ?? null;
+      }
+
+      if (!resolvedDriverId || trip.driverId !== resolvedDriverId) {
+        client.emit('tracking:error', {
+          code: 'FORBIDDEN_TRIP_OWNER',
+          message: 'Bạn không phải tài xế phụ trách chuyến đi này',
+        });
+        return { ok: false, error: 'FORBIDDEN_TRIP_OWNER' };
+      }
+    }
+
     let stopType = 'PICKUP';
     let bookingId: number | null | undefined = undefined;
 
@@ -320,17 +463,22 @@ export class TrackingGateway
         const stop = await this.prisma.routeStop.findUnique({
           where: { id: stopId },
         });
-        if (stop) {
-          stopType = stop.stopType;
-          bookingId = stop.bookingId;
+        if (!stop || stop.tripId !== tripId) {
+          client.emit('tracking:error', {
+            code: 'STOP_NOT_FOUND',
+            message: 'Điểm dừng không thuộc chuyến đi này',
+          });
+          return { ok: false, error: 'STOP_NOT_FOUND' };
         }
+        stopType = stop.stopType;
+        bookingId = stop.bookingId;
       } catch (err) {
         this.logger.warn(`Failed to look up route stop ${stopId}: ${err}`);
       }
     }
 
     const payload = {
-      tripId: Number(data.tripId),
+      tripId,
       stopId,
       bookingId,
       stopType,
@@ -421,6 +569,28 @@ export class TrackingGateway
       isFrozen: true,
       frozenAt: frozenAt || new Date().toISOString(),
       timestamp: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * Artifact 4 & 5: Broadcast cảnh báo tài xế báo trễ giờ tới toàn bộ hành khách trên chuyến
+   */
+  broadcastTripDelay(
+    tripId: number,
+    payload: {
+      delayMinutes: number;
+      reason?: string;
+      reportedAt?: string;
+    },
+  ) {
+    if (!this.server) return;
+    const nowIso = payload.reportedAt || new Date().toISOString();
+    this.server.to(`trip:${tripId}`).emit('trip:delayed', {
+      tripId,
+      delayMinutes: payload.delayMinutes,
+      reason: payload.reason || 'Tài xế thông báo xe di chuyển chậm hơn dự kiến',
+      reportedAt: nowIso,
+      timestamp: nowIso,
     });
   }
 

@@ -126,7 +126,7 @@ export class PostgisService {
   }
 
   /**
-   * Cập nhật các trường địa lý geography cho chuyến xe
+   * Cập nhật các trường địa lý geography cho chuyến xe (hỗ trợ chạy trong Prisma TransactionClient)
    */
   async updateTripGeometries(
     tripId: number,
@@ -135,11 +135,13 @@ export class PostgisService {
       pickupZoneGeoJson?: string | null;
       dropoffZoneGeoJson?: string | null;
     },
+    tx?: Pick<PrismaService, '$executeRaw'>,
   ): Promise<void> {
+    const db = tx ?? this.prisma;
     const { routeLineGeoJson, pickupZoneGeoJson, dropoffZoneGeoJson } = geometries;
 
     if (routeLineGeoJson) {
-      await this.prisma.$executeRaw`
+      await db.$executeRaw`
         UPDATE trips
         SET route_line = ST_SetSRID(ST_GeomFromGeoJSON(${routeLineGeoJson}), 4326)::geography
         WHERE trip_id = ${tripId};
@@ -147,7 +149,7 @@ export class PostgisService {
     }
 
     if (pickupZoneGeoJson) {
-      await this.prisma.$executeRaw`
+      await db.$executeRaw`
         UPDATE trips
         SET pickup_zone = ST_SetSRID(ST_GeomFromGeoJSON(${pickupZoneGeoJson}), 4326)::geography
         WHERE trip_id = ${tripId};
@@ -155,7 +157,7 @@ export class PostgisService {
     }
 
     if (dropoffZoneGeoJson) {
-      await this.prisma.$executeRaw`
+      await db.$executeRaw`
         UPDATE trips
         SET dropoff_zone = ST_SetSRID(ST_GeomFromGeoJSON(${dropoffZoneGeoJson}), 4326)::geography
         WHERE trip_id = ${tripId};

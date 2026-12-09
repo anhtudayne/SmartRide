@@ -40,6 +40,11 @@ import { Colors, BRAND_COLOR } from '@/constants/colors';
 import { FontFamily, FontSize } from '@/constants/typography';
 import { Spacing, Radius } from '@/constants/spacing';
 import { tripService } from '@/services/tripService';
+import {
+  parseEnRouteAddress,
+  getServiceModeSummary,
+  sanitizePersonName,
+} from '@/utils/enRouteHelper';
 import { PassengerLiveTrackingWidget } from '@/components/trip/PassengerLiveTrackingWidget';
 import BookingTimelineView from '@/components/trip/BookingTimelineView';
 import { onRealtimeNotificationReceived } from '@/hooks/useNotificationSync';
@@ -275,7 +280,11 @@ export default function PassengerLiveTrackingScreen() {
 
   const trip = booking.trip || {};
   const driverUser = trip.driver?.user;
-  const driverName = driverUser?.fullname || 'Tài xế SmartRide';
+  // Artifact 5 #3.7: Làm sạch tên tài xế (xoá hậu tố vai trò "(Tài xế)") tránh bị cắt hiển thị
+  const driverName = sanitizePersonName(
+    driverUser?.fullname,
+    'Tài xế SmartRide',
+  );
   const driverPhone =
     driverUser?.account?.phone || driverUser?.phone || undefined;
   const vehicle = trip.vehicle;
@@ -287,17 +296,41 @@ export default function PassengerLiveTrackingScreen() {
     ? `${vehicleModel} • ${licensePlate}`
     : vehicleModel;
 
+  const isRestrictedBooking =
+    booking.status === 'PENDING' ||
+    booking.status === 'NO_SHOW' ||
+    booking.status === 'CANCELLED';
   const isFrozen = Boolean(trip.isFrozen || booking.promisedPickupTime);
   const isCompleted =
-    tracking.journeyStatus === 'COMPLETED' ||
-    booking.status === 'COMPLETED' ||
-    booking.status === 'DROPPED_OFF' ||
-    trip.status === 'COMPLETED';
+    !isRestrictedBooking &&
+    (tracking.journeyStatus === 'COMPLETED' ||
+      booking.status === 'COMPLETED' ||
+      booking.status === 'DROPPED_OFF' ||
+      trip.status === 'COMPLETED');
   const isPickedUp =
+    !isRestrictedBooking &&
     !isCompleted &&
-    (tracking.journeyStatus === 'IN_TRANSIT' ||
+    (tracking.targetStopType === 'DROPOFF' ||
+      tracking.journeyStatus === 'IN_TRANSIT' ||
       booking.status === 'PICKED_UP' ||
       booking.status === 'IN_TRANSIT');
+
+  const pickupParsed = parseEnRouteAddress(
+    booking.pickupAddress || trip.originAddress,
+    { mode: booking.pickupMode, forDriver: false },
+  );
+  const dropoffParsed = parseEnRouteAddress(
+    booking.dropoffAddress || trip.destinationAddress,
+    { mode: booking.dropoffMode, forDriver: false },
+  );
+  const modeSummary = getServiceModeSummary(
+    booking.pickupMode,
+    booking.dropoffMode,
+    {
+      pickupEnRoute: pickupParsed.isEnRoute,
+      dropoffEnRoute: dropoffParsed.isEnRoute,
+    },
+  );
 
   const baseEtaIso =
     booking.promisedPickupTime ||
@@ -394,28 +427,48 @@ export default function PassengerLiveTrackingScreen() {
           />
         }
       >
-        {/* 1. Khối theo dõi trực tiếp đến Điểm đón (= 100%) / Trạng thái Đã đón */}
+        {/* 1. Khối theo dõi trực tiếp 2 giai đoạn (Đón -> Đang trên xe về điểm trả) */}
         <PassengerLiveTrackingWidget
           tripId={trip.id || booking.tripId || 1}
           bookingId={booking.id}
           tripStatus={trip.status}
           bookingStatus={booking.status}
+          bookingCreatedAt={booking.createdAt}
           isFrozen={isFrozen}
           committedWindowRangeStr={windowRangeStr}
           promisedTimeStr={promisedTimeStr}
           targetArrivalStr={targetArrivalStr}
           driverPhone={driverPhone}
-          onCallDriver={driverPhone ? callDriver : undefined}
+          pickupMeetingPoint={{
+            cleanAddress: pickupParsed.cleanAddress,
+            isEnRoute: pickupParsed.isEnRoute,
+            isGasStation: pickupParsed.isGasStation,
+            walkNote: pickupParsed.walkNote,
+            lat: booking.pickupLat,
+            lng: booking.pickupLng,
+          }}
+          dropoffMeetingPoint={{
+            cleanAddress: dropoffParsed.cleanAddress,
+            isEnRoute: dropoffParsed.isEnRoute,
+            isGasStation: dropoffParsed.isGasStation,
+            walkNote: dropoffParsed.walkNote,
+            lat: booking.dropoffLat,
+            lng: booking.dropoffLng,
+          }}
+          onCallDriver={
+            !isRestrictedBooking && driverPhone ? callDriver : undefined
+          }
           onStatusChanged={handleImportantStatusChange}
           externalTracking={tracking}
         />
 
-        {/* 2. Tiến trình ngang 4 bước gọn gàng */}
+        {/* 2. Tiến trình ngang 5 bước liền mạch (Đặt vé -> Chốt giờ -> Đang đón -> Trên xe -> Hoàn tất) */}
         <BookingTimelineView
           isFrozen={isFrozen}
           bookingStatus={booking.status}
           tripStatus={trip.status}
           journeyStatus={tracking.journeyStatus}
+          targetStopType={tracking.targetStopType}
           departureTimeIso={trip.departureTime}
           windowRangeStr={windowRangeStr}
           promisedTimeStr={promisedTimeStr}
@@ -449,96 +502,146 @@ export default function PassengerLiveTrackingScreen() {
             </View>
           </View>
 
-          <View style={styles.contactButtonsRow}>
-            <Pressable
-              onPress={() => {
-                Haptics.selectionAsync();
-                setIsChatVisible(true);
-              }}
-              style={styles.contactBtnOutline}
-            >
-              <ChatCircleDots size={17} color="#047857" weight="fill" />
-              <Text style={styles.contactBtnOutlineText}>Nhắn tin</Text>
-            </Pressable>
-
-            {driverPhone ? (
+          {!isRestrictedBooking && (
+            <View style={styles.contactButtonsRow}>
               <Pressable
-                onPress={callDriver}
-                style={styles.contactBtnPrimary}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setIsChatVisible(true);
+                }}
+                style={styles.contactBtnOutline}
               >
-                <Phone size={17} color="#FFFFFF" weight="fill" />
-                <Text style={styles.contactBtnPrimaryText}>Gọi tài xế</Text>
+                <ChatCircleDots size={17} color="#047857" weight="fill" />
+                <Text style={styles.contactBtnOutlineText}>Nhắn tin</Text>
               </Pressable>
-            ) : null}
-          </View>
+
+              {driverPhone ? (
+                <Pressable
+                  onPress={callDriver}
+                  style={styles.contactBtnPrimary}
+                >
+                  <Phone size={17} color="#FFFFFF" weight="fill" />
+                  <Text style={styles.contactBtnPrimaryText}>Gọi tài xế</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
         </View>
 
-        {/* 4. Lộ trình Điểm đón & Điểm trả + Tóm tắt vé */}
+        {/* 4. Lộ trình Điểm đón & Điểm trả + Tóm tắt vé (đồng bộ 4 tổ hợp Đón/Trả & Trạm Xăng) */}
         <View style={styles.sectionCard}>
-          <Text style={styles.sectionLabel}>Lộ trình của bạn</Text>
+              <Text style={styles.sectionLabel}>Lộ trình của bạn</Text>
 
-          <View style={styles.routeBlock}>
-            <View style={styles.routeItem}>
-              <View style={styles.routeRail}>
-                <View style={styles.dotPickup} />
-                <View style={styles.routeConnector} />
-              </View>
-              <View style={styles.routeInfoCol}>
-                <View style={styles.routeHeaderRow}>
-                  <Text style={styles.routeCaption}>Điểm đón</Text>
-                  {isPickedUp || isCompleted ? (
-                    <View style={styles.pickedTag}>
-                      <CheckCircle size={12} color="#059669" weight="fill" />
-                      <Text style={styles.pickedTagText}>Đã đón</Text>
+              <View style={styles.routeBlock}>
+                <View style={styles.routeItem}>
+                  <View style={styles.routeRail}>
+                    <View style={styles.dotPickup} />
+                    <View style={styles.routeConnector} />
+                  </View>
+                  <View style={styles.routeInfoCol}>
+                    <View style={styles.routeHeaderRow}>
+                      <View style={styles.routeCaptionWrap}>
+                        <Text style={styles.routeCaption}>Điểm đón</Text>
+                        {pickupParsed.isEnRoute && (
+                          <View style={styles.enRoutePill}>
+                            <Text style={styles.enRoutePillText}>
+                              {pickupParsed.isGasStation
+                                ? '⛽ Trạm xăng dọc tuyến'
+                                : '📍 Đón dọc tuyến'}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      {isPickedUp || isCompleted ? (
+                        <View style={styles.pickedTag}>
+                          <CheckCircle size={12} color="#059669" weight="fill" />
+                          <Text style={styles.pickedTagText}>Đã đón</Text>
+                        </View>
+                      ) : (
+                        <Text style={styles.routeTimeTag}>
+                          {isActivelyWaitingPickup
+                            ? `Đón ~${livePickupClockStr}`
+                            : isFrozen
+                            ? `Hẹn ${promisedTimeStr}`
+                            : `Dự kiến ${promisedTimeStr}`}
+                        </Text>
+                      )}
                     </View>
-                  ) : (
-                    <Text style={styles.routeTimeTag}>
-                      {isActivelyWaitingPickup
-                        ? `Đón ~${livePickupClockStr}`
-                        : isFrozen
-                        ? `Hẹn ${promisedTimeStr}`
-                        : `Dự kiến ${promisedTimeStr}`}
+                    <Text style={styles.routeAddress} numberOfLines={3}>
+                      {pickupParsed.cleanAddress}
                     </Text>
-                  )}
+                    {pickupParsed.walkNote && (
+                      <Text style={styles.routeWalkNote}>
+                        {pickupParsed.walkNote} ra điểm hẹn đúng giờ đón
+                      </Text>
+                    )}
+                  </View>
                 </View>
-                <Text style={styles.routeAddress} numberOfLines={2}>
-                  {booking.pickupAddress || trip.originAddress}
+
+                <View style={styles.routeItem}>
+                  <View style={styles.routeRail}>
+                    <View style={styles.dotDropoff} />
+                  </View>
+                  <View style={[styles.routeInfoCol, { paddingBottom: 0 }]}>
+                    <View style={styles.routeHeaderRow}>
+                      <View style={styles.routeCaptionWrap}>
+                        <Text style={styles.routeCaption}>Điểm trả</Text>
+                        {dropoffParsed.isEnRoute && (
+                          <View style={styles.enRoutePill}>
+                            <Text style={styles.enRoutePillText}>
+                              {dropoffParsed.isGasStation
+                                ? '⛽ Trạm xăng dọc tuyến'
+                                : '📍 Trả dọc tuyến'}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      {isCompleted ? (
+                        <View style={styles.pickedTag}>
+                          <CheckCircle size={12} color="#059669" weight="fill" />
+                          <Text style={styles.pickedTagText}>Đã trả</Text>
+                        </View>
+                      ) : isPickedUp && tracking.remainingSeconds > 0 ? (
+                        <Text style={styles.routeTimeTag}>
+                          Đến ~
+                          {formatHHMM(
+                            new Date(
+                              Date.now() + tracking.remainingSeconds * 1000,
+                            ).toISOString(),
+                          )}
+                        </Text>
+                      ) : (
+                        targetArrivalStr !== '--:--' && (
+                          <Text style={styles.routeTimeNeutral}>
+                            Cam kết đến {targetArrivalStr}
+                          </Text>
+                        )
+                      )}
+                    </View>
+                    <Text style={styles.routeAddress} numberOfLines={3}>
+                      {dropoffParsed.cleanAddress}
+                    </Text>
+                    {dropoffParsed.walkNote && (
+                      <Text style={styles.routeWalkNote}>
+                        {dropoffParsed.walkNote} từ điểm trả về điểm đến
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              </View>
+
+              <View style={styles.ticketSummaryRow}>
+                <View style={styles.seatsRow}>
+                  <Users size={14} color="#64748B" weight="bold" />
+                  <Text style={styles.seatsText}>
+                    {booking.passengerCount || 1} ghế • {modeSummary.detailLabel}
+                  </Text>
+                </View>
+                <Text style={styles.totalPrice}>
+                  {Number(booking.totalPrice || 0).toLocaleString('vi-VN')} đ
                 </Text>
               </View>
             </View>
-
-            <View style={styles.routeItem}>
-              <View style={styles.routeRail}>
-                <View style={styles.dotDropoff} />
-              </View>
-              <View style={[styles.routeInfoCol, { paddingBottom: 0 }]}>
-                <View style={styles.routeHeaderRow}>
-                  <Text style={styles.routeCaption}>Điểm trả</Text>
-                  {targetArrivalStr !== '--:--' && (
-                    <Text style={styles.routeTimeNeutral}>
-                      Cam kết đến {targetArrivalStr}
-                    </Text>
-                  )}
-                </View>
-                <Text style={styles.routeAddress} numberOfLines={2}>
-                  {booking.dropoffAddress || trip.destinationAddress}
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.ticketSummaryRow}>
-            <View style={styles.seatsRow}>
-              <Users size={14} color="#64748B" weight="bold" />
-              <Text style={styles.seatsText}>
-                {booking.passengerCount || 1} ghế • Đón tận nơi
-              </Text>
-            </View>
-            <Text style={styles.totalPrice}>
-              {Number(booking.totalPrice || 0).toLocaleString('vi-VN')} đ
-            </Text>
-          </View>
-        </View>
       </ScrollView>
 
       {/* Modal Trò chuyện nhanh Tài xế - Hành khách */}
@@ -793,6 +896,29 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.semiBold,
     fontSize: 11.5,
     color: '#64748B',
+  },
+  routeCaptionWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  enRoutePill: {
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  enRoutePillText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 10.5,
+    color: '#5B21B6',
+  },
+  routeWalkNote: {
+    fontFamily: FontFamily.medium,
+    fontSize: 11.5,
+    color: '#6D28D9',
+    marginTop: 3,
   },
   routeTimeTag: {
     fontFamily: FontFamily.bold,
