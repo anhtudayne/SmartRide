@@ -4,16 +4,19 @@ import { VietMapRoutingProvider } from './vietmap-routing.provider.js';
 import { LatLng } from '../interfaces/types.js';
 
 describe('VietMapRoutingProvider Matrix (Integration)', () => {
+  const vietmapApiKey = (process.env.VIETMAP_API_KEY || '').trim();
   let provider: VietMapRoutingProvider;
 
   beforeEach(() => {
     const config = new ConfigService({
-      VIETMAP_API_KEY: 'c6c1e4c8bd2098efee12e41474212f34379acda75fdb4042',
+      VIETMAP_API_KEY: vietmapApiKey,
     });
     provider = new VietMapRoutingProvider(config);
   });
 
-  it('should call live VietMap Matrix v4 API with car vehicle profile', async () => {
+  it.skipIf(!vietmapApiKey)(
+    'should call live VietMap Matrix v4 API with car vehicle profile',
+    async () => {
     const points: LatLng[] = [
       { lat: 10.801828, lng: 106.695578 },
       { lat: 10.796095, lng: 106.683133 },

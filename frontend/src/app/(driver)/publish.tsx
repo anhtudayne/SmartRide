@@ -117,15 +117,22 @@ const createTripSchema = z.object({
   departureTime: z.string().optional(),
   vehicleId: z.number().min(1),
   seatsOffered: z.number().min(1).max(8),
-  pricePerSeat: z.number().min(10000, 'Giá tối thiểu 10,000đ'),
+  pricePerSeat: z
+    .number()
+    .min(10000, 'Giá mỗi ghế tối thiểu 10.000đ')
+    .max(2000000, 'Giá mỗi ghế tối đa 2.000.000đ'),
   optimizationMode: z.enum(['FAST', 'BALANCED', 'PASSENGER_FIRST']),
   acceptanceStrategy: z.literal('AUTO_ACCEPT'),
   bookingCutoffMin: z.number().optional(),
   freezeBeforeMin: z.number().optional(),
   luggagePolicy: z.enum(['NONE', 'SMALL_ONLY', 'MEDIUM_SUITCASE', 'LARGE_LUGGAGE', 'ANY']),
-  driverNote: z.string().max(500).optional(),
+  driverNote: z.string().max(200, 'Ghi chú chuyến đi tối đa 200 ký tự').optional(),
   images: z.array(z.string()).max(6).optional(),
 });
+
+const MIN_PRICE_PER_SEAT = 10_000;
+const MAX_PRICE_PER_SEAT = 2_000_000;
+const MAX_DRIVER_NOTE_LENGTH = 200;
 
 type CreateTripFormData = z.infer<typeof createTripSchema>;
 
@@ -637,6 +644,42 @@ export default function CreateTripScreen() {
           type: 'error',
           text1: 'Giờ đến quá sớm',
           text2: 'Thời gian di chuyển vượt quá thời gian hiện tại đến giờ đến. Vui lòng chọn giờ đến muộn hơn.',
+        });
+        return;
+      }
+
+      const price = Number(getValues('pricePerSeat') || 0);
+      if (!Number.isFinite(price) || price < MIN_PRICE_PER_SEAT) {
+        Toast.show({
+          type: 'error',
+          text1: 'Giá mỗi ghế chưa hợp lệ',
+          text2: 'Giá mỗi ghế tối thiểu là 10.000đ (khoảng cho phép: 10.000đ – 2.000.000đ).',
+        });
+        Alert.alert(
+          'Giá vé chưa hợp lệ',
+          'Giá mỗi ghế tối thiểu là 10.000đ (khoảng cho phép từ 10.000đ đến 2.000.000đ).',
+        );
+        return;
+      }
+      if (price > MAX_PRICE_PER_SEAT) {
+        Toast.show({
+          type: 'error',
+          text1: 'Giá mỗi ghế vượt giới hạn',
+          text2: 'Giá mỗi ghế tối đa là 2.000.000đ (khoảng cho phép: 10.000đ – 2.000.000đ).',
+        });
+        Alert.alert(
+          'Giá vé vượt giới hạn',
+          'Giá mỗi ghế vượt quá giới hạn tối đa cho phép (từ 10.000đ đến 2.000.000đ).',
+        );
+        return;
+      }
+
+      const noteText = getValues('driverNote') || '';
+      if (noteText.length > MAX_DRIVER_NOTE_LENGTH) {
+        Toast.show({
+          type: 'error',
+          text1: 'Ghi chú quá dài',
+          text2: `Ghi chú chuyến đi tối đa ${MAX_DRIVER_NOTE_LENGTH} ký tự.`,
         });
         return;
       }
@@ -1324,18 +1367,46 @@ function Step4Config({
             <Controller
               control={control}
               name="pricePerSeat"
-              render={({ field }) => (
-                <TextInput
-                  style={stepStyles.priceInput}
-                  value={formatCurrency(field.value)}
-                  onChangeText={(text) => {
-                    const num = parseInt(text.replace(/\D/g, ''), 10) || 0;
-                    field.onChange(num);
-                  }}
-                  keyboardType="numeric"
-                  placeholder="200,000"
-                />
-              )}
+              render={({ field }) => {
+                const isPriceOutOfRange =
+                  !Number.isFinite(field.value) ||
+                  field.value < MIN_PRICE_PER_SEAT ||
+                  field.value > MAX_PRICE_PER_SEAT;
+                return (
+                  <>
+                    <TextInput
+                      style={[
+                        stepStyles.priceInput,
+                        isPriceOutOfRange && {
+                          borderColor: Colors.error.main,
+                          backgroundColor: '#FEF2F2',
+                        },
+                      ]}
+                      value={formatCurrency(field.value)}
+                      onChangeText={(text) => {
+                        const num = parseInt(text.replace(/\D/g, ''), 10) || 0;
+                        field.onChange(num);
+                      }}
+                      keyboardType="numeric"
+                      placeholder="200.000"
+                    />
+                    <Text
+                      style={{
+                        marginTop: 4,
+                        fontSize: 11,
+                        fontFamily: FontFamily.medium,
+                        color: isPriceOutOfRange ? Colors.error.main : TEXT_SECONDARY,
+                      }}
+                    >
+                      {field.value < MIN_PRICE_PER_SEAT
+                        ? 'Tối thiểu 10.000đ'
+                        : field.value > MAX_PRICE_PER_SEAT
+                        ? 'Tối đa 2.000.000đ'
+                        : '10.000đ – 2.000.000đ'}
+                    </Text>
+                  </>
+                );
+              }}
             />
           </View>
         </View>
@@ -1401,7 +1472,7 @@ function Step4Config({
                         const current = (field.value || '').trim();
                         if (current.includes(tag)) return;
                         const next = current ? `${current}. ${tag}` : tag;
-                        field.onChange(next.slice(0, 500));
+                        field.onChange(next.slice(0, MAX_DRIVER_NOTE_LENGTH));
                       }}
                       style={[
                         stepStyles.quickTagChip,
@@ -1427,9 +1498,11 @@ function Step4Config({
                 placeholder="VD: Xe mới sạch sẽ, đón trả linh hoạt, chạy cao tốc..."
                 placeholderTextColor={Colors.neutral[400]}
                 multiline
-                maxLength={500}
+                maxLength={MAX_DRIVER_NOTE_LENGTH}
               />
-              <Text style={stepStyles.charCounter}>{(field.value || '').length}/500</Text>
+              <Text style={stepStyles.charCounter}>
+                {(field.value || '').length}/{MAX_DRIVER_NOTE_LENGTH}
+              </Text>
             </View>
           )}
         />

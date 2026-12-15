@@ -368,6 +368,14 @@ export default function ProfileScreen() {
       return;
     }
 
+    if (!/^[\p{L}\s]{2,80}$/u.test(trimmedName)) {
+      Alert.alert(
+        'Lỗi nhập liệu',
+        'Họ và tên không hợp lệ (chỉ được chứa chữ cái và khoảng trắng, từ 2–80 ký tự).',
+      );
+      return;
+    }
+
     if (!trimmedPhone || !/^(0|\+84)[3|5|7|8|9][0-9]{8}$/.test(trimmedPhone)) {
       Alert.alert('Lỗi nhập liệu', 'Số điện thoại không hợp lệ (10 số, bắt đầu bằng 03, 05, 07, 08, 09).');
       return;
