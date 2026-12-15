@@ -8,6 +8,7 @@ import {
   IsOptional,
   Min,
   Max,
+  MaxLength,
 } from 'class-validator';
 
 export class CreateTripDto {
@@ -56,9 +57,10 @@ export class CreateTripDto {
   @Max(15)
   availableSeats: number;
 
-  @ApiProperty({ example: 250000, description: 'Giá mỗi ghế (VND)' })
+  @ApiProperty({ example: 250000, description: 'Giá mỗi ghế (VND, từ 10.000đ đến 2.000.000đ)' })
   @IsNumber()
-  @Min(0)
+  @Min(10000, { message: 'Giá mỗi ghế tối thiểu 10.000đ' })
+  @Max(2000000, { message: 'Giá mỗi ghế tối đa 2.000.000đ' })
   pricePerSeat: number;
 
   @ApiPropertyOptional({ example: 5, description: 'Bán kính đón (km)' })
@@ -71,5 +73,6 @@ export class CreateTripDto {
   @ApiPropertyOptional({ example: 'Xe có WiFi, nước uống miễn phí' })
   @IsOptional()
   @IsString()
+  @MaxLength(200, { message: 'Ghi chú chuyến đi tối đa 200 ký tự' })
   driverNote?: string;
 }

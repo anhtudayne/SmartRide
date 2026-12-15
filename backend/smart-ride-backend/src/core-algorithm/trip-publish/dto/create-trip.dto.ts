@@ -21,6 +21,7 @@ import {
   Min,
   Max,
   MinLength,
+  MaxLength,
 } from 'class-validator';
 
 export enum OptimizationModeDto {
@@ -116,7 +117,8 @@ export class CreateTripDto {
   seatsOffered: number; // Q — số ghế mở bán
 
   @IsNumber()
-  @Min(10000)
+  @Min(10000, { message: 'Giá mỗi ghế tối thiểu 10.000đ' })
+  @Max(2000000, { message: 'Giá mỗi ghế tối đa 2.000.000đ' })
   pricePerSeat: number;
 
   @IsEnum(OptimizationModeDto)
@@ -144,6 +146,7 @@ export class CreateTripDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(200, { message: 'Ghi chú chuyến đi tối đa 200 ký tự' })
   driverNote?: string;
 
   @IsOptional()

@@ -29,8 +29,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import { useIsFocused } from '@react-navigation/native';
+import { useRouter, useLocalSearchParams, useIsFocused } from 'expo-router';
 import {
   Users,
   MapPin,

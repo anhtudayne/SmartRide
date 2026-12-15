@@ -13,6 +13,9 @@ export class UpdateUserDto {
   @ApiPropertyOptional({ example: 'Nguyễn Văn A', description: 'Họ và tên' })
   @IsOptional()
   @IsString()
+  @Matches(/^[\p{L}\s]{2,80}$/u, {
+    message: 'Họ và tên không hợp lệ (chỉ được chứa chữ cái và khoảng trắng, từ 2–80 ký tự)',
+  })
   fullname?: string;
 
   @ApiPropertyOptional({ example: '1995-06-15', description: 'Ngày sinh YYYY-MM-DD' })

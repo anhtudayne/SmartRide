@@ -84,8 +84,8 @@ export const API_CONFIG = {
 
 // ─── Google Maps ───
 export const MAPS_CONFIG = {
-  /** Google Maps API Key — BẠN ĐIỀN VÀO ĐÂY */
-  API_KEY: process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY || 'YOUR_GOOGLE_MAPS_API_KEY_HERE',
+  /** Google Maps API Key — nạp từ biến môi trường EXPO_PUBLIC_GOOGLE_MAPS_API_KEY */
+  API_KEY: process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY || '',
 
   /** Default region (TP. Hồ Chí Minh) */
   DEFAULT_REGION: {
@@ -101,11 +101,11 @@ export const MAPS_CONFIG = {
 
 // ─── VietMap ───
 export const VIETMAP_CONFIG = {
-  /** Tilemap Key — hiển thị bản đồ (map tiles, styles) */
-  TILEMAP_KEY: process.env.EXPO_PUBLIC_VIETMAP_TILEMAP_KEY || '27b29c77db414bae2e0fbe4c80cfce6e51a263eeb60f6e45',
+  /** Tilemap Key — hiển thị bản đồ (nạp từ EXPO_PUBLIC_VIETMAP_TILEMAP_KEY trong .env) */
+  TILEMAP_KEY: process.env.EXPO_PUBLIC_VIETMAP_TILEMAP_KEY || '',
 
-  /** Default Key — REST API (Search, Geocoding, Routing, Matrix...) */
-  API_KEY: process.env.EXPO_PUBLIC_VIETMAP_API_KEY || 'c6c1e4c8bd2098efee12e41474212f34379acda75fdb4042',
+  /** Default Key — REST API (nạp từ EXPO_PUBLIC_VIETMAP_API_KEY trong .env) */
+  API_KEY: process.env.EXPO_PUBLIC_VIETMAP_API_KEY || '',
 
   /** Style URL chuẩn chính thức theo Document của VietMap (Vector Street Map tm) */
   get STYLE_URL() {
