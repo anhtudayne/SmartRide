@@ -12,8 +12,9 @@ SmartRide/
 ├── frontend/                     # Ứng dụng di động Hành khách & Tài xế (React Native 0.86, Expo SDK 57, Expo Router)
 ├── admin-web/                    # Trang quản trị hệ thống (React 19, Vite 8)
 ├── auto-testing/                 # Kiểm thử tự động (Playwright E2E, Postman/Newman API, k6 Load)
-├── docs/                         # Đặc tả kỹ thuật chi tiết các luồng nghiệp vụ cốt lõi
-└── .github/workflows/ci-cd.yml   # Pipeline CI/CD 6 chặng trên GitHub Actions
+├── .github/workflows/ci-cd.yml   # Pipeline CI/CD 6 chặng trên GitHub Actions
+├── CONTRIBUTING.md               # Quy ước lập trình, quy trình Git/PR, bảo mật & kiểm soát AI
+└── README.md                     # Tài liệu tổng quan và hướng dẫn khởi chạy nhanh
 ```
 
 ---
@@ -33,7 +34,7 @@ SmartRide/
   - Backend: `cd backend/smart-ride-backend && npm run lint && npm run build` (`oxlint`, yêu cầu **0 lỗi**).
   - Admin Web: `cd admin-web && npm run lint && npm run build` (`oxlint` + `tsc -b`, yêu cầu **0 lỗi**).
   - Frontend Mobile: `cd frontend && npx tsc --noEmit` (yêu cầu **0 lỗi**).
-- **Git Hooks:** Sử dụng **Husky** (`pre-commit` chạy kiểm thử) và **Commitlint** (`@commitlint/config-conventional`).
+- **Git Hooks:** Sử dụng **Husky** (`backend/smart-ride-backend/.husky`, chạy kiểm thử ở `pre-commit`) và **Commitlint** (`@commitlint/config-conventional`).
 
 ---
 
@@ -70,9 +71,9 @@ Mỗi Pull Request cần ít nhất **01 thành viên khác review và phê duy�
 
 - **Tuyệt đối không commit** tệp `.env` hoặc viết cứng khóa bí mật (`VIETMAP_API_KEY`, `VIETMAP_TILEMAP_KEY`, `MAPBOX_ACCESS_TOKEN`, `JWT_SECRET`, `PAYOS_*`, `CLOUDINARY_*`, `DATABASE_URL`, `REDIS_URL`) vào mã nguồn hay tệp kiểm thử.
 - Luôn khai báo khóa mới trong tệp mẫu `.env.example` (giá trị rỗng hoặc placeholder rõ ràng) và nạp vào `.env` cục bộ hoặc GitHub Secrets / Render Environment Variables.
-- Trước khi tạo bản phát hành hoặc nộp đồ án, chạy quét bí mật bằng `gitleaks`:
+- Trước khi tạo bản phát hành hoặc nộp đồ án, chạy quét bí mật bằng Docker `gitleaks`:
   ```bash
-  gitleaks dir . --report-format json --report-path gitleaks-report.json -v
+  docker run --rm -v "$(pwd):/repo" zricethezav/gitleaks:latest detect --source=/repo --verbose
   ```
 
 ---
