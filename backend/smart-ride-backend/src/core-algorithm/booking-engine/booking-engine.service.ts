@@ -167,7 +167,6 @@ export class BookingEngineService implements OnModuleDestroy {
       dropoffLat,
       dropoffLng,
       dropoffAddress,
-      rideRequestId,
     } = normalized;
 
     // ── Bước (b): Giữ ghế tạm bằng Distributed Lock (Redis SETNX EX 120) ──
@@ -533,7 +532,6 @@ export class BookingEngineService implements OnModuleDestroy {
           data: {
             tripId: trip.id,
             passengerId,
-            rideRequestId: rideRequestId ?? undefined,
             passengerCount: seats,
             pickupAddress: newPickupStop.address || pickupAddress,
             pickupLat: effectivePickupLat,
@@ -2010,7 +2008,6 @@ export class BookingEngineService implements OnModuleDestroy {
       dropoffLat: Number(dropoffLat),
       dropoffLng: Number(dropoffLng),
       dropoffAddress: String(dropoffAddress).trim(),
-      rideRequestId: dto.rideRequestId,
     };
   }
 

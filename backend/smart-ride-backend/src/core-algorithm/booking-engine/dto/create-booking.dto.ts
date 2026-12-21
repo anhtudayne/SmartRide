@@ -95,11 +95,6 @@ export class CreateBookingEngineDto {
   @IsOptional()
   @IsNumber()
   dropoffLng?: number;
-
-  @ApiPropertyOptional({ example: 1 })
-  @IsOptional()
-  @IsInt()
-  rideRequestId?: number;
 }
 
 export class CancelBookingEngineDto {

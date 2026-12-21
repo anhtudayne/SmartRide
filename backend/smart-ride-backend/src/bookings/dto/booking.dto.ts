@@ -13,14 +13,6 @@ export class CreateBookingDto {
   @IsInt()
   tripId: number;
 
-  @ApiPropertyOptional({
-    example: 1,
-    description: 'ID yêu cầu tìm chuyến (nếu có)',
-  })
-  @IsOptional()
-  @IsInt()
-  rideRequestId?: number;
-
   @ApiProperty({ example: 2, description: 'Số hành khách' })
   @IsInt()
   @Min(1)

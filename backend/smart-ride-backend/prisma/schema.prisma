@@ -48,21 +48,6 @@ enum TripStatus {
   EXPIRED
 }
 
-enum RequestType {
-  SHARED
-  PRIVATE
-}
-
-enum RideRequestStatus {
-  OPEN
-  MATCHING
-  DRIVER_INTERESTED
-  ACCEPTED
-  BOOKED
-  CANCELLED
-  EXPIRED
-}
-
 enum BookingStatus {
   PENDING
   CONFIRMED
@@ -207,7 +192,6 @@ model User {
 
   // 1–N relations
   notifications    Notification[]
-  rideRequests     RideRequest[] // Passenger tạo RideRequest (role = PASSENGER)
   bookings         Booking[] // Passenger đặt chỗ
   refundRequests   RefundRequest[]
   sentMessages     ChatMessage[]  @relation("SentMessages")
@@ -333,33 +317,6 @@ model Notification {
   user User @relation(fields: [userId], references: [id])
 
   @@map("notifications")
-}
-
-// ── RideRequest (Passenger tạo — FK về User) ────────────────────────────────
-model RideRequest {
-  id                 Int               @id @default(autoincrement()) @map("request_id")
-  passengerId        Int               @map("passenger_id")
-  requestType        RequestType       @map("request_type")
-  originAddress      String            @map("origin_address")
-  originLat          Float             @map("origin_lat")
-  originLng          Float             @map("origin_lng")
-  destinationAddress String            @map("destination_address")
-  destinationLat     Float             @map("destination_lat")
-  destinationLng     Float             @map("destination_lng")
-  preferredDate      DateTime          @map("preferred_date") @db.Date
-  timeWindowStart    DateTime?         @map("time_window_start") @db.Time()
-  passengerCount     Int               @map("passenger_count")
-  priceRangeMin      Decimal           @map("price_range_min") @db.Decimal(12, 2)
-  priceRangeMax      Decimal           @map("price_range_max") @db.Decimal(12, 2)
-  status             RideRequestStatus @default(OPEN)
-  expiresAt          DateTime?         @map("expires_at")
-  createdAt          DateTime          @default(now()) @map("created_at")
-  updatedAt          DateTime          @updatedAt @map("updated_at")
-
-  passenger User     @relation(fields: [passengerId], references: [id])
-  booking   Booking?
-
-  @@map("ride_requests")
 }
 
 // ── DriverStatistics ────────────────────────────────────────────────────────
@@ -535,7 +492,6 @@ model Booking {
   id                   Int           @id @default(autoincrement()) @map("booking_id")
   tripId               Int           @map("trip_id")
   passengerId          Int           @map("passenger_id")
-  rideRequestId        Int?          @unique @map("ride_request_id")
   passengerCount       Int           @map("passenger_count")
   pickupAddress        String        @map("pickup_address")
   pickupLat            Float         @map("pickup_lat")
@@ -557,9 +513,8 @@ model Booking {
   cancelledAt          DateTime?     @map("cancelled_at")
   cancellationReason   String?       @map("cancellation_reason")
 
-  trip         Trip          @relation(fields: [tripId], references: [id])
-  passenger    User          @relation(fields: [passengerId], references: [id])
-  rideRequest  RideRequest?  @relation(fields: [rideRequestId], references: [id])
+  trip          Trip           @relation(fields: [tripId], references: [id])
+  passenger     User           @relation(fields: [passengerId], references: [id])
   payment       Payment?
   refundRequest RefundRequest?
   review        Review?

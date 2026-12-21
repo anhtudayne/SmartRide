@@ -9,13 +9,11 @@ import { UsersModule } from './users/users.module.js';
 import { DriversModule } from './drivers/drivers.module.js';
 import { VehiclesModule } from './vehicles/vehicles.module.js';
 import { TripsModule } from './trips/trips.module.js';
-import { TripRequestsModule } from './trip-requests/trip-requests.module.js';
 import { BookingsModule } from './bookings/bookings.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { RatingsModule } from './ratings/ratings.module.js';
 import { TrackingModule } from './tracking/tracking.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
-import { MatchingModule } from './matching/matching.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { CoreAlgorithmModule } from './core-algorithm/core-algorithm.module.js';
 import { ChatModule } from './chat/chat.module.js';
@@ -82,13 +80,11 @@ import { HealthController } from './health/health.controller.js';
     DriversModule,
     VehiclesModule,
     TripsModule,
-    TripRequestsModule,
     BookingsModule,
     PaymentsModule,
     RatingsModule,
     TrackingModule,
     NotificationsModule,
-    MatchingModule,
     AdminModule,
     ChatModule,
   ],

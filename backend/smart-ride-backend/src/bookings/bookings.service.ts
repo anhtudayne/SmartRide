@@ -42,7 +42,6 @@ export class BookingsService {
       dropoffLat: dto.dropoffLat,
       dropoffLng: dto.dropoffLng,
       dropoffAddress: dto.dropoffAddress,
-      rideRequestId: dto.rideRequestId,
     });
   }
 

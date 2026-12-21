@@ -123,7 +123,6 @@ async function main() {
   await prisma.locationHistory.deleteMany();
   await prisma.routeDetail.deleteMany();
   await prisma.booking.deleteMany();
-  await prisma.rideRequest.deleteMany();
   await prisma.trip.deleteMany();
   await prisma.verificationRecord.deleteMany();
   await prisma.driverDocument.deleteMany();
