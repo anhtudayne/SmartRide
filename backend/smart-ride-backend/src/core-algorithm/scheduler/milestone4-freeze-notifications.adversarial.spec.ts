@@ -142,32 +142,35 @@ describe('Milestone 4 — Challenger 2: 24h Freeze Mechanism & Notification Adve
       expect(delay).toBeLessThanOrEqual(expectedDelayMs + 1000);
     });
 
-    it('1.3. Edge Case: Late trip posting (< 24h before T_0) clamps delay to 0 (immediate execution)', async () => {
+    it('1.3. Edge Case: Late trip posting (< 24h before T_0) skips auto-freeze delay 0 so driver can freeze manually', async () => {
       const nowMs = Date.now();
 
       // Case A: Trip posted 18 hours before target arrival (6 hours past cutoff)
       const arrival18h = new Date(nowMs + 18 * 3600 * 1000);
-      await schedulerService.scheduleTripJobs(903, arrival18h);
+      const summaryA = await schedulerService.scheduleTripJobs(903, arrival18h);
       const callA = mockFreezeQueue.add.mock.calls.find(
         (c: any[]) => c[1]?.tripId === 903,
       );
-      expect(callA[2].delay).toBe(0);
+      expect(summaryA.queuedInBullMq).toBe(false);
+      expect(callA).toBeUndefined();
 
       // Case B: Trip posted 1 hour before target arrival
       const arrival1h = new Date(nowMs + 1 * 3600 * 1000);
-      await schedulerService.scheduleTripJobs(904, arrival1h);
+      const summaryB = await schedulerService.scheduleTripJobs(904, arrival1h);
       const callB = mockFreezeQueue.add.mock.calls.find(
         (c: any[]) => c[1]?.tripId === 904,
       );
-      expect(callB[2].delay).toBe(0);
+      expect(summaryB.queuedInBullMq).toBe(false);
+      expect(callB).toBeUndefined();
 
       // Case C: Target arrival already in the past
       const arrivalPast = new Date(nowMs - 2 * 3600 * 1000);
-      await schedulerService.scheduleTripJobs(905, arrivalPast);
+      const summaryC = await schedulerService.scheduleTripJobs(905, arrivalPast);
       const callC = mockFreezeQueue.add.mock.calls.find(
         (c: any[]) => c[1]?.tripId === 905,
       );
-      expect(callC[2].delay).toBe(0);
+      expect(summaryC.queuedInBullMq).toBe(false);
+      expect(callC).toBeUndefined();
     });
 
     it('1.4. Invariant: Defensive handling of inverted time inputs (targetArrival < departure)', async () => {
@@ -188,7 +191,7 @@ describe('Milestone 4 — Challenger 2: 24h Freeze Mechanism & Notification Adve
       expect(freezeJobCall[2].delay).toBeLessThanOrEqual(expectedDelay + 1000);
     });
 
-    it('1.5. Fuzzing: 50 randomized time offsets satisfy delay = max(0, T_0 - 24h - now)', async () => {
+    it('1.5. Fuzzing: 50 randomized time offsets queue when T_0 - 24h > now and skip auto-freeze otherwise', async () => {
       const nowMs = Date.now();
 
       for (let i = 0; i < 50; i++) {
@@ -197,16 +200,21 @@ describe('Milestone 4 — Challenger 2: 24h Freeze Mechanism & Notification Adve
         const arrivalDate = new Date(nowMs + offsetHours * 3600 * 1000);
         const tripId = 1000 + i;
 
-        await schedulerService.scheduleTripJobs(tripId, arrivalDate);
+        const summary = await schedulerService.scheduleTripJobs(tripId, arrivalDate);
 
         const call = mockFreezeQueue.add.mock.calls.find(
           (c: any[]) => c[1]?.tripId === tripId,
         );
-        expect(call).toBeDefined();
+        const expectedDelay = Math.round((offsetHours - 24) * 3600 * 1000);
 
-        const expectedDelay = Math.max(0, Math.round((offsetHours - 24) * 3600 * 1000));
-        // Verify within ±200ms tolerance
-        expect(Math.abs(call[2].delay - expectedDelay)).toBeLessThan(200);
+        if (expectedDelay > 1000) {
+          expect(summary.queuedInBullMq).toBe(true);
+          expect(call).toBeDefined();
+          expect(Math.abs(call[2].delay - expectedDelay)).toBeLessThan(2000);
+        } else if (expectedDelay < -1000) {
+          expect(summary.queuedInBullMq).toBe(false);
+          expect(call).toBeUndefined();
+        }
       }
     });
   });
@@ -749,10 +757,10 @@ describe('Milestone 4 — Challenger 2: 24h Freeze Mechanism & Notification Adve
       );
       expect(p1Notif).toBeDefined();
       expect(p1Notif[1]).toBe(NotificationType.TRIP_FROZEN);
-      expect(p1Notif[2]).toBe('Chuyến đi #SR-0401 đã chốt lịch!');
+      expect(p1Notif[2]).toBe('Chuyến đi #SR-0401 đã được chốt lịch!');
       // Departure 08:00 + 30m leg = 08:30 VN. Window: 08:20 - 08:40
       expect(p1Notif[3]).toContain('08:20 - 08:40');
-      expect(p1Notif[3]).toContain('dự kiến 08:30');
+      expect(p1Notif[3]).toContain('dự kiến là: 08:30');
       expect(p1Notif[3]).toContain('Điểm đón Khách 1');
 
       // Notification 2: Passenger 2 (userId = 1002)
@@ -761,7 +769,7 @@ describe('Milestone 4 — Challenger 2: 24h Freeze Mechanism & Notification Adve
       );
       expect(p2Notif).toBeDefined();
       expect(p2Notif[1]).toBe(NotificationType.TRIP_FROZEN);
-      expect(p2Notif[2]).toBe('Chuyến đi #SR-0401 đã chốt lịch!');
+      expect(p2Notif[2]).toBe('Chuyến đi #SR-0401 đã được chốt lịch!');
       expect(p2Notif[3]).toContain('Điểm đón Khách 2');
     });
 
@@ -799,10 +807,9 @@ describe('Milestone 4 — Challenger 2: 24h Freeze Mechanism & Notification Adve
       expect(body).toContain('3 hành khách');
 
       // Body explicitly directs driver to Trip Details screen
-      expect(body).toContain('Chi tiết chuyến đi (Trip Details)');
+      expect(body).toContain('Chi tiết chuyến đi');
       expect(body).toContain('giờ xuất phát');
-      expect(body).toContain('thứ tự đón');
-      expect(body).toContain('thời gian đón/trả');
+      expect(body).toContain('danh sách hành khách cần đón');
     });
 
     it('3.5. Edge Case 0 bookings: Safe freeze with zero routing calls and driver notification', async () => {

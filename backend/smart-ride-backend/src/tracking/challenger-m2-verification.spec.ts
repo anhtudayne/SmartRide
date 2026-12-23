@@ -95,13 +95,10 @@ describe('Milestone 2 Empirical Challenge Verification (Challenger 2)', () => {
       expect(mockBookingsService.findByPassenger).toHaveBeenCalledWith(12);
     });
 
-    it('resolves GET /api/v1/bookings/me and calls bookingsService.findByPassenger(12)', async () => {
-      const res = await request(app.getHttpServer())
+    it('rejects deprecated /api/v1/bookings/me with 404 after standardizing to /api/bookings', async () => {
+      await request(app.getHttpServer())
         .get('/api/v1/bookings/me')
-        .expect(200);
-
-      expect(res.body).toEqual(mockBookingsList);
-      expect(mockBookingsService.findByPassenger).toHaveBeenCalledWith(12);
+        .expect(404);
     });
 
     it('rejects /bookings/me without global prefix /api with 404', async () => {
@@ -116,34 +113,25 @@ describe('Milestone 2 Empirical Challenge Verification (Challenger 2)', () => {
         .expect(404);
     });
 
-    it('verifies both aliases produce identical response schemas', async () => {
-      const resUnversioned = await request(app.getHttpServer()).get('/api/bookings/me');
-      const resVersioned = await request(app.getHttpServer()).get('/api/v1/bookings/me');
+    it('verifies GET /api/bookings/me returns consistent response schema', async () => {
+      const res = await request(app.getHttpServer()).get('/api/bookings/me');
 
-      expect(resUnversioned.status).toBe(200);
-      expect(resVersioned.status).toBe(200);
-      expect(resUnversioned.body).toEqual(resVersioned.body);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(mockBookingsList);
     });
 
-    it('verifies POST /api/bookings and /api/v1/bookings create handler delegation', async () => {
+    it('verifies POST /api/bookings create handler delegation', async () => {
       const payload = { tripId: 1, seatsBooked: 2, pickupLat: 15.1, pickupLng: 108.8, dropoffLat: 15.9, dropoffLng: 108.2 };
-      
+
       const res1 = await request(app.getHttpServer())
         .post('/api/bookings')
         .send(payload)
         .expect(201);
       expect(res1.body).toEqual({ id: 999, status: 'PENDING' });
       expect(mockBookingsService.create).toHaveBeenCalledWith(12, payload);
-
-      const res2 = await request(app.getHttpServer())
-        .post('/api/v1/bookings')
-        .send(payload)
-        .expect(201);
-      expect(res2.body).toEqual({ id: 999, status: 'PENDING' });
-      expect(mockBookingsService.create).toHaveBeenCalledTimes(2);
     });
 
-    it('verifies PATCH /api/bookings/:id/pickup-point and /api/v1/bookings/:id/pickup-point delegation', async () => {
+    it('verifies PATCH /api/bookings/:id/pickup-point delegation', async () => {
       const payload = { pickupLat: 15.12, pickupLng: 108.82, pickupAddress: 'New Pickup' };
 
       await request(app.getHttpServer())
@@ -151,15 +139,9 @@ describe('Milestone 2 Empirical Challenge Verification (Challenger 2)', () => {
         .send(payload)
         .expect(200);
       expect(mockBookingsService.updatePickupPoint).toHaveBeenCalledWith(101, 12, payload);
-
-      await request(app.getHttpServer())
-        .patch('/api/v1/bookings/101/pickup-point')
-        .send(payload)
-        .expect(200);
-      expect(mockBookingsService.updatePickupPoint).toHaveBeenCalledTimes(2);
     });
 
-    it('verifies POST /api/bookings/:id/cancel and /api/v1/bookings/:id/cancel delegation', async () => {
+    it('verifies POST /api/bookings/:id/cancel delegation', async () => {
       const payload = { reason: 'Schedule change' };
 
       await request(app.getHttpServer())
@@ -167,12 +149,6 @@ describe('Milestone 2 Empirical Challenge Verification (Challenger 2)', () => {
         .send(payload)
         .expect(201);
       expect(mockBookingsService.cancel).toHaveBeenCalledWith(101, 12, payload);
-
-      await request(app.getHttpServer())
-        .post('/api/v1/bookings/101/cancel')
-        .send(payload)
-        .expect(201);
-      expect(mockBookingsService.cancel).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -312,7 +288,7 @@ describe('Milestone 2 Empirical Challenge Verification (Challenger 2)', () => {
       expect(tripEmits[0].payload.stopType).toBe('PICKUP');
     });
 
-    it('Scenario 3: Non-existent stop ID (returns null from DB) falls back gracefully without crashing', async () => {
+    it('Scenario 3: Non-existent stop ID (returns null from DB) rejects with STOP_NOT_FOUND without crashing', async () => {
       mockPrisma.routeStop.findUnique.mockResolvedValueOnce(null);
 
       const client: any = {
@@ -330,16 +306,13 @@ describe('Milestone 2 Empirical Challenge Verification (Challenger 2)', () => {
         client,
       );
 
-      expect(res.ok).toBe(true);
-      expect(res.stopId).toBe(999999);
-      expect(res.stopType).toBe('PICKUP'); // Fallback default
-      expect(res.bookingId).toBeUndefined(); // Fallback undefined
-
-      // In broadcast payload, bookingId should be coalesced to null
-      const tripEmits = broadcastEmissions['trip:1'] || [];
-      expect(tripEmits).toHaveLength(1);
-      expect(tripEmits[0].payload.bookingId).toBeNull();
-      expect(tripEmits[0].payload.stopType).toBe('PICKUP');
+      expect(res.ok).toBe(false);
+      expect(res.error).toBe('STOP_NOT_FOUND');
+      expect(client.emit).toHaveBeenCalledWith(
+        'tracking:error',
+        expect.objectContaining({ code: 'STOP_NOT_FOUND' }),
+      );
+      expect(broadcastEmissions['trip:1'] || []).toHaveLength(0);
     });
 
     it('Scenario 4: Prisma database error / timeout is caught and falls back gracefully', async () => {
