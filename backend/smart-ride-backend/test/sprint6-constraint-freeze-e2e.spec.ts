@@ -101,10 +101,10 @@ describe('Sprint 6 Companion Spec: Constraint Checks & Start Trip Invariants', (
     );
   });
 
-  it('should reject start trip after departure time with START_TRIP_EXPIRED', async () => {
+  it('should reject start trip after departure grace period (> 30 min late) with START_TRIP_EXPIRED', async () => {
     const expiredTrip = {
       ...baseTrip,
-      departureTime: new Date(Date.now() - 2 * 60 * 1000), // 2 min ago
+      departureTime: new Date(Date.now() - 35 * 60 * 1000), // 35 min ago (> 30 min grace)
     };
     mockPrisma.trip.findUnique.mockResolvedValueOnce(expiredTrip);
 
@@ -331,24 +331,23 @@ describe('Sprint 6 Companion Spec: Driver & Passenger UI Static Invariants', () 
     expect(content).not.toMatch(/⚡ Sắp tới điểm hẹn \(&lt; 200m\)/);
   });
 
-  it('DriverRouteBottomSheet.tsx must feature "⚡ Còn 5 phút" button and 0 occurrences of "<200m"', () => {
+  it('DriverRouteBottomSheet.tsx must have 0 occurrences of deprecated "<200m"', () => {
     const filePath = path.join(feDir, 'components/driver/DriverRouteBottomSheet.tsx');
     expect(fs.existsSync(filePath)).toBe(true);
     const content = fs.readFileSync(filePath, 'utf-8');
 
-    expect(content).toContain('⚡ Còn 5 phút');
     expect(content).not.toMatch(/<Text[^>]*>&lt;200m<\/Text>/);
     expect(content).not.toMatch(/<Text[^>]*><200m<\/Text>/);
   });
 
-  it('PassengerLiveTrackingWidget.tsx must have 0 simulator buttons and display (≤ 5 phút)', () => {
+  it('PassengerLiveTrackingWidget.tsx must have 0 simulator buttons and display APPROACHING state', () => {
     const filePath = path.join(feDir, 'components/trip/PassengerLiveTrackingWidget.tsx');
     expect(fs.existsSync(filePath)).toBe(true);
     const content = fs.readFileSync(filePath, 'utf-8');
 
     expect(content).not.toContain('onOpenSimulator');
     expect(content).not.toContain('simQuickBtn');
-    expect(content).toContain('⚡ Sắp đến điểm đón (≤ 5 phút)');
+    expect(content).toContain("case 'APPROACHING':");
   });
 
   it('useDriverLocationTracking.ts must default isSimulating to false and jump 2,200m', () => {

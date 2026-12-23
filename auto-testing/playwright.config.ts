@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { adminBaseUrl, isPublicEnv } from './env-config.js';
 
 export default defineConfig({
   testDir: './e2e',
@@ -12,12 +13,12 @@ export default defineConfig({
     ['html', { outputFolder: 'playwright-report', open: 'never' }]
   ],
   use: {
-    baseURL: process.env.ADMIN_BASE_URL || 'http://localhost:5173',
+    baseURL: adminBaseUrl,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
-    actionTimeout: 10000,
-    navigationTimeout: 15000,
+    actionTimeout: isPublicEnv ? 20000 : 10000,
+    navigationTimeout: isPublicEnv ? 30000 : 15000,
     launchOptions: {
       slowMo: process.env.SLOWMO ? Number(process.env.SLOWMO) : 0,
     },

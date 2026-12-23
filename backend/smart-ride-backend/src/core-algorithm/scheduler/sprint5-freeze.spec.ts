@@ -227,13 +227,13 @@ describe('Sprint 5 — Freeze + ETA Cam Kết (±10 phút) & In-App Notification
     // Kiểm tra tạo In-App Notification cho Hành khách (userId=301) và Tài xế (userId=888, KHÔNG phải driverId=77)
     expect(mockNotifications.create).toHaveBeenCalledTimes(2);
 
-    // Notification của Hành khách: phải chứa khoảng 05:30 - 05:50 (dự kiến 05:40)
+    // Notification của Hành khách: phải chứa khung cam kết 05:30 - 05:50 và giờ dự kiến 05:40
     expect(mockNotifications.create).toHaveBeenNthCalledWith(
       1,
       301,
       NotificationType.TRIP_FROZEN,
-      'Chuyến đi #SR-0105 đã chốt lịch!',
-      expect.stringContaining('05:30 - 05:50 (dự kiến 05:40)'),
+      'Chuyến đi #SR-0105 đã được chốt lịch!',
+      expect.stringContaining('05:40 (khung cam kết 05:30 - 05:50)'),
       105,
     );
 
@@ -243,7 +243,7 @@ describe('Sprint 5 — Freeze + ETA Cam Kết (±10 phút) & In-App Notification
       888,
       NotificationType.TRIP_FROZEN,
       'Chuyến đi lúc 05:00 đã chốt lịch đón khách!',
-      expect.stringContaining('Chi tiết chuyến đi (Trip Details)'),
+      expect.stringContaining('Chi tiết chuyến đi'),
       105,
     );
   });
@@ -369,21 +369,19 @@ describe('Sprint 5 — Freeze + ETA Cam Kết (±10 phút) & In-App Notification
     expect(passengerDelay).toBeLessThanOrEqual(26.5 * 3600 * 1000 + 5000);
   });
 
-  it('7. Milestone 3 (R3): scheduleTripJobs sử dụng mặc định freezeBeforeMin = 1440 (24h) và xử lý an toàn khi T_0 - 24h <= now', async () => {
+  it('7. Milestone 3 (R3): scheduleTripJobs sử dụng mặc định freezeBeforeMin = 1440 (24h) và bỏ qua auto-freeze khi T_0 - 24h <= now để giữ chuyến mở cho tài xế chốt thủ công', async () => {
     const now = Date.now();
     // Chuyến đi có T_0 sau 12 tiếng (< 24h)
     const targetArrivalUrgent = new Date(now + 12 * 3600 * 1000);
 
     const summary = await schedulerService.scheduleTripJobs(107, targetArrivalUrgent);
 
-    expect(summary.queuedInBullMq).toBe(true);
+    expect(summary.queuedInBullMq).toBe(false);
     const urgentFreezeCall = mockFreezeQueue.add.mock.calls.find((call: any[]) => call[1]?.tripId === 107);
-    expect(urgentFreezeCall).toBeDefined();
-    // Khi T_0 - 24h <= now, delayMs phải bằng 0 (kích hoạt ngay)
-    expect(urgentFreezeCall[2].delay).toBe(0);
+    expect(urgentFreezeCall).toBeUndefined();
   });
 
-  it('8. Milestone 3 (R3): FreezeTripProcessor tạo notification nhắc Driver xem chi tiết chuyến đi đã chốt (giờ xuất phát, thứ tự đón, thời gian đón/trả)', async () => {
+  it('8. Milestone 3 (R3): FreezeTripProcessor tạo notification nhắc Driver xem chi tiết chuyến đi đã chốt (giờ xuất phát, danh sách hành khách)', async () => {
     mockNotifications.create.mockClear();
     await freezeProcessor.executeFreezeTrip(105);
 
@@ -391,7 +389,7 @@ describe('Sprint 5 — Freeze + ETA Cam Kết (±10 phút) & In-App Notification
       888, // driver.userId
       NotificationType.TRIP_FROZEN,
       'Chuyến đi lúc 05:00 đã chốt lịch đón khách!',
-      expect.stringContaining('Chi tiết chuyến đi (Trip Details)'),
+      expect.stringContaining('Chi tiết chuyến đi'),
       105,
     );
   });

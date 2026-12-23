@@ -15,8 +15,8 @@
     "test:e2e:transactions": "playwright test e2e/admin-transactions.spec.ts",
     "test:e2e:users": "playwright test e2e/admin-users.spec.ts",
     "test:report": "playwright show-report",
-    "test:load:search": "k6 run k6/trip-search-stress.js",
-    "test:load:booking": "k6 run k6/booking-engine-load.js",
+    "test:load:search": "node k6/run-k6.js k6/trip-search-stress.js",
+    "test:load:booking": "node k6/run-k6.js k6/booking-engine-load.js",
     "test:unit": "npm --prefix ../backend/smart-ride-backend test",
     "test:cov": "npm --prefix ../backend/smart-ride-backend run test:cov",
     "test:all": "npm run test:api && npm run test:e2e"

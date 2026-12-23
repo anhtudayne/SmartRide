@@ -2,6 +2,7 @@ import newman from 'newman';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { backendBaseUrl, isPublicEnv } from '../env-config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +18,7 @@ if (!fs.existsSync(reportsDir)) {
 const htmlReportPath = path.join(reportsDir, 'smartride-api-report.html');
 
 console.log('🚀 Bắt đầu thực thi Automated API Test Suite qua Newman...');
+console.log(`🌐 Môi trường: ${isPublicEnv ? 'PUBLIC (Online)' : 'LOCAL'} -> ${backendBaseUrl}`);
 console.log(`📁 Collection: ${collectionPath}`);
 console.log(`📁 Environment: ${environmentPath}`);
 
@@ -24,6 +26,7 @@ newman.run(
   {
     collection: collectionPath,
     environment: environmentPath,
+    envVar: [{ key: 'baseUrl', value: backendBaseUrl }],
     reporters: ['cli', 'htmlextra'],
     reporter: {
       htmlextra: {
