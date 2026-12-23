@@ -103,9 +103,9 @@ export class PayosController {
   }
 
   @Public()
-  @Post('payos-webhook')
+  @Post(['payos-webhook', 'payos/ipn'])
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Webhook nhận thông báo thanh toán từ PayOS' })
+  @ApiOperation({ summary: 'Webhook / IPN nhận thông báo thanh toán từ PayOS' })
   @ApiResponse({ status: 200, description: 'Xác thực webhook thành công' })
   handleWebhook(@Body() webhookBody: any) {
     return this.payosService.handleWebhook(webhookBody);
