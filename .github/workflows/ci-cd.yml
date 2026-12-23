@@ -181,7 +181,7 @@ jobs:
     if: success()
 
     steps:
-      - name: Trigger Render Deploy Hook
+      - name: Trigger Render Deploy Hook (Backend)
         id: trigger
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
@@ -193,6 +193,16 @@ jobs:
           fi
           curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Render Deploy Hook (Admin Web)
+        env:
+          RENDER_ADMIN_DEPLOY_HOOK_URL: ${{ secrets.RENDER_ADMIN_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_ADMIN_DEPLOY_HOOK_URL" ]; then
+            echo "RENDER_ADMIN_DEPLOY_HOOK_URL chưa được cấu hình — bỏ qua bước deploy Admin Web."
+            exit 0
+          fi
+          curl -fsS -X POST "$RENDER_ADMIN_DEPLOY_HOOK_URL"
 
       - name: Post-Deploy Health Check (/api/health)
         if: steps.trigger.outputs.deployed == 'true'

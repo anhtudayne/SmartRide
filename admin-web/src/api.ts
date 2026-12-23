@@ -1,6 +1,9 @@
 import axios from 'axios';
 
-export const API_BASE_URL = 'http://localhost:3000/api';
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api'
+).replace(/\/+$/, '');
+export const API_ORIGIN = API_BASE_URL.replace(/\/api$/, '');
 export const ADMIN_TOKEN_STORAGE_KEY = 'smartride_admin_token';
 export const ADMIN_UNAUTHORIZED_EVENT = 'smartride:admin-unauthorized';
 
@@ -85,7 +88,9 @@ export async function fetchSecureImageBlob(securePath: string): Promise<string> 
 
   try {
     const token = localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY);
-    const fullUrl = securePath.startsWith('/') ? `http://localhost:3000${securePath}` : `http://localhost:3000/${securePath}`;
+    const fullUrl = securePath.startsWith('/')
+      ? `${API_ORIGIN}${securePath}`
+      : `${API_ORIGIN}/${securePath}`;
     const response = await fetch(fullUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
