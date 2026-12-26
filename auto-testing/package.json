@@ -18,7 +18,7 @@
     "test:load:search": "node k6/run-k6.js k6/trip-search-stress.js",
     "test:load:booking": "node k6/run-k6.js k6/booking-engine-load.js",
     "test:unit": "npm --prefix ../backend/smart-ride-backend test",
-    "test:cov": "npm --prefix ../backend/smart-ride-backend run test:cov",
+    "test:cov": "node run-coverage.js",
     "test:all": "npm run test:api && npm run test:e2e"
   },
   "keywords": [
