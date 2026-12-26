@@ -19,6 +19,7 @@ import type { RoutingProvider } from '../core-algorithm/routing/interfaces/routi
 import { SystemConfigService } from '../core-algorithm/system-config/system-config.service.js';
 import { CreateTripDto } from './dto/create-trip.dto.js';
 import { UpdateTripDto } from './dto/update-trip.dto.js';
+import { CancelTripDto } from './dto/cancel-trip.dto.js';
 import { StartTripDto } from './dto/start-trip.dto.js';
 import { UpdateStopStatusDto } from './dto/update-stop-status.dto.js';
 import { ReportDelayDto } from './dto/report-delay.dto.js';
@@ -180,38 +181,361 @@ export class TripsService {
   }
 
   /**
-   * UC-11: Cập nhật chuyến — chỉ chủ chuyến, chỉ khi chưa bắt đầu
+   * UC-DRI-05: Cập nhật chuyến — chỉ chủ chuyến, chưa bắt đầu và chưa chốt lịch (Freeze T-24h)
+   * - Nếu chưa có hành khách đặt: cho phép sửa giá, số ghế, giờ khởi hành, bán kính đón, ghi chú.
+   * - Nếu đã có hành khách đặt: KHÓA sửa giá vé, chỉ cho phép giữ nguyên hoặc tăng ghế,
+   *   chỉ cho dời giờ khởi hành trong phạm vi ±15 phút, và gửi thông báo cho tất cả hành khách đã đặt.
    */
   async update(tripId: number, driverId: number, dto: UpdateTripDto) {
-    const trip = await this.findOneWithOwnership(tripId, driverId);
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: { vehicle: true, bookings: true },
+    });
+
+    if (!trip) {
+      throw new NotFoundException('Chuyến đi không tồn tại');
+    }
+
+    if (trip.driverId !== driverId) {
+      throw new ForbiddenException('Bạn không phải chủ chuyến');
+    }
 
     if (
       trip.status === TripStatus.IN_PROGRESS ||
       trip.status === TripStatus.COMPLETED ||
-      trip.status === TripStatus.CANCELLED
+      trip.status === TripStatus.CANCELLED ||
+      trip.status === TripStatus.EXPIRED
     ) {
       throw new BadRequestException(
         'Không thể cập nhật chuyến đã bắt đầu, hoàn thành, hoặc đã huỷ',
       );
     }
 
-    return this.prisma.trip.update({
+    if (trip.isFrozen) {
+      throw new BadRequestException({
+        code: 'TRIP_FROZEN',
+        message:
+          'Chuyến xe đã chốt lịch trình (Freeze T-24h), không thể chỉnh sửa thông tin chuyến',
+      });
+    }
+
+    const activeBookings = (trip.bookings || []).filter(
+      (b) =>
+        b.status === BookingStatus.PENDING ||
+        b.status === BookingStatus.CONFIRMED ||
+        b.status === BookingStatus.PICKED_UP ||
+        b.status === BookingStatus.IN_TRANSIT,
+    );
+    const hasActiveBookings = activeBookings.length > 0;
+    const bookedSeats = activeBookings.reduce(
+      (sum, b) => sum + Number(b.passengerCount || 1),
+      0,
+    );
+
+    // 1. Khóa sửa giá khi đã có người đặt
+    if (
+      hasActiveBookings &&
+      dto.pricePerSeat !== undefined &&
+      Number(dto.pricePerSeat) !== Number(trip.pricePerSeat)
+    ) {
+      throw new BadRequestException({
+        code: 'PRICE_LOCKED_WITH_BOOKINGS',
+        message:
+          'Không thể thay đổi giá vé khi chuyến đã có hành khách đặt chỗ',
+      });
+    }
+
+    // 2. Kiểm tra điều chỉnh số ghế
+    let nextSeatsOffered: number | undefined;
+    let nextTripStatus: TripStatus | undefined;
+    if (dto.availableSeats !== undefined) {
+      if (hasActiveBookings && dto.availableSeats < trip.availableSeats) {
+        throw new BadRequestException({
+          code: 'SEATS_DECREASE_LOCKED_WITH_BOOKINGS',
+          message:
+            'Khi đã có hành khách đặt chỗ, chỉ được tăng số ghế trống, không thể giảm',
+        });
+      }
+
+      nextSeatsOffered = hasActiveBookings
+        ? bookedSeats + dto.availableSeats
+        : dto.availableSeats;
+
+      const vehicleCapacity = trip.vehicle?.seatCapacity;
+      if (vehicleCapacity && vehicleCapacity > 0) {
+        const maxAllowedSeats = Math.max(vehicleCapacity, trip.seatsOffered || 0);
+        if (nextSeatsOffered > maxAllowedSeats) {
+          throw new BadRequestException({
+            code: 'SEATS_EXCEED_VEHICLE_CAPACITY',
+            message: `Tổng số ghế mở bán (${nextSeatsOffered}) vượt quá sức chứa phương tiện (${maxAllowedSeats} ghế)`,
+          });
+        }
+      }
+
+      if (hasActiveBookings && dto.availableSeats > 0 && trip.status === TripStatus.FULL) {
+        nextTripStatus = TripStatus.PARTIALLY_BOOKED;
+      }
+    }
+
+    // 3. Kiểm tra điều chỉnh thời gian khởi hành
+    let nextDepartureTime: Date | undefined;
+    let nextEstimatedArrival: Date | undefined = dto.estimatedArrival
+      ? new Date(dto.estimatedArrival)
+      : undefined;
+    let nextTargetArrivalTime: Date | undefined;
+
+    if (dto.departureTime !== undefined) {
+      nextDepartureTime = new Date(dto.departureTime);
+      if (
+        Number.isNaN(nextDepartureTime.getTime()) ||
+        nextDepartureTime.getTime() <= Date.now()
+      ) {
+        throw new BadRequestException('Thời gian khởi hành phải ở tương lai');
+      }
+
+      if (trip.departureTime) {
+        const oldDepMs = new Date(trip.departureTime).getTime();
+        const deltaMs = nextDepartureTime.getTime() - oldDepMs;
+
+        if (hasActiveBookings && Math.abs(deltaMs) > 15 * 60 * 1000) {
+          throw new BadRequestException({
+            code: 'DEPARTURE_SHIFT_EXCEEDED',
+            message:
+              'Khi đã có hành khách đặt chỗ, chỉ được điều chỉnh giờ khởi hành trong phạm vi ±15 phút',
+          });
+        }
+
+        // Dịch chuyển đồng bộ estimatedArrival / targetArrivalTime nếu không truyền riêng
+        if (!dto.estimatedArrival && deltaMs !== 0) {
+          if (trip.estimatedArrival) {
+            nextEstimatedArrival = new Date(
+              new Date(trip.estimatedArrival).getTime() + deltaMs,
+            );
+          }
+          if (trip.targetArrivalTime) {
+            nextTargetArrivalTime = new Date(
+              new Date(trip.targetArrivalTime).getTime() + deltaMs,
+            );
+          }
+        }
+      }
+    }
+
+    const updatedTrip = await this.prisma.trip.update({
       where: { id: tripId },
       data: {
-        departureTime: dto.departureTime
-          ? new Date(dto.departureTime)
-          : undefined,
-        estimatedArrival: dto.estimatedArrival
-          ? new Date(dto.estimatedArrival)
-          : undefined,
+        departureTime: nextDepartureTime,
+        estimatedArrival: nextEstimatedArrival,
+        targetArrivalTime: nextTargetArrivalTime,
         availableSeats: dto.availableSeats,
-        pricePerSeat: dto.pricePerSeat,
+        seatsOffered: nextSeatsOffered,
+        pricePerSeat: hasActiveBookings ? undefined : dto.pricePerSeat,
         pickupRangeKm: dto.pickupRangeKm,
         driverNote: dto.driverNote,
-        status: dto.status,
+        status: nextTripStatus,
       },
       include: { vehicle: true, bookings: true },
     });
+
+    // 4. Thông báo đến các hành khách đã đặt chỗ khi chuyến được cập nhật
+    if (hasActiveBookings) {
+      const changedLabels: string[] = [];
+      if (
+        nextDepartureTime &&
+        trip.departureTime &&
+        nextDepartureTime.getTime() !== new Date(trip.departureTime).getTime()
+      ) {
+        changedLabels.push('giờ khởi hành');
+      }
+      if (
+        dto.availableSeats !== undefined &&
+        dto.availableSeats !== trip.availableSeats
+      ) {
+        changedLabels.push('số ghế trống');
+      }
+      if (dto.driverNote !== undefined && dto.driverNote !== trip.driverNote) {
+        changedLabels.push('ghi chú tài xế');
+      }
+
+      if (changedLabels.length > 0) {
+        const uniquePassengerIds = Array.from(
+          new Set(
+            activeBookings
+              .map((b) => b.passengerId)
+              .filter((id): id is number => typeof id === 'number'),
+          ),
+        );
+        const title = `Cập nhật thông tin chuyến #SR-${String(tripId).padStart(4, '0')}`;
+        const body = `Tài xế vừa cập nhật ${changedLabels.join(', ')} cho chuyến đi của bạn. Vui lòng kiểm tra lại chi tiết chuyến.`;
+
+        for (const passengerId of uniquePassengerIds) {
+          if (this.notificationsService) {
+            await this.notificationsService
+              .create(passengerId, NotificationType.SYSTEM, title, body, tripId)
+              .catch((err) =>
+                this.logger.warn(
+                  `[UpdateTrip] Không thể gửi thông báo tới hành khách #${passengerId}: ${err?.message}`,
+                ),
+              );
+          } else if (this.prisma.notification?.create) {
+            await this.prisma.notification
+              .create({
+                data: {
+                  userId: passengerId,
+                  notificationType: NotificationType.SYSTEM,
+                  title,
+                  body,
+                  referenceId: tripId,
+                },
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
+    }
+
+    return updatedTrip;
+  }
+
+  /**
+   * UC-DRI-06: Tài xế hủy chuyến xe đã đăng
+   * - Chỉ cho phép hủy khi chuyến CHƯA có bất kỳ hành khách đặt chỗ nào đang hoạt động (PENDING/CONFIRMED/PICKED_UP/IN_TRANSIT)
+   * - Bắt buộc kèm lý do hủy chuyến (`reason`)
+   * - Chặn hủy nếu chuyến đã có khách, đang di chuyển, đã hoàn thành hoặc đã hủy trước đó
+   * - Cập nhật Trip.status = CANCELLED, đánh dấu các RouteStop sang SKIPPED, cập nhật thống kê hủy & completionRate
+   */
+  async cancelTrip(tripId: number, driverId: number, dto?: CancelTripDto) {
+    const cancelReason = (dto?.reason ?? dto?.cancellationReason ?? '').trim();
+    if (!cancelReason) {
+      throw new BadRequestException({
+        code: 'CANCEL_REASON_REQUIRED',
+        message: 'Vui lòng nhập lý do hủy chuyến',
+      });
+    }
+
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        bookings: true,
+        routeStops: true,
+        driver: {
+          include: { statistics: true },
+        },
+      },
+    });
+
+    if (!trip) {
+      throw new NotFoundException('Chuyến đi không tồn tại');
+    }
+
+    if (trip.driverId !== driverId) {
+      throw new ForbiddenException('Bạn không phải chủ chuyến');
+    }
+
+    if (trip.status === TripStatus.CANCELLED) {
+      throw new BadRequestException({
+        code: 'TRIP_ALREADY_CANCELLED',
+        message: 'Chuyến đi đã được hủy trước đó',
+      });
+    }
+
+    if (
+      trip.status === TripStatus.IN_PROGRESS ||
+      trip.status === TripStatus.COMPLETED
+    ) {
+      throw new BadRequestException({
+        code: 'TRIP_CANNOT_CANCEL_STATUS',
+        message: 'Không thể hủy chuyến đang di chuyển hoặc đã hoàn thành',
+      });
+    }
+
+    const activeBookings = (trip.bookings || []).filter(
+      (b) =>
+        b.status === BookingStatus.PENDING ||
+        b.status === BookingStatus.CONFIRMED ||
+        b.status === BookingStatus.PICKED_UP ||
+        b.status === BookingStatus.IN_TRANSIT,
+    );
+
+    if (activeBookings.length > 0) {
+      throw new BadRequestException({
+        code: 'TRIP_HAS_ACTIVE_BOOKINGS',
+        message:
+          'Không thể hủy chuyến đã có hành khách đặt chỗ nhằm đảm bảo cam kết dịch vụ. Vui lòng liên hệ bộ phận hỗ trợ nếu gặp sự cố bất khả kháng.',
+        activeBookingsCount: activeBookings.length,
+      });
+    }
+
+    const now = new Date();
+    const trimmedPrevNote = (trip.driverNote || '').trim();
+    const updatedDriverNote = trimmedPrevNote
+      ? `${trimmedPrevNote}\n[Lý do hủy chuyến]: ${cancelReason}`
+      : `[Lý do hủy chuyến]: ${cancelReason}`;
+
+    const executeCancel = async (tx: any) => {
+      const updatedTrip = await tx.trip.update({
+        where: { id: tripId },
+        data: {
+          status: TripStatus.CANCELLED,
+          availableSeats: 0,
+          driverNote: updatedDriverNote,
+        },
+      });
+
+      if (tx.routeStop?.updateMany) {
+        await tx.routeStop.updateMany({
+          where: {
+            tripId,
+            status: { notIn: [StopStatus.COMPLETED, StopStatus.SKIPPED] },
+          },
+          data: { status: StopStatus.SKIPPED },
+        });
+      }
+
+      const driverStats =
+        trip.driver?.statistics ??
+        (tx.driverStatistics?.findUnique
+          ? await tx.driverStatistics.findUnique({ where: { driverId } })
+          : null);
+
+      if (driverStats && tx.driverStatistics?.update) {
+        const completedTrips = Number(driverStats.totalTrips ?? 0);
+        const nextCancelled = Number(driverStats.cancellationCount ?? 0) + 1;
+        const nextCompletionRate = Number(
+          (completedTrips / Math.max(1, completedTrips + nextCancelled)).toFixed(4),
+        );
+
+        await tx.driverStatistics.update({
+          where: { driverId },
+          data: {
+            cancellationCount: { increment: 1 },
+            completionRate: nextCompletionRate,
+          },
+        });
+      }
+
+      return updatedTrip;
+    };
+
+    const updatedTrip =
+      typeof this.prisma.$transaction === 'function'
+        ? await this.prisma.$transaction((tx) => executeCancel(tx))
+        : await executeCancel(this.prisma);
+
+    try {
+      this.trackingGateway?.broadcastTripStatus?.(tripId, TripStatus.CANCELLED);
+    } catch {
+      // Bỏ qua lỗi broadcast khi socket chưa khởi tạo
+    }
+
+    return {
+      tripId: trip.id,
+      status: TripStatus.CANCELLED,
+      reason: cancelReason,
+      cancelledAt: now.toISOString(),
+      message: 'Đã hủy chuyến đi thành công',
+      trip: updatedTrip,
+    };
   }
 
   /**
@@ -1310,11 +1634,18 @@ export class TripsService {
           : null);
 
       if (driverStats && tx.driverStatistics?.update) {
+        const nextTotalTrips = Number(driverStats.totalTrips ?? 0) + 1;
+        const cancellations = Number(driverStats.cancellationCount ?? 0);
+        const nextCompletionRate = Number(
+          (nextTotalTrips / Math.max(1, nextTotalTrips + cancellations)).toFixed(4),
+        );
+
         await tx.driverStatistics.update({
           where: { driverId },
           data: {
             totalTrips: { increment: 1 },
             totalPassengers: { increment: finalCompletedBookings.length },
+            completionRate: nextCompletionRate,
           },
         });
       }

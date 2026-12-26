@@ -418,7 +418,7 @@ export class AuthService {
 
     return {
       message: 'OTP đã được gửi',
-      expiresInMinutes: this.config.get<number>('OTP_EXPIRY_MINUTES', 5),
+      expiresInMinutes: this.config.get<number>('OTP_EXPIRY_MINUTES', 10),
     };
   }
 

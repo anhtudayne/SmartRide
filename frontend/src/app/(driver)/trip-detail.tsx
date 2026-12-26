@@ -22,6 +22,10 @@ import {
   RefreshControl,
   Linking,
   Alert,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
@@ -48,6 +52,11 @@ import {
   FlagBanner,
   MapPin,
   Flask,
+  PencilSimple,
+  XCircle,
+  X,
+  LockSimple,
+  WarningCircle,
 } from 'phosphor-react-native';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
@@ -59,6 +68,8 @@ import {
   getDriverTripDetail,
   freezeDriverTrip,
   startDriverTrip,
+  updateDriverTrip,
+  cancelDriverTrip,
   type DriverTrip,
   type DriverRouteStop,
 } from '@/services/driverService';
@@ -197,6 +208,16 @@ function getStatusBadgeInfo(rawStatus: string) {
   }
 }
 
+const CANCEL_REASON_PRESETS = [
+  'Thay đổi lịch trình cá nhân',
+  'Xe gặp sự cố kỹ thuật cần bảo dưỡng',
+  'Điều kiện thời tiết không thuận lợi',
+  'Lý do sức khỏe đột xuất',
+];
+
+const DEPARTURE_OFFSET_BOOKED = [-15, -10, -5, 0, 5, 10, 15];
+const DEPARTURE_OFFSET_EMPTY = [-60, -30, -15, 0, 15, 30, 60];
+
 export default function DriverTripDetailScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -208,6 +229,19 @@ export default function DriverTripDetailScreen() {
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [isFreezing, setIsFreezing] = useState<boolean>(false);
   const [isStartingTrip, setIsStartingTrip] = useState<boolean>(false);
+
+  // Edit Trip Modal state (UC-DRI-05)
+  const [isEditModalVisible, setIsEditModalVisible] = useState<boolean>(false);
+  const [editPrice, setEditPrice] = useState<string>('');
+  const [editSeats, setEditSeats] = useState<string>('');
+  const [editNote, setEditNote] = useState<string>('');
+  const [editDepartureOffsetMin, setEditDepartureOffsetMin] = useState<number>(0);
+  const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
+
+  // Cancel Trip Modal state (UC-DRI-06)
+  const [isCancelModalVisible, setIsCancelModalVisible] = useState<boolean>(false);
+  const [cancelReason, setCancelReason] = useState<string>('');
+  const [isCancellingTrip, setIsCancellingTrip] = useState<boolean>(false);
 
   const [chatPassenger, setChatPassenger] = useState<{
     bookingId?: number;
@@ -313,6 +347,133 @@ export default function DriverTripDetailScreen() {
       });
     } finally {
       setIsFreezing(false);
+    }
+  };
+
+  const handleOpenEditModal = () => {
+    if (!trip) return;
+    Haptics.selectionAsync();
+    if (trip.isFrozen) {
+      Alert.alert(
+        'Chuyến đã chốt lịch trình',
+        'Chuyến xe đã chốt lịch trình (Freeze T-24h), không thể chỉnh sửa thông tin chuyến.',
+      );
+      return;
+    }
+    setEditPrice(String(Math.round(trip.pricePerSeat)));
+    setEditSeats(String(trip.availableSeats));
+    setEditNote(trip.notes || '');
+    setEditDepartureOffsetMin(0);
+    setIsEditModalVisible(true);
+  };
+
+  const handleSaveEditTrip = async () => {
+    if (!trip || isSavingEdit) return;
+    const hasPassengers = trip.bookedSeats > 0 || trip.passengers.length > 0;
+    const parsedSeats = Number.parseInt(editSeats, 10);
+    const parsedPrice = Number.parseInt(editPrice.replace(/\D/g, ''), 10);
+
+    if (!Number.isFinite(parsedSeats) || parsedSeats < 1 || parsedSeats > 15) {
+      Alert.alert('Số ghế không hợp lệ', 'Số ghế trống phải từ 1 đến 15 ghế.');
+      return;
+    }
+    if (hasPassengers && parsedSeats < trip.availableSeats) {
+      Alert.alert(
+        'Không thể giảm số ghế',
+        'Khi đã có hành khách đặt chỗ, bạn chỉ có thể giữ nguyên hoặc tăng thêm số ghế trống.',
+      );
+      return;
+    }
+    if (!hasPassengers && (!Number.isFinite(parsedPrice) || parsedPrice < 10000)) {
+      Alert.alert('Giá vé không hợp lệ', 'Vui lòng nhập giá vé tối thiểu 10.000đ/ghế.');
+      return;
+    }
+
+    const payload: {
+      availableSeats?: number;
+      pricePerSeat?: number;
+      departureTime?: string;
+      driverNote?: string;
+    } = {
+      driverNote: editNote.trim(),
+    };
+
+    if (parsedSeats !== trip.availableSeats) {
+      payload.availableSeats = parsedSeats;
+    }
+    if (!hasPassengers && parsedPrice !== Math.round(trip.pricePerSeat)) {
+      payload.pricePerSeat = parsedPrice;
+    }
+    if (editDepartureOffsetMin !== 0 && trip.departureTimeIso) {
+      const baseMs = new Date(trip.departureTimeIso).getTime();
+      const nextDep = new Date(baseMs + editDepartureOffsetMin * 60 * 1000);
+      if (nextDep.getTime() <= Date.now()) {
+        Alert.alert('Giờ khởi hành không hợp lệ', 'Thời gian khởi hành mới phải ở tương lai.');
+        return;
+      }
+      payload.departureTime = nextDep.toISOString();
+    }
+
+    setIsSavingEdit(true);
+    try {
+      await updateDriverTrip(trip.id, payload);
+      setIsEditModalVisible(false);
+      Toast.show({
+        type: 'success',
+        text1: 'Cập nhật chuyến đi thành công!',
+        text2: hasPassengers
+          ? 'Đã lưu thông tin và gửi thông báo tới hành khách.'
+          : 'Thông tin chuyến xe đã được cập nhật.',
+      });
+      await loadDetail(true);
+    } catch (err: any) {
+      const serverMsg =
+        err?.response?.data?.message || 'Không thể cập nhật chuyến đi. Vui lòng thử lại.';
+      Alert.alert('Không thể cập nhật chuyến', String(serverMsg));
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleOpenCancelModal = () => {
+    if (!trip) return;
+    Haptics.selectionAsync();
+    const hasPassengers = trip.bookedSeats > 0 || trip.passengers.length > 0;
+    if (hasPassengers) {
+      Alert.alert(
+        'Không thể hủy chuyến',
+        'Chuyến xe đã có hành khách đặt chỗ. Nhằm đảm bảo cam kết dịch vụ, bạn không thể tự hủy chuyến khi đã có khách. Vui lòng liên hệ bộ phận hỗ trợ nếu gặp sự cố bất khả kháng.',
+      );
+      return;
+    }
+    setCancelReason('');
+    setIsCancelModalVisible(true);
+  };
+
+  const handleConfirmCancelTrip = async () => {
+    if (!trip || isCancellingTrip) return;
+    const trimmedReason = cancelReason.trim();
+    if (!trimmedReason) {
+      Alert.alert('Thiếu lý do hủy', 'Vui lòng chọn hoặc nhập lý do hủy chuyến.');
+      return;
+    }
+
+    setIsCancellingTrip(true);
+    try {
+      await cancelDriverTrip(trip.id, trimmedReason);
+      setIsCancelModalVisible(false);
+      Toast.show({
+        type: 'success',
+        text1: 'Đã hủy chuyến đi',
+        text2: 'Chuyến xe đã chuyển sang trạng thái đã hủy và ẩn khỏi tìm kiếm.',
+      });
+      await loadDetail(true);
+    } catch (err: any) {
+      const serverMsg =
+        err?.response?.data?.message || 'Không thể hủy chuyến đi. Vui lòng thử lại.';
+      Alert.alert('Không thể hủy chuyến', String(serverMsg));
+    } finally {
+      setIsCancellingTrip(false);
     }
   };
 
@@ -747,6 +908,63 @@ export default function DriverTripDetailScreen() {
               </View>
             )}
           </View>
+
+          {/* Hành động quản lý chuyến trước khi khởi hành (UC-DRI-05 & UC-DRI-06) */}
+          {trip.status === 'SCHEDULED' && (
+            <View style={styles.manageActionsRow}>
+              <Pressable
+                onPress={handleOpenEditModal}
+                style={({ pressed }) => [
+                  styles.editTripActionBtn,
+                  trip.isFrozen && styles.actionBtnMuted,
+                  pressed && { opacity: 0.82 },
+                ]}
+              >
+                <PencilSimple
+                  size={15}
+                  color={trip.isFrozen ? '#64748B' : '#0369A1'}
+                  weight="bold"
+                />
+                <Text
+                  style={[
+                    styles.editTripActionText,
+                    trip.isFrozen && styles.actionBtnTextMuted,
+                  ]}
+                >
+                  Sửa chuyến
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleOpenCancelModal}
+                style={({ pressed }) => [
+                  styles.cancelTripActionBtn,
+                  (trip.bookedSeats > 0 || trip.passengers.length > 0) &&
+                    styles.actionBtnMuted,
+                  pressed && { opacity: 0.82 },
+                ]}
+              >
+                <XCircle
+                  size={15}
+                  color={
+                    trip.bookedSeats > 0 || trip.passengers.length > 0
+                      ? '#64748B'
+                      : '#DC2626'
+                  }
+                  weight="bold"
+                />
+                <Text
+                  style={[
+                    styles.cancelTripActionText,
+                    (trip.bookedSeats > 0 || trip.passengers.length > 0) &&
+                      styles.actionBtnTextMuted,
+                  ]}
+                >
+                  Hủy chuyến
+                </Text>
+              </Pressable>
+            </View>
+          )}
         </Animated.View>
 
         {/* ─── Dải trạng thái chốt lịch trình ─── */}
@@ -1203,6 +1421,252 @@ export default function DriverTripDetailScreen() {
         initialPartnerPhone={chatPassenger?.phone}
         initialRole="PASSENGER"
       />
+
+      {/* Modal Chỉnh sửa chuyến đi (UC-DRI-05: Khóa sửa giá khi đã có khách) */}
+      <Modal
+        visible={isEditModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsEditModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Chỉnh sửa chuyến #{trip.id}</Text>
+              <Pressable
+                onPress={() => setIsEditModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={18} color="#475569" weight="bold" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalBody}
+            >
+              {(trip.bookedSeats > 0 || trip.passengers.length > 0) && (
+                <View style={styles.lockNoticeBanner}>
+                  <LockSimple size={16} color="#92400E" weight="fill" />
+                  <Text style={styles.lockNoticeText}>
+                    Chuyến đã có hành khách đặt chỗ: giá vé bị khóa; chỉ được giữ nguyên/tăng ghế trống và dời giờ trong phạm vi ±15 phút.
+                  </Text>
+                </View>
+              )}
+
+              {/* Giá vé / ghế */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Giá vé mỗi ghế (VNĐ)</Text>
+                <TextInput
+                  value={editPrice}
+                  onChangeText={setEditPrice}
+                  keyboardType="numeric"
+                  editable={trip.bookedSeats === 0 && trip.passengers.length === 0}
+                  placeholder="Ví dụ: 180000"
+                  placeholderTextColor="#94A3B8"
+                  style={[
+                    styles.fieldInput,
+                    (trip.bookedSeats > 0 || trip.passengers.length > 0) &&
+                      styles.fieldInputLocked,
+                  ]}
+                />
+              </View>
+
+              {/* Số ghế trống */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>
+                  Số ghế còn trống{' '}
+                  {trip.bookedSeats > 0 ? `(tối thiểu ${trip.availableSeats})` : '(1–15)'}
+                </Text>
+                <TextInput
+                  value={editSeats}
+                  onChangeText={setEditSeats}
+                  keyboardType="numeric"
+                  placeholder="Số ghế trống"
+                  placeholderTextColor="#94A3B8"
+                  style={styles.fieldInput}
+                />
+              </View>
+
+              {/* Điều chỉnh giờ khởi hành */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>
+                  Điều chỉnh giờ khởi hành (
+                  {editDepartureOffsetMin === 0
+                    ? 'Giữ nguyên'
+                    : editDepartureOffsetMin > 0
+                    ? `+${editDepartureOffsetMin} phút`
+                    : `${editDepartureOffsetMin} phút`}
+                  )
+                </Text>
+                <View style={styles.chipWrap}>
+                  {(trip.bookedSeats > 0 || trip.passengers.length > 0
+                    ? DEPARTURE_OFFSET_BOOKED
+                    : DEPARTURE_OFFSET_EMPTY
+                  ).map((offset) => {
+                    const active = editDepartureOffsetMin === offset;
+                    const label =
+                      offset === 0 ? 'Giữ nguyên' : offset > 0 ? `+${offset}p` : `${offset}p`;
+                    return (
+                      <Pressable
+                        key={offset}
+                        onPress={() => setEditDepartureOffsetMin(offset)}
+                        style={[
+                          styles.offsetChip,
+                          active && styles.offsetChipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.offsetChipText,
+                            active && styles.offsetChipTextActive,
+                          ]}
+                        >
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Ghi chú tài xế */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Ghi chú cho hành khách</Text>
+                <TextInput
+                  value={editNote}
+                  onChangeText={setEditNote}
+                  multiline
+                  numberOfLines={3}
+                  placeholder="Nhập ghi chú thêm về hành lý, điểm đón..."
+                  placeholderTextColor="#94A3B8"
+                  style={[styles.fieldInput, styles.fieldTextarea]}
+                />
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <Pressable
+                onPress={() => setIsEditModalVisible(false)}
+                style={styles.modalSecondaryBtn}
+              >
+                <Text style={styles.modalSecondaryBtnText}>Đóng</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleSaveEditTrip}
+                disabled={isSavingEdit}
+                style={[styles.modalPrimaryBtn, isSavingEdit && { opacity: 0.6 }]}
+              >
+                <Text style={styles.modalPrimaryBtnText}>
+                  {isSavingEdit ? 'Đang lưu...' : 'Lưu cập nhật'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Modal Hủy chuyến đi (UC-DRI-06: Chỉ hủy khi chưa có khách + bắt buộc lý do) */}
+      <Modal
+        visible={isCancelModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsCancelModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}
+        >
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Hủy chuyến #{trip.id}</Text>
+              <Pressable
+                onPress={() => setIsCancelModalVisible(false)}
+                style={styles.modalCloseBtn}
+              >
+                <X size={18} color="#475569" weight="bold" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.modalBody}
+            >
+              <View style={styles.cancelWarningBanner}>
+                <WarningCircle size={16} color="#B91C1C" weight="fill" />
+                <Text style={styles.cancelWarningText}>
+                  Chuyến xe hiện chưa có hành khách đặt chỗ. Sau khi hủy, chuyến sẽ bị ẩn khỏi danh sách tìm kiếm và không thể khôi phục.
+                </Text>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Chọn nhanh lý do hủy *</Text>
+                <View style={styles.chipWrap}>
+                  {CANCEL_REASON_PRESETS.map((preset) => {
+                    const selected = cancelReason.trim() === preset;
+                    return (
+                      <Pressable
+                        key={preset}
+                        onPress={() => setCancelReason(preset)}
+                        style={[
+                          styles.reasonChip,
+                          selected && styles.reasonChipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.reasonChipText,
+                            selected && styles.reasonChipTextActive,
+                          ]}
+                        >
+                          {preset}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Lý do hủy chuyến (bắt buộc) *</Text>
+                <TextInput
+                  value={cancelReason}
+                  onChangeText={setCancelReason}
+                  multiline
+                  numberOfLines={3}
+                  placeholder="Nhập lý do cụ thể..."
+                  placeholderTextColor="#94A3B8"
+                  style={[styles.fieldInput, styles.fieldTextarea]}
+                />
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <Pressable
+                onPress={() => setIsCancelModalVisible(false)}
+                style={styles.modalSecondaryBtn}
+              >
+                <Text style={styles.modalSecondaryBtnText}>Quay lại</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleConfirmCancelTrip}
+                disabled={isCancellingTrip || !cancelReason.trim()}
+                style={[
+                  styles.modalDangerBtn,
+                  (isCancellingTrip || !cancelReason.trim()) && { opacity: 0.55 },
+                ]}
+              >
+                <Text style={styles.modalPrimaryBtnText}>
+                  {isCancellingTrip ? 'Đang hủy...' : 'Xác nhận hủy chuyến'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -2110,5 +2574,247 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.bold,
     fontSize: 12.5,
     color: '#92400E',
+  },
+
+  // ── Nút Sửa / Hủy chuyến (UC-DRI-05 & UC-DRI-06) ──
+  manageActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#EEF2F6',
+  },
+  editTripActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+  },
+  editTripActionText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#0369A1',
+  },
+  cancelTripActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  cancelTripActionText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 13,
+    color: '#DC2626',
+  },
+  actionBtnMuted: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+  },
+  actionBtnTextMuted: {
+    color: '#64748B',
+  },
+
+  // ── Edit / Cancel Modal Styles ──
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '86%',
+    paddingBottom: 20,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF2F6',
+  },
+  modalTitle: {
+    fontFamily: FontFamily.bold,
+    fontSize: 16,
+    color: '#0F172A',
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBody: {
+    padding: 18,
+    gap: 14,
+  },
+  lockNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 12,
+    padding: 12,
+  },
+  lockNoticeText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#92400E',
+    lineHeight: 18,
+  },
+  cancelWarningBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
+  },
+  cancelWarningText: {
+    flex: 1,
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#991B1B',
+    lineHeight: 18,
+  },
+  fieldGroup: {
+    gap: 6,
+  },
+  fieldLabel: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 13,
+    color: '#334155',
+  },
+  fieldInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: FontFamily.medium,
+    fontSize: 14,
+    color: '#0F172A',
+  },
+  fieldInputLocked: {
+    backgroundColor: '#F1F5F9',
+    color: '#64748B',
+    borderColor: '#E2E8F0',
+  },
+  fieldTextarea: {
+    minHeight: 78,
+    textAlignVertical: 'top',
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  offsetChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  offsetChipActive: {
+    backgroundColor: '#E0F2FE',
+    borderColor: '#0284C7',
+  },
+  offsetChipText: {
+    fontFamily: FontFamily.semiBold,
+    fontSize: 12.5,
+    color: '#475569',
+  },
+  offsetChipTextActive: {
+    color: '#0369A1',
+  },
+  reasonChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  reasonChipActive: {
+    backgroundColor: '#FEE2E2',
+    borderColor: '#DC2626',
+  },
+  reasonChipText: {
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    color: '#334155',
+  },
+  reasonChipTextActive: {
+    color: '#B91C1C',
+    fontFamily: FontFamily.bold,
+  },
+  modalFooter: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#EEF2F6',
+  },
+  modalSecondaryBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalSecondaryBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+    color: '#475569',
+  },
+  modalPrimaryBtn: {
+    flex: 1.4,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#0284C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalDangerBtn: {
+    flex: 1.4,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalPrimaryBtnText: {
+    fontFamily: FontFamily.bold,
+    fontSize: 14,
+    color: '#FFFFFF',
   },
 });

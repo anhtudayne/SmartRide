@@ -5,11 +5,9 @@ import {
   IsNumber,
   IsInt,
   IsDateString,
-  IsEnum,
   Min,
   Max,
 } from 'class-validator';
-import { TripStatus } from '@prisma/client';
 
 export class UpdateTripDto {
   @ApiPropertyOptional({ example: '2026-10-05T09:00:00.000Z' })
@@ -45,9 +43,4 @@ export class UpdateTripDto {
   @IsOptional()
   @IsString()
   driverNote?: string;
-
-  @ApiPropertyOptional({ enum: TripStatus })
-  @IsOptional()
-  @IsEnum(TripStatus)
-  status?: TripStatus;
 }

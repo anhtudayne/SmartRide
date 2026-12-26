@@ -17,6 +17,7 @@ import {
 import { TripsService } from './trips.service.js';
 import { CreateTripDto } from './dto/create-trip.dto.js';
 import { UpdateTripDto } from './dto/update-trip.dto.js';
+import { CancelTripDto } from './dto/cancel-trip.dto.js';
 import { StartTripDto } from './dto/start-trip.dto.js';
 import { UpdateStopStatusDto } from './dto/update-stop-status.dto.js';
 import { ReportDelayDto } from './dto/report-delay.dto.js';
@@ -52,14 +53,56 @@ export class TripsController {
 
   @Patch(':id')
   @Roles(Role.DRIVER)
-  @ApiOperation({ summary: 'UC-11: Cập nhật chuyến' })
+  @ApiOperation({
+    summary:
+      'UC-DRI-05: Cập nhật chuyến (khóa sửa giá khi đã có hành khách đặt chỗ)',
+  })
   @ApiResponse({ status: 200, description: 'Chuyến đã được cập nhật' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Vi phạm quy tắc chỉnh sửa (đã có khách đặt không được sửa giá, dời giờ quá ±15p, hoặc đã chốt lịch)',
+  })
   update(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser('driverId') driverId: number,
     @Body() dto: UpdateTripDto,
   ) {
     return this.tripsService.update(id, driverId, dto);
+  }
+
+  @Patch(':id/cancel')
+  @Roles(Role.DRIVER)
+  @ApiOperation({
+    summary:
+      'UC-DRI-06: Tài xế hủy chuyến đã đăng (chỉ cho phép khi chưa có hành khách đặt chỗ và bắt buộc kèm lý do)',
+  })
+  @ApiResponse({ status: 200, description: 'Chuyến đi đã được hủy (CANCELLED)' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Thiếu lý do hủy, chuyến đã có hành khách đặt chỗ hoặc trạng thái không hợp lệ',
+  })
+  cancelTripPatch(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+    @Body() dto: CancelTripDto,
+  ) {
+    return this.tripsService.cancelTrip(id, driverId, dto);
+  }
+
+  @Post(':id/cancel')
+  @Roles(Role.DRIVER)
+  @ApiOperation({
+    summary: 'UC-DRI-06 (Alias): Tài xế hủy chuyến đã đăng (chỉ khi chưa có khách, kèm lý do)',
+  })
+  @ApiResponse({ status: 200, description: 'Chuyến đi đã được hủy (CANCELLED)' })
+  cancelTrip(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser('driverId') driverId: number,
+    @Body() dto: CancelTripDto,
+  ) {
+    return this.tripsService.cancelTrip(id, driverId, dto);
   }
 
   @Patch(':id/start')

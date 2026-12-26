@@ -11,6 +11,7 @@ describe('TripsController', () => {
     mockTripsService = {
       create: vi.fn(),
       update: vi.fn(),
+      cancelTrip: vi.fn(),
       startTrip: vi.fn(),
       completeTrip: vi.fn(),
       updateStopStatus: vi.fn(),
@@ -292,14 +293,44 @@ describe('TripsController', () => {
     });
 
     it('delegates update with id, driverId, and dto', async () => {
-      const dto = { basePrice: 60000 } as any;
-      const mockUpdated = { id: 10, basePrice: 60000 };
+      const dto = { pricePerSeat: 60000 } as any;
+      const mockUpdated = { id: 10, pricePerSeat: 60000 };
       mockTripsService.update.mockResolvedValue(mockUpdated);
 
       const result = await controller.update(10, 20, dto);
 
       expect(mockTripsService.update).toHaveBeenCalledWith(10, 20, dto);
       expect(result).toEqual(mockUpdated);
+    });
+
+    it('delegates PATCH cancelTripPatch to tripsService.cancelTrip with id, driverId, and dto', async () => {
+      const dto = { reason: 'Xe gặp sự cố kỹ thuật' };
+      const mockCancelled = {
+        tripId: 10,
+        status: TripStatus.CANCELLED,
+        reason: dto.reason,
+      };
+      mockTripsService.cancelTrip.mockResolvedValue(mockCancelled);
+
+      const result = await controller.cancelTripPatch(10, 20, dto);
+
+      expect(mockTripsService.cancelTrip).toHaveBeenCalledWith(10, 20, dto);
+      expect(result).toEqual(mockCancelled);
+    });
+
+    it('delegates POST cancelTrip alias to tripsService.cancelTrip with id, driverId, and dto', async () => {
+      const dto = { reason: 'Thay đổi lịch trình' };
+      const mockCancelled = {
+        tripId: 10,
+        status: TripStatus.CANCELLED,
+        reason: dto.reason,
+      };
+      mockTripsService.cancelTrip.mockResolvedValue(mockCancelled);
+
+      const result = await controller.cancelTrip(10, 20, dto);
+
+      expect(mockTripsService.cancelTrip).toHaveBeenCalledWith(10, 20, dto);
+      expect(result).toEqual(mockCancelled);
     });
   });
 });
