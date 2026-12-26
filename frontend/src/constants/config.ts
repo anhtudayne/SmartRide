@@ -75,8 +75,8 @@ export const API_CONFIG = {
   /** WebSocket URL — tự động nhận diện IP máy tính */
   WS_URL: resolveWsUrl(),
 
-  /** Request timeout (ms) */
-  TIMEOUT: 15000,
+  /** Request timeout (ms) — đủ thời gian chờ Render Staging khởi động lại khi ở trạng thái ngủ */
+  TIMEOUT: 60000,
 
   /** Số lần retry khi request fail */
   MAX_RETRIES: 3,
