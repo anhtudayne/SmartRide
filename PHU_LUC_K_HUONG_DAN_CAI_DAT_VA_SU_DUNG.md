@@ -37,7 +37,7 @@ Các khóa bí mật không được lưu trong kho mã nguồn. Trước khi kh
 
 ## K.2. CÁC BƯỚC CÀI ĐẶT VÀ KHỞI CHẠY TỪ REPOSITORY
 
-> **Truy cập nhanh bản Staging (không cần cài đặt cục bộ):** Hội đồng có thể kiểm tra trực tiếp máy chủ API staging công khai tại `[Điền URL staging trên Render của nhóm, ví dụ: https://smartride-api.onrender.com/api/docs]` và trạng thái hoạt động tại `/api/health`. Để chạy đầy đủ toàn bộ hệ thống trên máy cục bộ từ repository, thực hiện lần lượt các bước sau.
+> **Truy cập nhanh bản Staging (không cần cài đặt cục bộ):** Hội đồng có thể kiểm tra trực tiếp máy chủ Backend API staging công khai tại `https://smartride-backend-staging.onrender.com/api/docs`, trạng thái hoạt động tại `https://smartride-backend-staging.onrender.com/api/health`, trang quản trị Admin Web tại `https://smart-ride-admin-web.onrender.com` và cài đặt nhanh ứng dụng Android qua tệp APK ở Mục **K.5**. Để chạy đầy đủ toàn bộ hệ thống trên máy cục bộ từ repository, thực hiện lần lượt các bước sau.
 
 ### Bước 1. Tải mã nguồn từ GitHub
 
@@ -211,3 +211,37 @@ Phần dưới đây mô tả trình tự thao tác chuẩn cho từng vai trò,
 | Lỗi `type "geography" does not exist` khi migrate | PostgreSQL cục bộ chưa cài đặt gói mở rộng PostGIS | Cài PostGIS hoặc chạy container `postgis/postgis:17-3.5` theo Bước 2, sau đó chạy lại `npx prisma migrate deploy` |
 | Backend báo lỗi kết nối Redis (`ECONNREFUSED 127.0.0.1:6379`) | Dịch vụ Redis chưa được khởi động | Chạy `brew services start redis` hoặc khởi chạy container `redis:7-alpine`, kiểm tra bằng `redis-cli ping` |
 | Cổng `3000` hoặc `5173` đã bị chiếm | Có tiến trình Node.js cũ còn chạy nền | Kiểm tra và dừng tiến trình chiếm cổng (`lsof -i :3000`) hoặc đổi biến `PORT` trong `.env` |
+
+---
+
+## K.5. HƯỚNG DẪN CÀI ĐẶT VÀ SỬ DỤNG ỨNG DỤNG QUA TỆP APK (ANDROID)
+
+Nhằm giúp hội đồng đánh giá và người dùng thử nghiệm trực tiếp ứng dụng di động **SmartRide** trên điện thoại Android mà không cần cài đặt môi trường lập trình hay khởi chạy máy chủ cục bộ, nhóm đã đóng gói sẵn bản cài đặt độc lập (**Release APK**) kết nối trực tiếp tới môi trường Staging trực tuyến.
+
+### K.5.1. Thông tin gói cài đặt và liên kết tải về
+
+**Bảng K.5. Thông tin bản cài đặt SmartRide APK (Android)**
+
+| Hạng mục | Thông tin chi tiết |
+| --- | --- |
+| Tên tệp cài đặt | `SmartRide-v1.0.0.apk` |
+| Liên kết tải xuống (Google Drive công khai) | https://drive.google.com/file/d/1-9ToxOMdZlgefo3okMA_h82jlBBFrMxF/view?usp=sharing |
+| Dung lượng tệp | `80,3 MB` (kiến trúc `arm64-v8a`, đã tối ưu Hermes JS Engine) |
+| Yêu cầu thiết bị | Điện thoại Android `7.0` trở lên (API `24+`), có kết nối Internet (Wi-Fi hoặc 4G/5G) |
+| Máy chủ Backend tích hợp sẵn | `https://smartride-backend-staging.onrender.com/api` (REST API & Socket.IO) |
+| Cổng Quản trị đi kèm (Trình duyệt) | `https://smart-ride-admin-web.onrender.com` |
+
+### K.5.2. Các bước cài đặt tệp APK trên điện thoại Android
+
+1. **Bước 1 — Tải tệp APK:** Mở liên kết Google Drive ở Bảng K.5 trên trình duyệt điện thoại Android và nhấn nút **Tải xuống**. Nếu Google Drive hiển thị thông báo *"Không thể quét virus tệp này"* do dung lượng lớn hơn 25 MB, nhấn **Vẫn tải xuống (Download anyway)**.
+2. **Bước 2 — Mở tệp vừa tải:** Nhấn trực tiếp vào tệp `SmartRide-v1.0.0.apk` trên thanh thông báo tải xuống hoặc trong ứng dụng **Tệp của bạn / Downloads**.
+3. **Bước 3 — Cấp quyền cài đặt từ nguồn không xác định:** Nếu hệ điều hành Android yêu cầu cấp quyền lần đầu, nhấn **Cài đặt (Settings)** → bật **Cho phép từ nguồn này (Allow from this source)** cho trình duyệt/trình quản lý tệp → quay lại và nhấn **Cài đặt (Install)**.
+4. **Bước 4 — Xác nhận qua Google Play Protect *(nếu hiển thị)*:** Do tệp APK phát hành phục vụ kiểm thử nội bộ (chưa phân phối qua CH Play), một số máy có thể hiện cảnh báo Google Play Protect. Nhấn **Chi tiết khác (More details)** → chọn **Vẫn cài đặt (Install anyway)**.
+5. **Bước 5 — Mở ứng dụng và cấp quyền cần thiết:** Sau khi cài đặt hoàn tất, nhấn **Mở (Open)** để khởi chạy ứng dụng **SmartRide**. Khi ứng dụng yêu cầu, chọn **Cho phép** đối với quyền **Vị trí (Location)** (phục vụ định vị điểm đón/trả và theo dõi chuyến đi) và quyền **Ảnh/Camera** (phục vụ tải ảnh xe hoặc lưu mã VietQR).
+
+### K.5.3. Hướng dẫn đăng nhập và sử dụng nhanh bản APK
+
+1. **Lưu ý khởi động máy chủ Staging (Cold Start):** Do Backend Staging chạy trên gói miễn phí Render Free (tự tạm nghỉ sau 15 phút không có truy cập), thao tác đầu tiên (như đăng nhập) có thể mất khoảng **30–50 giây** để máy chủ khởi động lại (ứng dụng đã cấu hình thời gian chờ `60 giây` để tự đợi). Để phản hồi tức thì ngay từ lần đầu, có thể mở nhanh liên kết `https://smartride-backend-staging.onrender.com/api/health` trên trình duyệt trước khi mở ứng dụng; khi màn hình trả về `{"status":"ok","db":"ok"}` là hệ thống đã sẵn sàng.
+2. **Đăng nhập bằng tài khoản dùng thử:** Sử dụng bộ tài khoản mẫu cho 3 vai trò (Hành khách, Tài xế, Quản trị viên) đã liệt kê chi tiết tại **Bảng K.3** *(môi trường Staging chỉ chứa dữ liệu mẫu từ `seed.ts`, không chứa dữ liệu cá nhân thật)*. Với vai trò Quản trị viên, truy cập song song trên trình duyệt tại `https://smart-ride-admin-web.onrender.com`.
+3. **Trải nghiệm các chức năng cốt lõi:** Thực hiện đăng chuyến theo giờ đến đích, tìm kiếm và đặt chỗ thanh toán VietQR, theo dõi tiến độ chuyến đi hai giai đoạn và đánh giá tài xế theo đúng kịch bản tại Mục **K.4.2** và **K.4.3**. Khi kiểm thử vận hành chuyến tại chỗ không cần di chuyển thực tế, tài xế có thể chọn chế độ **Mô phỏng (🧪 Test)** ngay trên màn hình chi tiết chuyến đi.
+4. **Cập nhật phiên bản mới:** Khi có bản APK mới hơn, chỉ cần tải tệp mới và cài đặt đè trực tiếp lên ứng dụng hiện có mà không cần gỡ cài đặt trước.
