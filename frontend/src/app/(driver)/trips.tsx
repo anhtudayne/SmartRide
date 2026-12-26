@@ -220,7 +220,11 @@ export default function DriverTripsScreen() {
     loadTrips();
   }, [loadTrips]);
 
-  const filteredTrips = trips.filter((t) => t.status === activeTab);
+  const filteredTrips = trips.filter((t) =>
+    activeTab === 'COMPLETED'
+      ? t.status === 'COMPLETED' || t.status === 'CANCELLED'
+      : t.status === activeTab,
+  );
 
   const handleTabChange = (tab: TripTab) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -237,7 +241,9 @@ export default function DriverTripsScreen() {
 
   const scheduledCount = trips.filter((t) => t.status === 'SCHEDULED').length;
   const inProgressCount = trips.filter((t) => t.status === 'IN_PROGRESS').length;
-  const completedCount = trips.filter((t) => t.status === 'COMPLETED').length;
+  const completedCount = trips.filter(
+    (t) => t.status === 'COMPLETED' || t.status === 'CANCELLED',
+  ).length;
 
   const emptyConfig =
     activeTab === 'IN_PROGRESS'

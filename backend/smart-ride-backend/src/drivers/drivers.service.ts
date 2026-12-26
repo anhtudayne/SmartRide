@@ -18,6 +18,32 @@ export class DriversService {
   ) {}
 
   /**
+   * Chuẩn hoá tỷ lệ hoàn thành chuyến về thang phần trăm nguyên [0..100].
+   * - Trong CSDL (seed & TripsService), completionRate được lưu dạng tỷ lệ thập phân [0..1] (vd: 0.98) -> nhân 100 trước khi làm tròn.
+   * - Nếu đã lưu sẵn ở thang (1..100] (dữ liệu tạo qua admin cũ) -> làm tròn và kẹp [0..100].
+   * - Tài xế mới chưa có chuyến hoàn thành hay hủy nào -> mặc định 100%.
+   */
+  private normalizeCompletionRate(
+    rawRate?: number | null,
+    totalTrips = 0,
+    cancellationCount = 0,
+  ): number {
+    if (
+      rawRate === null ||
+      rawRate === undefined ||
+      !Number.isFinite(Number(rawRate))
+    ) {
+      return 100;
+    }
+    const numericRate = Number(rawRate);
+    if (numericRate === 0 && totalTrips === 0 && cancellationCount === 0) {
+      return 100;
+    }
+    const percent = numericRate <= 1 ? numericRate * 100 : numericRate;
+    return Math.min(100, Math.max(0, Math.round(percent)));
+  }
+
+  /**
    * UC-10: Đăng ký tài xế — tạo Driver profile + submit documents
    */
   async register(userId: number, dto: RegisterDriverDto) {
@@ -142,6 +168,12 @@ export class DriversService {
         ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / totalReviews) * 10) / 10
         : 5.0;
 
+    const normalizedCompletionRate = this.normalizeCompletionRate(
+      driver.statistics?.completionRate,
+      driver.statistics?.totalTrips ?? 0,
+      driver.statistics?.cancellationCount ?? 0,
+    );
+
     return {
       ...driver,
       rating: averageRating,
@@ -149,10 +181,12 @@ export class DriversService {
       statistics: driver.statistics
         ? {
             ...driver.statistics,
+            completionRate: normalizedCompletionRate,
             rating: averageRating,
             totalReviews,
           }
         : {
+            completionRate: 100,
             rating: averageRating,
             totalReviews,
           },
@@ -286,7 +320,11 @@ export class DriversService {
         totalTrips: driver.statistics?.totalTrips ?? 0,
         totalPassengers: driver.statistics?.totalPassengers ?? 0,
         totalDistanceKm: Math.round(driver.statistics?.totalDistanceKm ?? 0),
-        completionRate: Math.round(driver.statistics?.completionRate ?? 100),
+        completionRate: this.normalizeCompletionRate(
+          driver.statistics?.completionRate,
+          driver.statistics?.totalTrips ?? 0,
+          driver.statistics?.cancellationCount ?? 0,
+        ),
       },
       ratingDistribution,
       vehicles: driver.vehicles,

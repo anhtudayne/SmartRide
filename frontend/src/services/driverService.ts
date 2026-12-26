@@ -756,6 +756,39 @@ export async function freezeDriverTrip(tripId: string | number): Promise<any> {
   return res.data?.data ?? res.data;
 }
 
+export interface UpdateDriverTripPayload {
+  departureTime?: string;
+  estimatedArrival?: string;
+  availableSeats?: number;
+  pricePerSeat?: number;
+  pickupRangeKm?: number;
+  driverNote?: string;
+}
+
+export async function updateDriverTrip(
+  tripId: string | number,
+  payload: UpdateDriverTripPayload,
+): Promise<any> {
+  const res = await api.patch(`/v1/trips/${tripId}`, payload);
+  return res.data?.data ?? res.data;
+}
+
+export interface CancelDriverTripResponse {
+  tripId: number;
+  status: string;
+  reason: string;
+  cancelledAt: string;
+  message: string;
+}
+
+export async function cancelDriverTrip(
+  tripId: string | number,
+  reason: string,
+): Promise<CancelDriverTripResponse> {
+  const res = await api.patch(`/v1/trips/${tripId}/cancel`, { reason });
+  return res.data?.data ?? res.data;
+}
+
 // ═══════════════════════════════════════════
 // SPRINT 6: REALTIME TRACKING & LEG-BY-LEG CONTROL APIs
 // ═══════════════════════════════════════════

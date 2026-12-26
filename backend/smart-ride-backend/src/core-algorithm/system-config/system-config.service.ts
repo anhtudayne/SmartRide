@@ -1,11 +1,11 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { SYSTEM_CONFIG_SEEDS } from './system-config.seed.js';
 
 @Injectable()
-export class SystemConfigService implements OnModuleDestroy {
+export class SystemConfigService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SystemConfigService.name);
   private readonly redis: Redis | null = null;
   private readonly memoryCache = new Map<string, { value: string; expiresAt: number }>();
@@ -28,12 +28,16 @@ export class SystemConfigService implements OnModuleDestroy {
       this.redis.on('error', (err) => {
         this.logger.warn(`Redis error in SystemConfigService, using local cache: ${err.message}`);
       });
+    } catch (err: any) {
+      this.logger.warn(`Redis initialization skipped: ${err?.message}`);
+    }
+  }
 
+  onModuleInit() {
+    if (this.redis) {
       this.redis.connect().catch((err) => {
         this.logger.warn(`Could not connect to Redis, falling back to in-memory cache: ${err.message}`);
       });
-    } catch (err: any) {
-      this.logger.warn(`Redis initialization skipped: ${err?.message}`);
     }
   }
 

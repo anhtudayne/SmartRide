@@ -603,7 +603,7 @@ export class AdminService {
               totalPassengers: 0,
               totalDistanceKm: 0,
               totalReviews: 0,
-              completionRate: 100,
+              completionRate: 1,
               cancellationCount: 0,
             },
           },

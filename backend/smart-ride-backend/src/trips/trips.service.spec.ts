@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import {
   BookingStatus,
   StopStatus,
@@ -490,6 +490,185 @@ describe('TripsService Unit Tests — Sprint 6 Production Invariants', () => {
       // Gọi lần 2
       const secondCallRes = await service.startTrip(10, 20, validDto);
       expect(secondCallRes.status).toBe(TripStatus.IN_PROGRESS);
+    });
+  });
+
+  describe('Driver Edit Trip (UC-DRI-05: update)', () => {
+    beforeEach(() => {
+      const futureDep = new Date(Date.now() + 48 * 60 * 60 * 1000);
+      tripState.isFrozen = false;
+      tripState.departureTime = futureDep;
+      tripState.estimatedArrival = new Date(futureDep.getTime() + 2 * 60 * 60 * 1000);
+      tripState.targetArrivalTime = new Date(futureDep.getTime() + 2 * 60 * 60 * 1000);
+      tripState.pricePerSeat = 180000;
+      tripState.availableSeats = 2;
+      tripState.seatsOffered = 4;
+      tripState.driverNote = 'Ghi chú ban đầu';
+      tripState.vehicle = { seatCapacity: 7 };
+    });
+
+    it('locks pricePerSeat when trip already has active bookings (PRICE_LOCKED_WITH_BOOKINGS)', async () => {
+      await expect(
+        service.update(10, 20, { pricePerSeat: 220000 }),
+      ).rejects.toThrow(BadRequestException);
+
+      try {
+        await service.update(10, 20, { pricePerSeat: 220000 });
+      } catch (err: any) {
+        expect(err.response?.code).toBe('PRICE_LOCKED_WITH_BOOKINGS');
+      }
+    });
+
+    it('rejects decreasing availableSeats when trip has active bookings', async () => {
+      await expect(
+        service.update(10, 20, { availableSeats: 1 }),
+      ).rejects.toThrow(BadRequestException);
+
+      try {
+        await service.update(10, 20, { availableSeats: 1 });
+      } catch (err: any) {
+        expect(err.response?.code).toBe('SEATS_DECREASE_LOCKED_WITH_BOOKINGS');
+      }
+    });
+
+    it('rejects shifting departureTime beyond ±15 minutes when trip has active bookings', async () => {
+      const shifted30Min = new Date(tripState.departureTime.getTime() + 30 * 60 * 1000);
+
+      await expect(
+        service.update(10, 20, { departureTime: shifted30Min.toISOString() }),
+      ).rejects.toThrow(BadRequestException);
+
+      try {
+        await service.update(10, 20, { departureTime: shifted30Min.toISOString() });
+      } catch (err: any) {
+        expect(err.response?.code).toBe('DEPARTURE_SHIFT_EXCEEDED');
+      }
+    });
+
+    it('allows increasing seats, shifting departure within ±15 min, updating note, and notifies booked passengers', async () => {
+      const shifted10Min = new Date(tripState.departureTime.getTime() + 10 * 60 * 1000);
+
+      const updated = await service.update(10, 20, {
+        availableSeats: 3,
+        departureTime: shifted10Min.toISOString(),
+        driverNote: 'Nhận thêm 1 ghế trống',
+      });
+
+      expect(updated.availableSeats).toBe(3);
+      expect(updated.driverNote).toBe('Nhận thêm 1 ghế trống');
+      expect(mockNotifications.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('allows editing pricePerSeat freely when trip has no active bookings', async () => {
+      bookingsState = [];
+      tripState.bookings = [];
+      tripState.status = TripStatus.OPEN_FOR_BOOKING;
+      tripState.availableSeats = 4;
+
+      const updated = await service.update(10, 20, {
+        pricePerSeat: 210000,
+        availableSeats: 5,
+      });
+
+      expect(updated.pricePerSeat).toBe(210000);
+      expect(updated.availableSeats).toBe(5);
+      expect(mockNotifications.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects editing a frozen trip (TRIP_FROZEN)', async () => {
+      tripState.isFrozen = true;
+      await expect(
+        service.update(10, 20, { driverNote: 'Sửa sau chốt lịch' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('Driver Cancel Trip (UC-DRI-06: cancelTrip)', () => {
+    let driverStatsState: { totalTrips: number; cancellationCount: number; completionRate: number };
+
+    beforeEach(() => {
+      driverStatsState = {
+        totalTrips: 9,
+        cancellationCount: 0,
+        completionRate: 1,
+      };
+      tripState.isFrozen = false;
+      tripState.driverNote = 'Ghi chú cũ';
+      tripState.driver = { statistics: driverStatsState };
+      mockPrisma.driverStatistics = {
+        findUnique: vi.fn(async () => driverStatsState),
+        update: vi.fn(async ({ data }) => {
+          if (data.cancellationCount?.increment) {
+            driverStatsState.cancellationCount += data.cancellationCount.increment;
+          }
+          if (data.completionRate !== undefined) {
+            driverStatsState.completionRate = data.completionRate;
+          }
+          return driverStatsState;
+        }),
+      };
+    });
+
+    it('rejects cancelling without a reason (CANCEL_REASON_REQUIRED)', async () => {
+      bookingsState = [];
+      tripState.bookings = [];
+
+      await expect(service.cancelTrip(10, 20, { reason: '   ' })).rejects.toThrow(
+        BadRequestException,
+      );
+
+      try {
+        await service.cancelTrip(10, 20, { reason: '' });
+      } catch (err: any) {
+        expect(err.response?.code).toBe('CANCEL_REASON_REQUIRED');
+      }
+    });
+
+    it('blocks driver from cancelling when trip already has active bookings (TRIP_HAS_ACTIVE_BOOKINGS)', async () => {
+      await expect(
+        service.cancelTrip(10, 20, { reason: 'Bận việc đột xuất' }),
+      ).rejects.toThrow(BadRequestException);
+
+      try {
+        await service.cancelTrip(10, 20, { reason: 'Bận việc đột xuất' });
+      } catch (err: any) {
+        expect(err.response?.code).toBe('TRIP_HAS_ACTIVE_BOOKINGS');
+        expect(err.response?.activeBookingsCount).toBe(2);
+      }
+    });
+
+    it('rejects non-owner driver with ForbiddenException', async () => {
+      bookingsState = [];
+      tripState.bookings = [];
+
+      await expect(
+        service.cancelTrip(10, 999, { reason: 'Xe hỏng' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('cancels trip successfully when no active bookings exist and reason is provided, updating stats & completionRate', async () => {
+      // Chỉ còn booking đã bị khách hủy trước đó -> không tính là active booking
+      bookingsState = [
+        { id: 101, tripId: 10, passengerId: 501, status: BookingStatus.CANCELLED },
+      ];
+      tripState.bookings = bookingsState;
+      tripState.status = TripStatus.OPEN_FOR_BOOKING;
+
+      const result = await service.cancelTrip(10, 20, {
+        reason: 'Xe gặp sự cố kỹ thuật',
+      });
+
+      expect(result.status).toBe(TripStatus.CANCELLED);
+      expect(result.reason).toBe('Xe gặp sự cố kỹ thuật');
+      expect(tripState.status).toBe(TripStatus.CANCELLED);
+      expect(tripState.availableSeats).toBe(0);
+      expect(tripState.driverNote).toContain('[Lý do hủy chuyến]: Xe gặp sự cố kỹ thuật');
+      expect(driverStatsState.cancellationCount).toBe(1);
+      expect(driverStatsState.completionRate).toBe(0.9);
+      expect(mockTrackingGateway.broadcastTripStatus).toHaveBeenCalledWith(
+        10,
+        TripStatus.CANCELLED,
+      );
     });
   });
 });

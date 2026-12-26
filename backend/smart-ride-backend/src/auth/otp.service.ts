@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
@@ -61,7 +62,7 @@ export class OtpService {
    * Returns the generated code (in dev, this is logged to console).
    */
   async generateOtp(phone: string): Promise<string> {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = randomInt(100000, 1000000).toString();
 
     // Store OTP with expiry
     await this.redis.setex(
@@ -182,7 +183,7 @@ export class OtpService {
    */
   async generateEmailOtp(email: string): Promise<string> {
     const normalizedEmail = email.toLowerCase().trim();
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = randomInt(100000, 1000000).toString();
 
     // Lưu mã OTP với thời hạn 10 phút
     await this.redis.setex(
@@ -226,7 +227,7 @@ export class OtpService {
    */
   async generateResetPasswordOtp(email: string): Promise<string> {
     const normalizedEmail = email.toLowerCase().trim();
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = randomInt(100000, 1000000).toString();
 
     // Lưu mã OTP với thời hạn 10 phút
     await this.redis.setex(
