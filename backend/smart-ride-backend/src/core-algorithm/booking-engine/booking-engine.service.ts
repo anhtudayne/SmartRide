@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -7,6 +8,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleDestroy,
+  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -74,7 +76,7 @@ interface SpatialPlacementInfo {
 }
 
 @Injectable()
-export class BookingEngineService implements OnModuleDestroy {
+export class BookingEngineService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BookingEngineService.name);
   private readonly redis: Redis | null = null;
 
@@ -119,13 +121,17 @@ export class BookingEngineService implements OnModuleDestroy {
         this.redis.on('error', (err) => {
           this.logger.debug(`Redis error in BookingEngineService: ${err.message}`);
         });
-
-        this.redis.connect().catch(() => {
-          // Fallback to in-memory lock seamlessly
-        });
       } catch {
         // Fallback to in-memory lock
       }
+    }
+  }
+
+  onModuleInit() {
+    if (this.redis) {
+      this.redis.connect().catch(() => {
+        // Fallback to in-memory lock seamlessly
+      });
     }
   }
 
@@ -151,7 +157,7 @@ export class BookingEngineService implements OnModuleDestroy {
    * 4. Phân rã 3 pha + Giải Seat-weighted Held-Karp tự do (xác định lại G và H)
    * 5. Định tuyến đoạn giữa G -> (J) -> H qua VietMap Route v4
    * 6. Lan truyền ETA toàn tuyến & Kiểm tra 6 ràng buộc cứng (C1 - C6) cho tất cả hành khách
-   * 7. Transaction Commit: Tạo Booking CONFIRMED, cập nhật RouteStop 3 pha, lan truyền ETA ngầm cho khách cũ
+   * 7. Transaction Commit: Tạo Booking PENDING (giữ chỗ tạm 10 phút chờ thanh toán PayOS), cập nhật RouteStop 3 pha, lan truyền ETA ngầm cho khách cũ
    */
   async createBooking(
     passengerId: number,
@@ -759,7 +765,7 @@ export class BookingEngineService implements OnModuleDestroy {
   /**
    * Huỷ đặt chỗ và tự động tái tối ưu lại lộ trình 3 pha cho những hành khách còn lại:
    * 1. Kiểm tra quyền sở hữu & trạng thái chuyến (chưa bắt đầu IN_PROGRESS)
-   * 2. Áp dụng chính sách hoàn tiền (>2h: 100%, <=2h: 50%, sau khởi hành: 0%)
+   * 2. Áp dụng chính sách hoàn tiền đồng bộ mốc chốt lịch T_0 - 24h (trước 24h & chưa Freeze: 100%, < 24h hoặc đã Freeze / sau khởi hành: 0%)
    * 3. Loại bỏ các RouteStop của booking bị huỷ
    * 4. Nếu còn khách trên chuyến: chạy lại Held-Karp (xác định lại G, H), nối lại G -> (J) -> H, cập nhật lại ETA
    * 5. Hoàn trả ghế trống và cập nhật trạng thái chuyến (OPEN_FOR_BOOKING / PARTIALLY_BOOKED)
@@ -1845,7 +1851,7 @@ export class BookingEngineService implements OnModuleDestroy {
    */
   async acquireTripLock(tripId: number, passengerId: number): Promise<string> {
     const lockKey = `lock:trip:${tripId}`;
-    const lockToken = `${passengerId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    const lockToken = `${passengerId}:${Date.now()}:${randomBytes(6).toString('hex')}`;
 
     const maxAttempts = 8;
     const retryDelayMs = 40;

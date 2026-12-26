@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 import { PrismaService } from '../../prisma/prisma.service.js';
@@ -51,7 +51,7 @@ interface EvaluatedPoiCandidate {
  * Kết hợp Redis Cache (TTL 7 ngày, key v2) + In-memory cache để tái sử dụng tức thì giữa màn Tìm chuyến và lúc Đặt vé.
  */
 @Injectable()
-export class EnRouteMeetingPointService implements OnModuleDestroy {
+export class EnRouteMeetingPointService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EnRouteMeetingPointService.name);
   private readonly redis: Redis | null = null;
   private readonly memCache = new Map<string, { data: EnRouteMeetingPoint; exp: number }>();
@@ -88,12 +88,17 @@ export class EnRouteMeetingPointService implements OnModuleDestroy {
         this.redis.on('error', (err) => {
           this.logger.debug(`Redis error in EnRouteMeetingPointService: ${err.message}`);
         });
-        this.redis.connect().catch(() => {
-          // fallback to memory cache
-        });
       } catch {
         // ignore
       }
+    }
+  }
+
+  onModuleInit() {
+    if (this.redis) {
+      this.redis.connect().catch(() => {
+        // fallback to memory cache
+      });
     }
   }
 

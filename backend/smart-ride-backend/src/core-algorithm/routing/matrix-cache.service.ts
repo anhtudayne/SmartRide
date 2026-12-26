@@ -1,10 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 import { LatLng, Profile } from './interfaces/types.js';
 
 @Injectable()
-export class MatrixCacheService implements OnModuleDestroy {
+export class MatrixCacheService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MatrixCacheService.name);
   private readonly redis: Redis | null = null;
   private readonly memoryCache = new Map<string, { durationSec: number; distanceM: number; expiresAt: number }>();
@@ -24,10 +24,14 @@ export class MatrixCacheService implements OnModuleDestroy {
       this.redis.on('error', (err) => {
         this.logger.debug(`Redis error in MatrixCacheService: ${err.message}`);
       });
-
-      this.redis.connect().catch(() => {});
     } catch {
       // Memory cache fallback
+    }
+  }
+
+  onModuleInit() {
+    if (this.redis) {
+      this.redis.connect().catch(() => {});
     }
   }
 

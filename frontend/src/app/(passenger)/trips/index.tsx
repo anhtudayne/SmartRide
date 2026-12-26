@@ -334,7 +334,7 @@ export default function PassengerTripsScreen() {
     () =>
       upcomingBookings
         .map((b) => `${b.trip?.id || b.tripId}:${b.id}`)
-        .sort()
+        .sort((a, b) => a.localeCompare(b))
         .join(','),
     [upcomingBookings],
   );
